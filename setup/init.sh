@@ -412,7 +412,8 @@ jq -en --arg name "$PROJECT_NAME" --arg re "$CHECKS_RE" '
 
 # ---- optional extra test on a Mac or Windows computer before merging ----
 PM_DEFAULT_LABEL="ci: macos"
-PM_CHOSEN=0; PM_STATUS=""; PM_LABEL="$PM_DEFAULT_LABEL"
+PM_DEFAULT_WAIT=180
+PM_CHOSEN=0; PM_STATUS=""; PM_LABEL="$PM_DEFAULT_LABEL"; PM_WAIT="$PM_DEFAULT_WAIT"; PM_WRITE_WAIT=0; PM_WAIT_NOTE=" by default"
 trim_pm() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"; printf '%s' "$v"; }
 valid_pm_value() { # VALUE DESCRIPTION MAX_LENGTH
   local v="$1" desc="$2" max="$3"
@@ -437,9 +438,34 @@ ask_pm_value() { # VAR PROMPT DESCRIPTION MAX_LENGTH [DEFAULT]
   done
   return 1
 }
+EXISTING_PM=""; EXISTING_PML=""; EXISTING_PMW=""
+read_existing_pm() { # read the same project's setting from an existing policy; return 1 when unreadable
+  local out
+  EXISTING_PM=""; EXISTING_PML=""; EXISTING_PMW=""
+  out=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatus // empty' "$POLICY" 2>/dev/null) || return 1
+  EXISTING_PM="$out"
+  if [ -n "$EXISTING_PM" ]; then
+    out=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatusLabel // empty' "$POLICY" 2>/dev/null) || return 1
+    EXISTING_PML="$out"
+    out=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatusWaitMinutes // empty' "$POLICY" 2>/dev/null) || return 1
+    EXISTING_PMW="$out"
+  fi
+  return 0
+}
+PM_HAS_EXISTING=0
+if [ "$FORCE" = 1 ] && [ "$ADD" = 0 ] && [ -f "$POLICY" ]; then
+  if read_existing_pm; then
+    [ -n "$EXISTING_PM" ] && PM_HAS_EXISTING=1
+  elif [ -z "${PRE_MERGE_STATUS+x}" ]; then
+    echo "refusing: the extra test setting in $POLICY could not be read. Fix that file, or set PRE_MERGE_STATUS (empty for no extra test) and run again." >&2
+    exit 1
+  fi
+fi
 if [ -n "${PRE_MERGE_STATUS+x}" ]; then
   if [ -z "$PRE_MERGE_STATUS" ]; then
-    : # explicitly empty means no gate, without a question
+    if [ "$PM_HAS_EXISTING" = 1 ]; then
+      echo "removing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (removed because PRE_MERGE_STATUS is empty)"
+    fi
   else
     PM_STATUS=$(trim_pm "$PRE_MERGE_STATUS")
     if [ -z "${PRE_MERGE_STATUS_LABEL+x}" ] || [ -z "$PRE_MERGE_STATUS_LABEL" ]; then
@@ -449,22 +475,27 @@ if [ -n "${PRE_MERGE_STATUS+x}" ]; then
     fi
     valid_pm_value "$PM_STATUS" "commit status name" 255 || exit 1
     valid_pm_value "$PM_LABEL" "pull request label" 50 || exit 1
+    if [ "$PM_HAS_EXISTING" = 1 ]; then
+      echo "replacing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (replaced by $PM_STATUS)"
+    fi
     PM_CHOSEN=1
   fi
-elif [ "$FORCE" = 1 ] && [ "$ADD" = 0 ] && [ -f "$POLICY" ]; then
-  EXISTING_PM=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatus // empty' "$POLICY" 2>/dev/null) || EXISTING_PM=""
-  if [ -n "$EXISTING_PM" ]; then
-    PM_STATUS="$EXISTING_PM"
-    PM_LABEL=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatusLabel // empty' "$POLICY" 2>/dev/null) || PM_LABEL=""
-    [ -n "$PM_LABEL" ] || PM_LABEL="$PM_DEFAULT_LABEL"
-    PM_CHOSEN=1
-    echo "keeping the extra test setting already in the policy for $PROJECT_NAME: $PM_STATUS"
+elif [ "$PM_HAS_EXISTING" = 1 ]; then
+  PM_STATUS="$EXISTING_PM"
+  PM_LABEL="$EXISTING_PML"
+  [ -n "$PM_LABEL" ] || PM_LABEL="$PM_DEFAULT_LABEL"
+  if [ -n "$EXISTING_PMW" ]; then
+    PM_WAIT="$EXISTING_PMW"
+    PM_WRITE_WAIT=1
+    PM_WAIT_NOTE=""
   fi
+  PM_CHOSEN=1
+  echo "keeping the extra test setting already in the policy for $PROJECT_NAME: $PM_STATUS"
 elif [ -t 0 ]; then
   PM_ANSWER=""
   read -r -p "Optional: one more test run on a Mac or Windows computer, right before each merge.
 Most websites do not need this, and it makes every merge slower: the factory waits for that test run before it merges.
-Your project must already have such a test on its forge. The factory never creates one.
+Your project must already have such a test in its GitHub or GitLab project. The factory never creates one.
 Short guide with a small example workflow for macOS and for Windows: docs/guide/pre-merge-test.md
 Does this project need an extra test on a Mac or Windows computer before merging? [y/N] " PM_ANSWER || PM_ANSWER=""
   case "$PM_ANSWER" in
@@ -482,6 +513,10 @@ block=$(jq -nc --arg path "$CHECKOUT_PATH" --arg github "$GITHUB_REPO" --arg slu
 if [ "$PM_CHOSEN" = 1 ]; then
   block=$(printf '%s' "$block" | jq -c --arg pms "$PM_STATUS" --arg pml "$PM_LABEL" \
     '. + {preMergeStatus:$pms, preMergeStatusLabel:$pml}') || exit 1
+  if [ "$PM_WRITE_WAIT" = 1 ]; then
+    block=$(printf '%s' "$block" | jq -c --argjson pmw "$PM_WAIT" \
+      '. + {preMergeStatusWaitMinutes:$pmw}') || exit 1
+  fi
 fi
 write_policy() {
   local file
@@ -495,7 +530,7 @@ echo "Project:          $PROJECT_NAME ($GITHUB_REPO, Linear team $TEAM, workspac
 echo "Checkout:         $CHECKOUT_PATH"
 echo "Required checks:  $CHECKS_RE"
 if [ "$PM_CHOSEN" = 1 ]; then
-  echo "Extra test before merging: $PM_STATUS, started by the pull request label $PM_LABEL (wait 180 minutes by default)"
+  echo "Extra test before merging: $PM_STATUS, started by the pull request label $PM_LABEL (wait $PM_WAIT minutes$PM_WAIT_NOTE)"
 else
   echo "Extra test before merging: none (most projects)"
 fi

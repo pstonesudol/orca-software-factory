@@ -131,9 +131,9 @@ jq . "$T/policy.orig" >/dev/null; cp "$T/policy.orig" "$POL"; env PRECHECK_EXTRA
 ok "jq not on PATH: exit 2 with a message" "[ $rc = 2 ] && grep -q 'jq not found' '$T/h8'"
 
 echo "--- add-repo"
-add() { base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other TEAM=OPS CHECKS_RE='^test\.unit$' "$@" "$D/setup/init.sh" add-repo; }
+add() { base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other TEAM=OPS CHECKS_RE='^test\.unit$' "$@" "$D/setup/init.sh" add-repo </dev/null; }
 S0=$(snap)
-base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other "$D/setup/init.sh" add-repo --dry-run >"$T/plan"; rc=$?
+base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other "$D/setup/init.sh" add-repo --dry-run </dev/null >"$T/plan"; rc=$?
 ok "add-repo dry run leaves the install alone" "[ $rc = 0 ] && grep -q 'Nothing written' '$T/plan' && [ \"\$(snap)\" = '$S0' ]"
 add CHECKS_RE="gh""p_$A" >"$T/refuse" 2>&1; rc=$?
 ok "add-repo rejects secrets before writing" "[ $rc = 1 ] && grep -q 'looks like a secret' '$T/refuse' && cmp '$POL' '$T/policy.orig'"
@@ -238,7 +238,7 @@ ok "invalid status on a terminal is re-asked and the valid value is written" "[ 
 
 S0=$(snap)
 base env PRE_MERGE_STATUS='tests macOS' "$D/setup/init.sh" --dry-run </dev/null >"$T/pm8.out" 2>&1; rc=$?
-ok "dry run names the chosen extra test and writes nothing" "[ $rc = 0 ] && grep -q 'Nothing written' '$T/pm8.out' && grep -q 'Extra test before merging: tests macOS' '$T/pm8.out' && [ \"\$(snap)\" = '$S0' ]"
+ok "dry run names the chosen extra test and its wait and writes nothing" "[ $rc = 0 ] && grep -q 'Nothing written' '$T/pm8.out' && grep -q 'Extra test before merging: tests macOS' '$T/pm8.out' && grep -q 'wait 180 minutes by default' '$T/pm8.out' && [ \"\$(snap)\" = '$S0' ]"
 
 SF_TARGET="$T/home/pm9" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.repositories["Test App"] += {preMergeStatus:"tests macOS", preMergeStatusLabel:"ci: macos"}' "$T/home/pm9/intake-policy.json" > "$T/pm9.tmp" && mv "$T/pm9.tmp" "$T/home/pm9/intake-policy.json"
@@ -248,9 +248,30 @@ jq -cS '.repositories["Test App"]' "$T/home/pm9/intake-policy.json" > "$T/pm9.af
 ok "add-repo keeps an existing extra test setting byte identical" "[ $rc = 0 ] && cmp -s '$T/pm9.before' '$T/pm9.after' && jq -e '.repositories[\"Web App\"].preMergeStatus==\"tests Windows\" and .repositories[\"Web App\"].preMergeStatusLabel==\"ci: windows\"' '$T/home/pm9/intake-policy.json' >/dev/null"
 
 SF_TARGET="$T/home/pm10" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1
-jq '.repositories["Test App"] += {preMergeStatus:"tests Custom", preMergeStatusLabel:"ci: custom"}' "$T/home/pm10/intake-policy.json" > "$T/pm10.tmp" && mv "$T/pm10.tmp" "$T/home/pm10/intake-policy.json"
+jq '.repositories["Test App"] += {preMergeStatus:"tests Custom", preMergeStatusLabel:"ci: custom", preMergeStatusWaitMinutes:300}' "$T/home/pm10/intake-policy.json" > "$T/pm10.tmp" && mv "$T/pm10.tmp" "$T/home/pm10/intake-policy.json"
 SF_TARGET="$T/home/pm10" base "$D/setup/init.sh" --force </dev/null >"$T/pm10.out" 2>&1; rc=$?
-ok "--force keeps an existing extra test setting and says so" "[ $rc = 0 ] && grep -q 'keeping the extra test setting already in the policy for Test App: tests Custom' '$T/pm10.out' && jq -e '.repositories[\"Test App\"].preMergeStatus==\"tests Custom\" and .repositories[\"Test App\"].preMergeStatusLabel==\"ci: custom\"' '$T/home/pm10/intake-policy.json' >/dev/null && ! grep -q '\[y/N\]' '$T/pm10.out'"
+ok "--force keeps an existing extra test setting, its wait and says so" "[ $rc = 0 ] && grep -q 'keeping the extra test setting already in the policy for Test App: tests Custom' '$T/pm10.out' && grep -q 'wait 300 minutes' '$T/pm10.out' && jq -e '.repositories[\"Test App\"].preMergeStatus==\"tests Custom\" and .repositories[\"Test App\"].preMergeStatusLabel==\"ci: custom\" and .repositories[\"Test App\"].preMergeStatusWaitMinutes==300' '$T/home/pm10/intake-policy.json' >/dev/null && ! grep -q '\[y/N\]' '$T/pm10.out'"
+
+SF_TARGET="$T/home/pm12" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+printf '{ not json\n' > "$T/home/pm12/intake-policy.json"
+pm12_before=$(cat "$T/home/pm12/intake-policy.json")
+SF_TARGET="$T/home/pm12" base env -u PRE_MERGE_STATUS -u PRE_MERGE_STATUS_LABEL "$D/setup/init.sh" --force </dev/null >"$T/pm12.out" 2>&1; rc=$?
+ok "--force refuses when the existing policy is unreadable and leaves it unchanged" "[ $rc = 1 ] && grep -q 'could not be read' '$T/pm12.out' && [ '$(cat "$T/home/pm12/intake-policy.json")' = '$pm12_before' ]"
+
+SF_TARGET="$T/home/pm13" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+printf '{ not json\n' > "$T/home/pm13/intake-policy.json"
+SF_TARGET="$T/home/pm13" base env PRE_MERGE_STATUS='' "$D/setup/init.sh" --force </dev/null >"$T/pm13.out" 2>&1; rc=$?
+ok "--force replaces an unreadable policy when PRE_MERGE_STATUS is set to empty" "[ $rc = 0 ] && jq -e '.repositories[\"Test App\"] | has(\"preMergeStatus\") | not' '$T/home/pm13/intake-policy.json' >/dev/null"
+
+SF_TARGET="$T/home/pm14" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+jq '.repositories["Test App"] += {preMergeStatus:"tests Old", preMergeStatusLabel:"ci: old", preMergeStatusWaitMinutes:300}' "$T/home/pm14/intake-policy.json" > "$T/pm14.tmp" && mv "$T/pm14.tmp" "$T/home/pm14/intake-policy.json"
+SF_TARGET="$T/home/pm14" base env PRE_MERGE_STATUS='tests New' PRE_MERGE_STATUS_LABEL='ci: new' "$D/setup/init.sh" --force </dev/null >"$T/pm14.out" 2>&1; rc=$?
+ok "--force with an environment value names the replaced old status" "[ $rc = 0 ] && grep -q 'replacing the extra test setting already in the policy for Test App: tests Old (replaced by tests New)' '$T/pm14.out' && jq -e '.repositories[\"Test App\"].preMergeStatus==\"tests New\" and .repositories[\"Test App\"].preMergeStatusLabel==\"ci: new\"' '$T/home/pm14/intake-policy.json' >/dev/null"
+
+SF_TARGET="$T/home/pm15" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+jq '.repositories["Test App"] += {preMergeStatus:"tests Old", preMergeStatusLabel:"ci: old"}' "$T/home/pm15/intake-policy.json" > "$T/pm15.tmp" && mv "$T/pm15.tmp" "$T/home/pm15/intake-policy.json"
+SF_TARGET="$T/home/pm15" base env PRE_MERGE_STATUS='' "$D/setup/init.sh" --force </dev/null >"$T/pm15.out" 2>&1; rc=$?
+ok "--force with an empty environment value names the removed old status" "[ $rc = 0 ] && grep -q 'removing the extra test setting already in the policy for Test App: tests Old (removed because PRE_MERGE_STATUS is empty)' '$T/pm15.out' && jq -e '.repositories[\"Test App\"] | (has(\"preMergeStatus\") or has(\"preMergeStatusLabel\")) | not' '$T/home/pm15/intake-policy.json' >/dev/null"
 
 bash "$D/setup/validate-policy.sh" "$T/home/pm7/intake-policy.json" --offline >"$T/pm11.out" 2>&1; rc=$?
 ok "policy written with an extra test passes validate-policy.sh" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/pm11.out'"
