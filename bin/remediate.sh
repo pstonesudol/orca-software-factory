@@ -260,15 +260,25 @@ stale_record_complete() { # KEY PR: factory review approved for the current head
   rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"
   [ "$ok" = 1 ]
 }
-review_extra_round_eligible() { # FILE PR: readable review record for PR with stop false and at least limits.maxReviewRounds changes-requested rounds
+review_extra_round_eligible() { # FILE PR: readable review record for PR with stop false, at least limits.maxReviewRounds changes-requested rounds, latest round changes-requested and an open factory finding from it
   local file=$1 pr=$2
   jq -e --arg pr "$pr" --argjson limit "$REVIEW_ROUND_LIMIT" '
     (.reviewRounds|type)=="object"
     and ((.reviewRounds.pr // "")|tostring) == $pr
     and (.reviewRounds.stop == false)
     and ((.reviewRounds.rounds|type)=="array")
+    and (.reviewRounds.rounds | length > 0)
     and (.reviewRounds.rounds | all(type == "object" and (.verdict|type) == "string"))
     and ([.reviewRounds.rounds[] | select(.verdict == "CHANGES_REQUESTED")] | length >= $limit)
+    and (.reviewRounds.rounds[-1].verdict == "CHANGES_REQUESTED")
+    and ((.reviewRounds.findings|type)=="array")
+    and (([.reviewRounds.rounds[] | select(.verdict == "CHANGES_REQUESTED")] | last | .round) as $latest
+         | any(.reviewRounds.findings[]; type == "object" and .status == "open"
+               and (if (((.rounds // []) | type) == "array") and (((.rounds // []) | length) > 0) then
+                      (((.rounds // []) | index($latest)) != null) or .lastRound == $latest
+                    elif .lastRound != null then .lastRound == $latest
+                    elif .firstRound != null then .firstRound == $latest
+                    else true end)))
   ' "$file" >/dev/null 2>&1
 }
 reconcile_pending_updates() { # KEY: under the held claim lock, compute pending attempts in dry mode or fold them
@@ -853,41 +863,45 @@ while [ "$i" -lt "$COUNT" ]; do
   CHECKS_OTHER_NAMES=""
   CHECKS_RUNNING_COUNT=0
   CHECKS_READ_FAILED=0
-  if [ "$STAGE" = fix ]; then
-    if [ -z "$CHECKS_RE" ] || [[ ! "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+  # Read the required checks at every stage before choosing the round kind: a failed or unreadable
+  # read is never an extra review round (F1). Failing checks stay a fixable blocker only at stage fix.
+  if [ -z "$CHECKS_RE" ] || [[ ! "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+    CHECKS_READ_FAILED=1
+  else
+    CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
+    if [ "$CHECKS_RC" -eq 3 ]; then
+      CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
+    elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
       CHECKS_READ_FAILED=1
     else
-      CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
-      if [ "$CHECKS_RC" -eq 3 ]; then
-        CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
-      elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
-        CHECKS_READ_FAILED=1
-      else
-        CHECKS_LINES=$(printf '%s' "$CHECKS_RAW" | checks_by_name) || CHECKS_READ_FAILED=1
-        if [ "$CHECKS_READ_FAILED" = 0 ]; then
-          CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
-        fi
-        if [ "$CHECKS_READ_FAILED" = 0 ]; then
-          CHECKS_OTHER_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="other"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
-        fi
-        if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && [ -z "$CHECKS_OTHER_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
-          CHECKS_RUNNING_COUNT=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="pending" || $1=="queued"' | wc -l | tr -d ' ')
-          if [ "$CHECKS_RUNNING_COUNT" = 0 ]; then
-            CHECKS_SEEN=$(printf '%s\n' "$CHECKS_LINES" | grep -c . || true)
-            CHECKS_RUNNING_COUNT=$(( REQUIRED_COUNT > CHECKS_SEEN ? REQUIRED_COUNT - CHECKS_SEEN : 1 ))
-          fi
+      CHECKS_LINES=$(printf '%s' "$CHECKS_RAW" | checks_by_name) || CHECKS_READ_FAILED=1
+      if [ "$CHECKS_READ_FAILED" = 0 ]; then
+        CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+      fi
+      if [ "$CHECKS_READ_FAILED" = 0 ]; then
+        CHECKS_OTHER_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="other"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+      fi
+      if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && [ -z "$CHECKS_OTHER_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
+        CHECKS_RUNNING_COUNT=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="pending" || $1=="queued"' | wc -l | tr -d ' ')
+        if [ "$CHECKS_RUNNING_COUNT" = 0 ]; then
+          CHECKS_SEEN=$(printf '%s\n' "$CHECKS_LINES" | grep -c . || true)
+          CHECKS_RUNNING_COUNT=$(( REQUIRED_COUNT > CHECKS_SEEN ? REQUIRED_COUNT - CHECKS_SEEN : 1 ))
         fi
       fi
     fi
-    if [ "$CHECKS_READ_FAILED" = 1 ]; then
-      echo "skip $K PR $PR: could not read the required checks"
-      log "$K" remediate "could not read the required checks of PR $PR, skipping"
-      unlock_claim; continue
-    fi
-    if [ -n "$CHECKS_FAILED_NAMES" ]; then
+  fi
+  if [ "$STAGE" = fix ] && [ "$CHECKS_READ_FAILED" = 1 ]; then
+    echo "skip $K PR $PR: could not read the required checks"
+    log "$K" remediate "could not read the required checks of PR $PR, skipping"
+    unlock_claim; continue
+  fi
+  if [ "$CHECKS_READ_FAILED" = 1 ]; then
+    HAS_NON_REVIEW=1
+  elif [ -n "$CHECKS_FAILED_NAMES" ]; then
+    if [ "$STAGE" = fix ]; then
       BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
-      HAS_NON_REVIEW=1
     fi
+    HAS_NON_REVIEW=1
   fi
   # A factory review's CHANGES_REQUESTED findings are posted as a plain PR comment, never a forge review state or a
   # thread, so a fix started for them that died before pushing (killed before recording its own dispatch, or clearly
@@ -988,7 +1002,16 @@ while [ "$i" -lt "$COUNT" ]; do
     else
       FINISHED_EXTRA=$PENDING_ATTEMPTS
     fi
-    if ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
+    if [ "$FINISHED_ROUND_KIND" = review ]; then
+      # A finished extra review round always goes on to its review, also the last one of the
+      # budget: only a further changes-requested review stops and asks (F2). A review start that
+      # already failed past the budget still reaches the owner instead of retrying forever.
+      round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA" || true
+      if [ "$ROUND_USED" -gt "$ROUND_MAX" ]; then
+        ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
+        unlock_claim; continue
+      fi
+    elif ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
       ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
       unlock_claim; continue
     fi

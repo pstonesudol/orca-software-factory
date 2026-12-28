@@ -2772,4 +2772,73 @@ rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "DEV-759: an exhausted extraReviewRounds asks the owner naming limits.autoExtraReviewRounds and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==0 and .extraReviewRounds==6' '$F' >/dev/null && grep -q 'limits.autoExtraReviewRounds (6 of 6 extra review rounds used)' '$STUB_LOG' && grep -q 'left with the owner: limits.autoExtraReviewRounds (6 of 6 extra review rounds used)' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-759 F1: a failing or unreadable check at stage review is never an extra review round"
+jq '.limits.maxRemediationAttempts=3 | .limits.autoExtraReviewRounds=6 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+dev759_claim_with_findings review 3 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' run)
+ok "DEV-759 F1: a failing check at stage review with attempts 3 keeps the round real and asks the owner under limits.maxRemediationAttempts" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and (.extraReviewRounds // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+dev759_claim_with_findings review 0 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_FAIL=1 run)
+ok "DEV-759 F1: an unreadable check read at stage review keeps the round real and charges attempts, not extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'round 1 of 3, real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-759 F2: a finished extra review round always goes on to its review, also the last one of the budget"
+jq '.limits.maxRemediationAttempts=3 | .limits.autoExtraReviewRounds=6 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 3
+jq '.extraReviewRounds=6 | .dispatchId="disp-review-done" | .dispatchStage="fix" | .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" | .reviewApproved=false | del(.reviewPostedHead, .reviewPostedAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "DEV-759 F2: at extraReviewRounds 6 of 6 a finished extra round moves on to review with no owner ask" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG' && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==3 and .extraReviewRounds==6 and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-759 F6: a review round needs an open factory finding from the latest changes-requested review"
+make_review_record_after_approved() {
+  jq '
+    .reviewApproved=false | .reviewPostedHead="def456" |
+    .reviewRounds={
+      pr:5, stop:false, stopReason:null, ownerQuestionAt:null, resumedAtRound:0,
+      findings:[{id:"F1",blocking:true,text:"open finding",note:null,whyMissed:null,ownerChoice:null,firstRound:1,lastRound:3,status:"open",answer:null,rounds:[1,2,3]}],
+      rounds:[
+        {round:1,verdict:"CHANGES_REQUESTED",head:"h1",at:"2020-01-01T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F1"]},
+        {round:2,verdict:"CHANGES_REQUESTED",head:"h2",at:"2020-01-02T00:00:00Z",count:1,blocking:1,new:0,repeated:1,ids:["F1"]},
+        {round:3,verdict:"CHANGES_REQUESTED",head:"h3",at:"2020-01-03T00:00:00Z",count:1,blocking:1,new:0,repeated:1,ids:["F1"]},
+        {round:4,verdict:"APPROVED",head:"h4",at:"2020-01-04T00:00:00Z",count:0,blocking:0,new:0,repeated:0,ids:[]}
+      ]}
+  ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+}
+claim review 0
+make_review_record_after_approved
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HEAD_SHA=def456 run)
+ok "DEV-759 F6: a bot thread after an APPROVED review is a real round charging attempts, not extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim review 0
+make_review_record_after_approved
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=def456 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "DEV-759 F6: a person's change request after an APPROVED review is a real round charging attempts, not extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim review 0
+jq '
+  .reviewApproved=false | .reviewPostedHead="def456" |
+  .reviewRounds={
+    pr:5, stop:false, stopReason:null, ownerQuestionAt:null, resumedAtRound:0,
+    findings:[{id:"F1",blocking:true,text:"closed finding",note:null,whyMissed:null,ownerChoice:null,firstRound:1,lastRound:3,status:"closed",answer:"fixed - done",rounds:[1,2,3]}],
+    rounds:[
+      {round:1,verdict:"CHANGES_REQUESTED",head:"h1",at:"2020-01-01T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F1"]},
+      {round:2,verdict:"CHANGES_REQUESTED",head:"h2",at:"2020-01-02T00:00:00Z",count:1,blocking:1,new:0,repeated:1,ids:["F1"]},
+      {round:3,verdict:"CHANGES_REQUESTED",head:"h3",at:"2020-01-03T00:00:00Z",count:1,blocking:1,new:0,repeated:1,ids:["F1"]}
+    ]}
+' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HEAD_SHA=def456 run)
+ok "DEV-759 F6: a latest changes-requested review with no open factory finding does not qualify as an extra review round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
