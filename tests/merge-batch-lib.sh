@@ -152,6 +152,11 @@ case "$*" in
     [ -f "$(cpath status-$sha)" ] && st=$(cat "$(cpath status-$sha)")
     url=""
     [ -f "$(cpath status-url-$sha)" ] && url=$(cat "$(cpath status-url-$sha)")
+    if [ -n "$url" ] && [ -f "$(cpath url-after-status)" ]; then
+      n=$(cat "$(cpath url-after-status)")
+      sc=$(cat "$(cpath commit-status-count)" 2>/dev/null || echo 0); sc=$((sc+1)); echo "$sc" > "$(cpath commit-status-count)"
+      [ "$sc" -le "$n" ] && url=""
+    fi
     if [ -n "$url" ]; then
       printf '{"state":"%s","statuses":[{"context":"tests macOS","state":"%s","target_url":"%s"}]}\n' "$st" "$st" "$url"
     else

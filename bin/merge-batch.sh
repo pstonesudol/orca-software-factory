@@ -160,6 +160,12 @@ refresh_all_locks() {
   return 0
 }
 
+# Keep every held lock and claim heartbeat fresh while waiting for the macOS pending job to post the run url before
+# cancelling a batch run this batch started.
+cancel_wait_refresh() {
+  refresh_all_locks || api_error "lost a batch lock while waiting for the macOS run url"
+}
+
 launch_fallbacks() {
   local i k pr subj
   [ "${FACTORY_BATCH_NO_FALLBACK:-0}" = 1 ] && return 0
@@ -894,7 +900,7 @@ batch_check_failed() { # REASON
   echo "batch checks failed: $reason"
   log "" merge-batch "batch checks failed on ${BATCH_SHA:0:12}: $reason"
   if [ "${BATCH_CANCEL_PM:-0}" = 1 ] && [ -n "${PMS_CTX:-}" ]; then
-    cancel_pre_merge_run "" "$R" "$BATCH_SHA" "$PMS_CTX"
+    cancel_pre_merge_run "" "$R" "$BATCH_SHA" "$PMS_CTX" cancel_wait_refresh
     BATCH_CANCEL_PM=0
   fi
   teardown_all

@@ -589,11 +589,21 @@ case "$*" in
       jq -r .since "$clf" > "$STUB_MACOS_CLAIM_LOCK_SEEN"
     fi
     if [ -n "${STUB_MACOS_MOVE_HEAD:-}" ] && [ "$cnt" = "${STUB_MACOS_MOVE_AFTER:-1}" ]; then echo "$STUB_MACOS_MOVE_HEAD" > "$STUB_HEAD_FILE"; fi
+    url="${STUB_MACOS_TARGET_URL:-}"
+    if [ -n "$url" ] && [ -n "${STUB_MACOS_URL_AFTER_READS:-}" ] && [ -n "$cnt" ] && [ "$cnt" -le "$STUB_MACOS_URL_AFTER_READS" ]; then url=""; fi
     ctxs='[]'
     if [ -n "$st" ] && [ "$reqsha" = "${STUB_MACOS_STATUS_SHA:-abc123}" ]; then
-      ctxs=$(jq -cn --arg c "${STUB_MACOS_CONTEXT:-tests macOS}" --arg s "$st" --arg u "${STUB_MACOS_TARGET_URL:-}" '[{context:$c,state:$s,target_url:(if $u=="" then null else $u end)}]')
+      ctxs=$(jq -cn --arg c "${STUB_MACOS_CONTEXT:-tests macOS}" --arg s "$st" --arg u "$url" '[{context:$c,state:$s,target_url:(if $u=="" then null else $u end)}]')
     fi
     printf '{"state":"pending","statuses":%s}\n' "$ctxs"; exit 0;;
+  "api repos/acme/test-app/actions/runs/"*)
+    if [ "${STUB_RUN_STATE_FAIL:-0}" = 1 ]; then echo "stub run state failure" >&2; exit 1; fi
+    case "${STUB_RUN_STATE:-live}" in
+      cancelled) echo '{"status":"completed","conclusion":"cancelled"}';;
+      completed) echo '{"status":"completed","conclusion":"success"}';;
+      *) echo '{"status":"in_progress","conclusion":null}';;
+    esac
+    exit 0;;
   "api -X POST repos/acme/test-app/actions/runs/"*"/cancel")
     rid="${4#repos/acme/test-app/actions/runs/}"; rid="${rid%/cancel}"
     echo "$rid" >> "$STUB_LOG.cancel"
@@ -1694,11 +1704,41 @@ fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=1 run)
 ok "Linux fails with no macOS target url yet: no cancel call, one log line, still exit 2" "[ $rc = 2 ] && grep -q 'CI not green after update-branch: CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && [ ! -s '$STUB_LOG.cancel' ] && [ \"\$(grep -c 'no run url posted yet' '$T/out')\" = 1 ]"
 
+# F2: Linux fails before the pending job posts the target url: wait a bounded time with locks and claim refreshed, then cancel.
+rm -f "$T/updated" "$T/updated.count" "$T/macos-count" "$T/lock-since" "$T/claim-lock-since"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_MACOS_URL_AFTER_READS=2 STUB_MACOS_AGE_LOCK_AT=2 STUB_MACOS_LOCK_SEEN="$T/lock-since" STUB_MACOS_LOCK_SEEN_AT=3 STUB_MACOS_AGE_CLAIM_LOCK_AT=2 STUB_MACOS_CLAIM_LOCK_SEEN="$T/claim-lock-since" STUB_MACOS_CLAIM_LOCK_SEEN_AT=3 STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=1 run)
+ok "F2: Linux failure waits for the run url, refreshes locks and claim each round, then cancels the run once" "[ $rc = 2 ] && grep -q 'CI not green after update-branch: CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && [ \"\$(wc -l < '$STUB_LOG.cancel' | tr -d ' ')\" = 1 ] && grep -qx '424242' '$STUB_LOG.cancel' && grep -q 'preMergeStatus tests macOS: cancelled run 424242' '$T/out' && [ \"\$(cat '$T/macos-count')\" -ge 3 ] && [ -s '$T/lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/lock-since' && [ -s '$T/claim-lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/claim-lock-since'"
+rm -f "$T/lock-since" "$T/claim-lock-since"
+
 # A failed cancel is logged and never changes the exit code.
 rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_CANCEL_FAIL=1 STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=1 run)
 ok "a failed cancel is logged once and still exits 2 as needs human for the Linux checks" "[ $rc = 2 ] && grep -q 'CI not green after update-branch: CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && [ \"\$(grep -c 'could not cancel run 424242' '$T/out')\" = 1 ]"
+
+# F1: the next merge of the same head sees the pending status whose run was cancelled and starts one new run at once.
+rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
+fresh_claim
+rc1=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=1 run)
+cancelled_first=$(cat "$STUB_LOG.cancel" 2>/dev/null | tr '\n' ' ')
+rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
+fresh_claim
+rc2=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_RUN_STATE=cancelled run)
+ok "F1: a later merge of the same head sees the cancelled run behind the pending status and starts one new run at once" "[ $rc1 = 2 ] && [ '$cancelled_first' = '424242 ' ] && [ $rc2 = 0 ] && grep -q 'preMergeStatus tests macOS: run 424242 on abc123 was cancelled, starting a new run' '$T/out' && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ] && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out' && ! grep -q 'run already in flight' '$T/out'"
+rm -f "$T/macos-count"
+
+# F1: a pending status whose run is still live is never restarted beside the live run.
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_RUN_STATE=live run)
+ok "F1: a pending status with a live run state is not restarted and no second run starts beside it" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: run already in flight on abc123' '$T/out' && ! grep -q 'was cancelled, starting a new run' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG' && ! grep -q -- '--remove-label ci: macos' '$STUB_LOG' && grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
+
+# F1: an unreadable run state counts as still running, so no second run is started.
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_RUN_STATE_FAIL=1 run)
+ok "F1: an unreadable run state counts as still running and is not restarted" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: run already in flight on abc123' '$T/out' && ! grep -q 'was cancelled, starting a new run' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG' && grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
 
 # macOS fails while the Linux checks are still pending: stop without waiting Linux out.
 rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
@@ -1711,6 +1751,14 @@ rm -f "$T/macos-count"
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=2 STUB_MACOS_COUNTER="$T/macos-count" run)
 ok "macOS status pending on arrival: new in-flight line, no label added or removed, then passes" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: run already in flight on abc123' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG' && ! grep -q -- '--remove-label ci: macos' '$STUB_LOG' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
+
+# F3: when the macOS status already passed, the wait still reads the head while Linux checks are pending, so a head
+# push during that wait ends as exit 6 for the moved head instead of a CI failure from the old head's checks.
+rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_COUNTER="$T/macos-count" STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_PENDING=1 STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=2 STUB_HEAD_MOVE_AFTER=4 STUB_HEAD_MOVED_TO=def456 run)
+ok "F3: moved head while waiting for Linux after the macOS status passed exits 6, not CI failed" "[ $rc = 6 ] && grep -q 'head moved from abc123 to def456 while waiting for tests macOS' '$T/out' && ! grep -q 'CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
 
 unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_MACOS_AGE_CLAIM_LOCK_AT STUB_MACOS_CLAIM_LOCK_SEEN STUB_MACOS_CLAIM_LOCK_SEEN_AT STUB_MACOS_TARGET_URL STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM STUB_CHECKS_UPDATE_MARKER STUB_CHECKS_AFTER_UPDATE_PENDING STUB_CHECKS_AFTER_UPDATE_FAIL_FROM STUB_CANCEL_FAIL
 echo "--- DEV-591: distinct check names, newest run per name"

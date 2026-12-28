@@ -69,6 +69,12 @@ refresh_locks() {
     "$B/lock.sh" refresh merge-queue "$QUEUE_LOCK_OWNER" || api_error "lost lock merge-queue (owner $QUEUE_LOCK_OWNER)"
   fi
 }
+# Keep every held lock and the claim heartbeat fresh while waiting for the macOS pending job to post the run url before
+# cancelling a run this merge started. A taken-over lock stops the run as an API error, exactly as in the wait loop.
+cancel_wait_refresh() {
+  refresh_locks
+  "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+}
 # A start killed before it recorded its dispatch leaves a startInProgress mark on the claim, and merge.sh can be
 # called while one is still there: bin/remediate.sh starts a fix worker on a claim whose stage is still one of this
 # script's own merge-queue stages, without moving it to fix first, and a manual or Factory Lead retry of bin/run.sh
@@ -144,7 +150,9 @@ wait_gates() { # [CONTEXT]
     [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
     refresh_locks
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
-    if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
+    if [ "$gated" = 1 ]; then
+      # Read the head on every gated round, including while only the Linux side is still pending after the macOS
+      # status already passed, so a moved head ends as exit 6 instead of a CI failure on stale results.
       gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
       sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
       if [ "$sha" != "$head" ]; then
@@ -250,13 +258,15 @@ start_pre_merge_run() { # CONTEXT LABEL HEAD
   return 0
 }
 request_pre_merge_status() { # CONTEXT
-  local ctx=$1 head st rc label
+  local ctx=$1 head detail st url rc label run_id rs
   PM_MSG=""; PM_HEAD=""; PM_STARTED=0; PM_STARTED_HERE=0; PM_RUN_HEAD=""; PM_WAIT_HEAD=""; PM_DONE=0
   gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   PM_WAIT_HEAD="$head"
-  st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
+  detail=$(retry cr_commit_status_detail "$R" "$head" "$ctx"); rc=$?
   [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
+  st=$(printf '%s\n' "$detail" | sed -n '1p')
+  url=$(printf '%s\n' "$detail" | sed -n '2p')
   case "$st" in
     pass)
       PM_HEAD="$head"; PM_DONE=1
@@ -265,6 +275,23 @@ request_pre_merge_status() { # CONTEXT
       return 0;;
     pending)
       PM_STARTED=1
+      # A run this factory cancelled leaves the status pending forever because the macOS workflow never posts a report
+      # for a cancelled run. Read the real state of the run behind the status target url so a later merge of the same
+      # head starts one new run at once, while a live, completed or unreadable run state counts as still running and
+      # never starts a second run beside it.
+      if [ -n "$url" ] && run_id=$(pre_merge_run_id "$url"); then
+        rs=$(retry cr_run_state "$R" "$run_id" 2>/dev/null); rc=$?
+        if [ $rc -eq 0 ] && [ "$rs" = cancelled ]; then
+          log "$K" merge "preMergeStatus $ctx: run $run_id on ${head:0:12} was cancelled, starting a new run"
+          echo "preMergeStatus $ctx: run $run_id on ${head:0:12} was cancelled, starting a new run"
+          label=$(pre_merge_status_label)
+          start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+          [ $rc -eq 0 ] || return "$rc"
+          PM_STARTED_HERE=1
+          PM_RUN_HEAD="$head"
+          return 0
+        fi
+      fi
       log "$K" merge "preMergeStatus $ctx: run already in flight on ${head:0:12}"
       echo "preMergeStatus $ctx: run already in flight on ${head:0:12}"
       return 0;;
@@ -683,7 +710,7 @@ if [ "$wrc" -ne 0 ]; then
   # Cancel a macOS run this merge started only on the Linux failure path, and only while it is still pending on the
   # exact head being gated. A run that was already pending, a run on another commit and an ungated merge are left alone.
   if [ "$PMS_GATED" = 1 ] && [ "$PM_STARTED_HERE" = 1 ] && [ "$PM_DONE" != 1 ] && [ "$PM_RUN_HEAD" = "$PM_WAIT_HEAD" ]; then
-    cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX"
+    cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX" cancel_wait_refresh
   fi
   if [ "$wrc" -eq 6 ]; then api_error "$WAIT_CI_MSG"; fi
   fail "CI not green after update-branch: $WAIT_CI_MSG"
