@@ -983,6 +983,10 @@ merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-d
 run_recover_env "$GREEN_CHECKS" STUB_PR_TITLE=
 ok "a sweep that skips before the rerun leaves the clash fix round record in place" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-clash-done\"' '$F' >/dev/null"
 
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead" | .checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "a real merge rerun spends the clash fix record and removes clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+
 # F6: approval-diff.sh temporary files are removed on every recover.sh exit.
 ok "no approval-diff temporary files are left in the factory tmp folder" "[ -z \"\$(find '$SFT/tmp' -maxdepth 1 \\( -name 'ghtry-*' -o -name 'cmp-*' \\) 2>/dev/null)\" ]"
 
