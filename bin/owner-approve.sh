@@ -362,6 +362,10 @@ if [ "$SECOND_HEAD" != "$LIVE_HEAD" ]; then
   emit_answer 5 changed "The pull request head moved after the approval label was added." false true false
 fi
 
+# The approval is final: the label is on the pull request and the head did not
+# move. Ignore stop signals from this point so the answer, the exit code and the
+# label always agree.
+trap '' TERM INT HUP
 LABEL_MAYBE_ADDED=0
 EXTRA=$(jq -nc --arg ticket "$KEY" --arg repo "$REPO_GH" --argjson pr "$PR" \
   --arg head "$LIVE_HEAD" --arg diff "$DIFF_SHA" \

@@ -83,6 +83,40 @@ EOS
 printf '#!/bin/bash\necho "orca $*" >> "$STUB_LOG"\necho stub\n' > "$T/stub/orca"
 chmod +x "$T/stub/gh" "$T/stub/orca"
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+REAL_JQ=$(command -v jq) || { echo "jq is required" >&2; exit 2; }
+export STUB_REAL_JQ="$REAL_JQ"
+cat > "$T/stub/signal_owner" <<'EOS'
+#!/bin/bash
+# Send SIG to the outermost ancestor running owner-approve.sh.
+sig=$1 target="" pid=$PPID
+while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+  args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+  case "$args" in
+    *owner-approve.sh*) target=$pid;;
+  esac
+  pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+done
+[ -n "$target" ] || exit 1
+kill -s "$sig" "$target" 2>/dev/null || exit 1
+EOS
+cat > "$T/stub/jq" <<'EOS'
+#!/bin/bash
+# Wrap jq to send a stop signal at a chosen owner-approve.sh step.
+sig="" prev=""
+for a in "$@"; do
+  if [ "$prev" = "--arg" ]; then
+    case "$a" in
+      code) [ -n "${STUB_SIGNAL_ON_ANSWER:-}" ] && sig=$STUB_SIGNAL_ON_ANSWER;;
+      diff) [ -n "${STUB_SIGNAL_ON_EXTRA:-}" ] && sig=$STUB_SIGNAL_ON_EXTRA;;
+      t) [ -n "${STUB_SIGNAL_ON_LOG:-}" ] && sig=$STUB_SIGNAL_ON_LOG;;
+    esac
+  fi
+  prev=$a
+done
+if [ -n "$sig" ]; then "$(dirname "$0")/signal_owner" "$sig" || true; fi
+exec "$STUB_REAL_JQ" "$@"
+EOS
+chmod +x "$T/stub/signal_owner" "$T/stub/jq"
 for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
 cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
@@ -146,7 +180,9 @@ reset_run() {
     STUB_SECOND_VIEW_FAIL=0 STUB_SECOND_VIEW_NONJSON=0 \
     STUB_LABELS_FAIL=0 STUB_LABELS_FAIL_AFTER_ADD=0 STUB_LABELS_NONJSON=0 STUB_DIFF_FAIL=0 \
     STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_DIFF_TEXT="$DIFF_TEXT" \
-    STUB_SIGNAL_AFTER_ADD='' STUB_SIGNAL_ON_LABELS=''
+    STUB_SIGNAL_AFTER_ADD='' STUB_SIGNAL_ON_LABELS='' \
+    STUB_SIGNAL_ON_ANSWER='' STUB_SIGNAL_ON_EXTRA='' STUB_SIGNAL_ON_LOG='' \
+    STUB_SIGNAL_ON_UNLOCK='' STUB_SIGNAL_ON_SOURCE=''
 }
 run_cmd() {
   out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
@@ -350,6 +386,23 @@ export STUB_SIGNAL_AFTER_ADD=TERM STUB_REMOVE_FAIL=1
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 export STUB_SIGNAL_AFTER_ADD='' STUB_REMOVE_FAIL=0
 ok "a signal after the label whose removal fails exits 7 label-left-behind" "[ $rc = 7 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"label-left-behind\" and .approved==false and .labelLeftBehind==true' >/dev/null && labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+
+echo "--- stop signals after the approval is final"
+for sig in TERM INT HUP; do
+  reset_run
+  export STUB_SIGNAL_ON_EXTRA=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_EXTRA=''
+  ok "a $sig signal during the extra work after the label is verified still exits 0 approved with one JSON" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"approved\" and .ok==true and .approved==true and .changed==false and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal during the extra work after the label is verified leaves the label on the pull request and releases the lock" "labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+  reset_run
+  export STUB_SIGNAL_ON_LOG=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_LOG=''
+  ok "a $sig signal during the approval log after the label is verified still exits 0 approved with one JSON" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"approved\" and .ok==true and .approved==true and .changed==false and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal during the approval log after the label is verified leaves the label on the pull request and releases the lock" "labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+done
+
 reset_run
 printf 'merge-approved\n' > "$STUB_LABELS_FILE"
 export STUB_SIGNAL_ON_LABELS=TERM
@@ -420,6 +473,17 @@ echo "--- stop signal while taking the claim lock"
 cp -p "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl-real.sh"
 cat > "$SFT/bin/claimctl.sh" <<'EOS'
 #!/bin/bash
+if [ "${1:-}" = unlock ] && [ -n "${STUB_SIGNAL_ON_UNLOCK:-}" ]; then
+  pid=$PPID
+  args=""
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    case "$args" in
+      *owner-approve.sh*) kill -s "$STUB_SIGNAL_ON_UNLOCK" "$pid" 2>/dev/null || true; break;;
+    esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+fi
 "$(dirname "$0")/claimctl-real.sh" "$@"
 st=$?
 if [ "${1:-}" = lock ] && [ -n "${STUB_SIGNAL_ON_LOCK:-}" ]; then
@@ -458,6 +522,7 @@ export STUB_SIGNAL_ON_LOCK=''
 ok "a TERM signal while taking another run's claim lock exits 143 with one interrupted answer" "[ $rc = 143 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false' >/dev/null"
 ok "a stop signal during a failed claim lock acquisition leaves another run's lock and owner untouched" "[ -d '$LOCK_DIR' ] && [ \"\$(jq -r '.owner // empty' '$LOCK_DIR/owner.json' 2>/dev/null)\" = other-owner ] && [ \"\$(gh_calls)\" = 0 ]"
 FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release claim-test-app-ENG-1 other-owner
+
 cp -p "$SFT/bin/claimctl-real.sh" "$SFT/bin/claimctl.sh"
 rm -f "$SFT/bin/claimctl-real.sh"
 

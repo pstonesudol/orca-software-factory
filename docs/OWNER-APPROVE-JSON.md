@@ -114,6 +114,7 @@ Example refusal answer:
 The command never removes a label that was already present when it read the labels; `already-approved` adds and removes nothing.
 The claim lock is released on exit by a trap.
 A `TERM`, `INT` or `HUP` signal stops the command with an `interrupted` answer on stdout like any other answer: it removes the label if this run may have added it, and still releases the claim lock even when the signal arrives while the lock is being taken. If removal fails, the command answers `label-left-behind` with exit 7.
+Once the approval is final (the label was added and the head was read back unchanged), `TERM`, `INT` and `HUP` are ignored: the command answers `approved` with exit 0 and leaves the label on the pull request, so the answer, the exit code and the label always agree.
 
 ## Exit codes and codes
 
@@ -147,7 +148,7 @@ A `TERM`, `INT` or `HUP` signal stops the command with an `interrupted` answer o
 - `changed`: the live head or diff no longer matches the claim baseline, or the head moved just after the label was added. Any label added by this command has been removed unless the answer is `label-left-behind`.
 - `forge-unreadable`: a forge read failed or returned an answer that could not be parsed, or the label could not be added. Any label added before the failure has been removed unless the answer is `label-left-behind`.
 - `label-left-behind`: the label could not be removed after a failure or a moved head. The message names the label, repository and pull request and says the label must be removed by hand.
-- `interrupted`: the command was stopped by `HUP` (129), `INT` (130) or `TERM` (143). It records no approval. Any label this run added was removed first unless the answer is `label-left-behind`, and the claim lock is released.
+- `interrupted`: the command was stopped by `HUP` (129), `INT` (130) or `TERM` (143) before the approval was final. It records no approval. Any label this run added was removed first unless the answer is `label-left-behind`, and the claim lock is released.
 
 No refused or changed answer leaves the approval label behind, except `label-left-behind`, which reports that removal failed.
 
