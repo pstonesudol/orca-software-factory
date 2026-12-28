@@ -24,7 +24,7 @@ setup/init.sh --dry-run
 
 Then run it without `--dry-run`. If you leave a value out and run in a terminal, it prompts for it. It refuses any value that looks like a secret.
 
-The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`) and two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template; see section 5).
+The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`) and four optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name), `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template; see section 5), `PRE_MERGE_STATUS` (commit status of an optional extra test on a Mac or Windows before merging) and `PRE_MERGE_STATUS_LABEL` (the pull request label that starts that test, default `ci: macos`).
 
 - `CHECKS_RE` is required. It is the regex of the CI check names the merge queue waits for, and every matching check must be SUCCESS before a merge, so do not match optional or skippable checks. List your check names with `gh pr checks <a recent PR number>`. Set `requiredCheckCount` in the repository block to how many matching checks must exist; it overrides the global `merge.requiredCheckCount`, and the fallback when neither is set is 2.
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
