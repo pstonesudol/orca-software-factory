@@ -115,7 +115,7 @@ case "$CMD" in
     then (.reviewRounds.ownerQuestionAt // "") else "" end' "$F" 2>/dev/null) || OLD_OQ=""
   PARSED="$TMP/findings-parse-$K-$$.jsonl"
   : > "$PARSED" || exit 1
-  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""
+  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_CLOSED=0
   emit_finding() {
     [ "$CUR_ACTIVE" = 1 ] || return 0
     jq -nc --argjson blocking "$CUR_BLOCKING" --arg text "$CUR_TEXT" \
@@ -126,7 +126,7 @@ case "$CMD" in
        + (if $has_choice == 1 then {ownerChoice:$choice} else {} end)' >> "$PARSED"
   }
   reset_finding() {
-    CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""
+    CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_CLOSED=0
   }
   NEAR_MISS=()
   LN=0
@@ -142,7 +142,7 @@ case "$CMD" in
       CUR_TEXT=${BASH_REMATCH[5]}
       CUR_TEXT=$(printf '%s' "$CUR_TEXT" | sed -E 's/[[:space:]]+$//')
       if [ "$kind" = blocking ]; then CUR_BLOCKING=true; else CUR_BLOCKING=false; fi
-      CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""
+      CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_CLOSED=0
     else
       # Any line that mentions FINDING but did not parse as a finding is a near-miss marker.
       if [[ "$line" == *FINDING* ]] && [[ ! "$line" =~ ^(REVIEW|HEAD|MODEL): ]] && [[ ! "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]: ]] && [[ ! "$norm" =~ ^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]: ]]; then
@@ -156,15 +156,24 @@ case "$CMD" in
           emit_finding || { rm -f "$PARSED"; exit 1; }
           reset_finding
         elif [[ "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:[[:space:]]*(.*)$ ]]; then
-          # End the finding at why-missed, store that line separately, and keep it out of the match.
+          # Store why-missed separately and close the finding so trailing prose and indented lines
+          # after it are not joined to its text, while an owner-choice line may still follow it.
           CUR_HAS_WHY=1
           CUR_WHY=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
-          emit_finding || { rm -f "$PARSED"; exit 1; }
-          reset_finding
+          if [ "$CUR_CLOSED" = 1 ]; then
+            emit_finding || { rm -f "$PARSED"; exit 1; }
+            reset_finding
+          else
+            CUR_CLOSED=1
+          fi
         elif [[ "$norm" =~ ^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]:[[:space:]]*(.*)$ ]]; then
           # Store owner-choice separately without ending the finding or adding it to its text.
           CUR_HAS_CHOICE=1
           CUR_CHOICE=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
+        elif [ "$CUR_CLOSED" = 1 ]; then
+          # A why-missed finding stays closed to everything after it except an owner-choice line.
+          emit_finding || { rm -f "$PARSED"; exit 1; }
+          reset_finding
         elif [[ "$raw" =~ ^[[:space:]] ]]; then
           if [ -n "$CUR_TEXT" ]; then
             CUR_TEXT="$CUR_TEXT $line"
@@ -356,7 +365,7 @@ case "$CMD" in
   echo "Answer every listed finding id in your report, one line per finding id, in exactly one of these shapes:"
   echo "F<id>: fixed - <what changed>"
   echo "F<id>: not fixed - <why>"
-  echo "F<id>: owner choice - <why the owner must decide>"
+  echo "F<id>: owner choice - <what the owner must decide>"
   exit 0;;
  check)
   REPORT=${3:-}
