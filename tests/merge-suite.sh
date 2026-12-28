@@ -482,6 +482,7 @@ case "$*" in
     CC=$(cat "$STUB_CHECKS_COUNTER" 2>/dev/null || echo 0); CC=$((CC+1)); echo "$CC" > "$STUB_CHECKS_COUNTER"
     if [ -n "${STUB_CHECKS_UPDATE_MARKER:-}" ] && [ -f "$STUB_CHECKS_UPDATE_MARKER" ]; then
       UC=$(cat "${STUB_CHECKS_UPDATE_MARKER}.count" 2>/dev/null || echo 0); UC=$((UC+1)); echo "$UC" > "${STUB_CHECKS_UPDATE_MARKER}.count"
+      if [ -n "${STUB_HEAD_MOVE_ON_UPDATE_CHECKS:-}" ] && [ "$UC" = "$STUB_HEAD_MOVE_ON_UPDATE_CHECKS" ] && [ "${STUB_HEAD_MOVED_TO+x}" = x ]; then printf '%s\n' "$STUB_HEAD_MOVED_TO" > "$STUB_HEAD_FILE"; fi
       if [ -n "${STUB_CHECKS_AFTER_UPDATE_PENDING:-}" ] && [ "$UC" -le "$STUB_CHECKS_AFTER_UPDATE_PENDING" ]; then
         echo '[{"name":"build","state":"pending"},{"name":"test","state":"pending"}]'; exit 0
       fi
@@ -1847,10 +1848,12 @@ rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MA
 ok "macOS status pending on arrival: new in-flight line, no label added or removed, then passes" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: run already in flight on abc123' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG' && ! grep -q -- '--remove-label ci: macos' '$STUB_LOG' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
 
 # F3: when the macOS status already passed, the wait still reads the head while Linux checks are pending, so a head
-# push during that wait ends as exit 6 for the moved head instead of a CI failure from the old head's checks.
+# push during the Linux poll that reports the failure ends as exit 6 for the moved head instead of a CI failure from
+# the old head's checks. The stub moves the head on the second post-update checks poll, not after a fixed number of
+# head reads, so extra head reads from timing or new code cannot make the head move before the macOS status is read.
 rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
 fresh_claim
-rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_COUNTER="$T/macos-count" STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_PENDING=1 STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=2 STUB_HEAD_MOVE_AFTER=4 STUB_HEAD_MOVED_TO=def456 run)
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_COUNTER="$T/macos-count" STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_PENDING=1 STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=2 STUB_HEAD_MOVE_ON_UPDATE_CHECKS=2 STUB_HEAD_MOVED_TO=def456 run)
 ok "F3: moved head while waiting for Linux after the macOS status passed exits 6, not CI failed" "[ $rc = 6 ] && grep -q \"head moved after preMergeStatus tests macOS passed on abc123 (now def456)\" '$T/out' && ! grep -q 'CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
 rm -f "$T/macos-count"
 
@@ -1861,7 +1864,7 @@ fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_FAIL_AFTER_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_PENDING=2 run)
 ok "A: early macOS pass then failure on the same head while Linux runs exits 2, names the macOS side and does not merge" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS failed on abc123 before merging' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--add-label ci: macos' '$STUB_LOG' && [ \"\$(cat '$T/macos-count')\" -ge 2 ]"
 
-unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_MACOS_AGE_CLAIM_LOCK_AT STUB_MACOS_CLAIM_LOCK_SEEN STUB_MACOS_CLAIM_LOCK_SEEN_AT STUB_MACOS_TARGET_URL STUB_MACOS_URL_AFTER_READS STUB_MACOS_URL_SWITCH_AFTER STUB_MACOS_REPLACEMENT_URL STUB_RUN_STATE STUB_RUN_STATE_FAIL STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM STUB_CHECKS_UPDATE_MARKER STUB_CHECKS_AFTER_UPDATE_PENDING STUB_CHECKS_AFTER_UPDATE_FAIL_FROM STUB_CANCEL_FAIL
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_MACOS_AGE_CLAIM_LOCK_AT STUB_MACOS_CLAIM_LOCK_SEEN STUB_MACOS_CLAIM_LOCK_SEEN_AT STUB_MACOS_TARGET_URL STUB_MACOS_URL_AFTER_READS STUB_MACOS_URL_SWITCH_AFTER STUB_MACOS_REPLACEMENT_URL STUB_RUN_STATE STUB_RUN_STATE_FAIL STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM STUB_CHECKS_UPDATE_MARKER STUB_CHECKS_AFTER_UPDATE_PENDING STUB_CHECKS_AFTER_UPDATE_FAIL_FROM STUB_HEAD_MOVE_ON_UPDATE_CHECKS STUB_CANCEL_FAIL
 echo "--- DEV-591: distinct check names, newest run per name"
 set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }
