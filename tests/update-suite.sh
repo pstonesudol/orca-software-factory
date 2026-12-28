@@ -11,17 +11,17 @@ printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"
 printf '#!/bin/bash\necho "Server Version: stub"\nexit 0\n' > "$T/stub/docker"
 chmod +x "$T/stub/"*
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
-for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
-cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
+for p in setup bin shim prechecks automations bots; do copy_tree "$D/$p" "$T/template/$p" || exit 2; done
+copy_tree "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
-cp -R "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
-cp -R "$D/policy/." "$T/template/policy/" || exit 2
+copy_tree "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
+copy_tree "$D/policy/." "$T/template/policy/" || exit 2
 cp "$D/VERSION" "$T/template/VERSION" || exit 2
-git -C "$T/template" init -q -b main || exit 2
+git_init_fast "$T/template" || exit 2
 git -C "$T/template" add -A || exit 2
 git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm initial || exit 2
 BASE_SHA=$(git -C "$T/template" rev-parse HEAD)
-git init -q -b main "$T/checkout" || exit 2
+git_init_fast "$T/checkout" || exit 2
 git -C "$T/checkout" remote add origin https://github.com/acme/test-app.git || exit 2
 
 export HOME="$T/skeleton"
@@ -36,11 +36,11 @@ mkdir -p "$T/template/setup" "$T/template/bin" "$T/template/docs" "$T/template/a
 for f in init.sh lib-version.sh lib-running.sh lib-secret.sh validate-policy.sh doctor.sh update.sh; do cp "$T/template-full/setup/$f" "$T/template/setup/$f" || exit 2; done
 for f in forge.sh forge-github.sh forge-gitlab.sh lib.sh merge.sh validate-policy.sh; do cp "$T/template-full/bin/$f" "$T/template/bin/$f" || exit 2; done
 cp "$T/template-full/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
-cp -R "$T/template-full/docs/playbook" "$T/template/docs/playbook" || exit 2
+copy_tree "$T/template-full/docs/playbook" "$T/template/docs/playbook" || exit 2
 cp "$T/template-full/automations/create-automations.sh" "$T/template/automations/create-automations.sh" || exit 2
 cp "$T/template-full/VERSION" "$T/template/VERSION" || exit 2
 chmod +x "$T/template/setup/"*.sh "$T/template/bin/"*.sh "$T/template/automations/create-automations.sh"
-git -C "$T/template" init -q -b main || exit 2
+git_init_fast "$T/template" || exit 2
 git -C "$T/template" add -A || exit 2
 git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm minimal || exit 2
 BASE_SHA=$(git -C "$T/template" rev-parse HEAD)
@@ -51,7 +51,7 @@ fresh() { # NAME
   export HOME="$T/$1"
   rm -rf "$HOME"
   mkdir -p "$HOME"
-  cp -R "$T/skeleton/." "$HOME/" || exit 2
+  copy_tree "$T/skeleton/." "$HOME/" || exit 2
   SFT="$HOME/.orca/software-factory"
 }
 reset_template() { git -C "$T/template" reset -q --hard "$BASE_SHA" && git -C "$T/template" clean -fdq; }
@@ -149,7 +149,10 @@ mk_claim ENG-POLL dev
 env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 0.02 --poll-seconds 3 </dev/null >"$T/poll.out" 2>&1 &
 pid=$!
 i=0; while ! grep -q 'waiting for running work: ENG-POLL' "$T/poll.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-sleep 1.5
+# Remove the claim after update.sh's deadline (0.02 minutes rounds to 1 second) has passed,
+# but before its 3 second poll can end, without waiting for the "gave up" result.
+poll_remove=$(( $(date -u +%s) + 2 ))
+while [ "$(date -u +%s)" -lt "$poll_remove" ]; do sleep 0.05; done
 rm_claim ENG-POLL
 wait "$pid"; r=$?
 ok "a poll longer than the timeout gives up instead of upgrading after the deadline" "[ $r = 1 ] && grep -q 'gave up after 0.02 minutes' '$T/poll.out'"
@@ -305,7 +308,7 @@ ok "a held per-PR lock is named by update dry run" "[ $r = 0 ] && grep -q 'would
 echo "--- SF_TARGET selected install lock operations use the target factory"
 reset_template
 export HOME="$T/alt-home"; rm -rf "$HOME"; mkdir -p "$HOME"
-cp -R "$T/skeleton/." "$HOME/" || exit 2
+copy_tree "$T/skeleton/." "$HOME/" || exit 2
 mkdir -p "$HOME/.orca"; mv "$HOME/.orca/software-factory" "$HOME/.orca/other-factory"
 SFT="$HOME/.orca/other-factory"
 append_template bin/merge.sh '# UPDATE ALT TARGET MARKER' "template alt target change"
