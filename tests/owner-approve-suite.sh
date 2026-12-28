@@ -182,7 +182,7 @@ reset_run() {
     STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_DIFF_TEXT="$DIFF_TEXT" \
     STUB_SIGNAL_AFTER_ADD='' STUB_SIGNAL_ON_LABELS='' \
     STUB_SIGNAL_ON_ANSWER='' STUB_SIGNAL_ON_EXTRA='' STUB_SIGNAL_ON_LOG='' \
-    STUB_SIGNAL_ON_UNLOCK='' STUB_SIGNAL_ON_SOURCE=''
+    STUB_SIGNAL_ON_UNLOCK='' STUB_SIGNAL_ON_SOURCE='' STUB_SIGNAL_ON_SOURCE_SIGNAL=''
 }
 run_cmd() {
   out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
@@ -547,6 +547,29 @@ done
 cp -p "$SFT/bin/claimctl-real.sh" "$SFT/bin/claimctl.sh"
 rm -f "$SFT/bin/claimctl-real.sh"
 
+echo "--- stop signals while the shared helper scripts are sourced"
+for src in lib.sh approval-diff.sh; do
+  cp -p "$SFT/bin/$src" "$SFT/bin/$src.orig"
+  {
+    printf '%s\n' 'if [ "${STUB_SIGNAL_ON_SOURCE:-}" = "'"$src"'" ]; then kill -s "${STUB_SIGNAL_ON_SOURCE_SIGNAL:?}" $$; fi'
+    cat "$SFT/bin/$src.orig"
+  } > "$SFT/bin/$src"
+  for sig in TERM INT HUP; do
+    case "$sig" in
+      TERM) want_rc=143;;
+      INT) want_rc=130;;
+      HUP) want_rc=129;;
+    esac
+    reset_run
+    export STUB_SIGNAL_ON_SOURCE=$src STUB_SIGNAL_ON_SOURCE_SIGNAL=$sig
+    run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+    export STUB_SIGNAL_ON_SOURCE='' STUB_SIGNAL_ON_SOURCE_SIGNAL=''
+    ok "a $sig signal while $src is being sourced exits $want_rc with one interrupted answer and no label or lock" "[ $rc = $want_rc ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .changed==false and .labelLeftBehind==false' >/dev/null && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+  done
+  cp -p "$SFT/bin/$src.orig" "$SFT/bin/$src"
+  rm -f "$SFT/bin/$src.orig"
+done
+
 echo "--- argument validation"
 reset_run
 # shellcheck disable=SC2034 # used by the ok assertion below
@@ -647,6 +670,9 @@ for ec in 143 130 129; do
 done
 ok "the contract says --head must be a full lowercase commit" "grep -Fq 'must be a full lowercase commit' '$DOC'"
 ok "the contract says a short or uppercase --head is refused" "grep -Fq 'short or uppercase commit is refused' '$DOC'"
+ok "the contract says signals are ignored once the approval is final" "grep -Fq 'Once the approval is final' '$DOC' && grep -Fq 'TERM\`, \`INT\` and \`HUP\` are ignored' '$DOC'"
+ok "the contract says signals are ignored while writing an answer and during cleanup" "grep -Fq 'at the start of writing an answer and of the exit cleanup' '$DOC'"
+ok "the contract says the traps are installed before the helper scripts are sourced" "grep -Fq 'traps are installed after argument validation' '$DOC' && grep -Fq 'before \`bin/lib.sh\` and \`bin/approval-diff.sh\` are sourced' '$DOC'"
 for sig in $SIGNALS; do
   ok "the contract names agent signal $sig" "grep -Fq -- '$sig' '$DOC'"
 done

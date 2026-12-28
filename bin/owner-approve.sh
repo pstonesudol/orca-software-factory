@@ -126,6 +126,23 @@ emit_answer() { # EXIT CODE MESSAGE APPROVED CHANGED LABEL_LEFT_BEHIND
   exit "$ec"
 }
 
+signal_exit() { # SIGNAL CODE
+  local sig=$1 code=$2
+  trap '' TERM INT HUP
+  if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
+    LABEL_MAYBE_ADDED=0
+    if ! gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1; then
+      emit_answer 7 label-left-behind "The label $LABEL was left on $REPO_GH pull request $PR and must be removed by hand." false false true
+    fi
+  fi
+  emit_answer "$code" interrupted "The command was stopped by SIG$sig before it finished; no approval was recorded."
+}
+# Install the stop signal traps before the policy and shared helper scripts are read,
+# so a signal can always print a JSON answer with what is available here.
+trap 'signal_exit TERM 143' TERM
+trap 'signal_exit INT 130' INT
+trap 'signal_exit HUP 129' HUP
+
 agent_session_detected() {
   local v val
   for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE CLAUDE_CODE_IS_COWORK \
@@ -172,20 +189,6 @@ cleanup() {
   rm -f "$GH_TRY_FILE" "${TMP:-}/ghtry-$$.err" 2>/dev/null || true
 }
 trap cleanup EXIT
-signal_exit() { # SIGNAL CODE
-  local sig=$1 code=$2
-  trap '' TERM INT HUP
-  if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
-    LABEL_MAYBE_ADDED=0
-    if ! gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1; then
-      emit_answer 7 label-left-behind "The label $LABEL was left on $REPO_GH pull request $PR and must be removed by hand." false false true
-    fi
-  fi
-  emit_answer "$code" interrupted "The command was stopped by SIG$sig before it finished; no approval was recorded."
-}
-trap 'signal_exit TERM 143' TERM
-trap 'signal_exit INT 130' INT
-trap 'signal_exit HUP 129' HUP
 
 policy_readable() {
   [ -f "$POL" ] && [ -r "$POL" ] || return 1
