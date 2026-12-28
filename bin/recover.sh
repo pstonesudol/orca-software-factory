@@ -473,17 +473,26 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # A finished extra review round that reached the review or merge queue continues its review or merge
   # step on the review counter and limit, never the real-problem attempts limit (F3), while the
   # required checks are readable and none is failing (a red or unreadable read is never a review round).
-  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_KIND" = real ] && [ "$LAST_FIX_KIND" = review ] \
-    && [ -n "$MPR" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ]; then
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_KIND" = real ] && [ "$LAST_FIX_KIND" = review ]; then
+    RV_PR=""
+    RV_STAGE_OK=0
     case "$MSTAGE" in
-      review|ci-wait|pr-maintenance|merge-queue|merging)
-        RV_RAW=$(retry cr_checks "$REPO_GH" "$MPR" 2>/dev/null); RV_RC=$?
-        if [ "$RV_RC" -eq 0 ] && printf '%s' "$RV_RAW" | jq -e 'type=="array"' >/dev/null 2>&1 \
-          && RV_LINES=$(printf '%s' "$RV_RAW" | checks_by_name 2>/dev/null) \
-          && ! printf '%s\n' "$RV_LINES" | grep -q $'^fail\t'; then
-          ROUND_KIND=review
+      ci-wait|pr-maintenance|merge-queue|merging)
+        if [ -n "$MPR" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ]; then
+          RV_PR=$MPR; RV_STAGE_OK=1
         fi;;
+      review)
+        RV_PR=$(jq -r '.prNumber // empty' "$F" 2>/dev/null) || RV_PR=""
+        [[ "$RV_PR" =~ ^[0-9]+$ ]] && RV_STAGE_OK=1;;
     esac
+    if [ "$RV_STAGE_OK" = 1 ]; then
+      RV_RAW=$(retry cr_checks "$REPO_GH" "$RV_PR" 2>/dev/null); RV_RC=$?
+      if [ "$RV_RC" -eq 0 ] && printf '%s' "$RV_RAW" | jq -e 'type=="array"' >/dev/null 2>&1 \
+        && RV_LINES=$(printf '%s' "$RV_RAW" | checks_by_name 2>/dev/null) \
+        && ! printf '%s\n' "$RV_LINES" | grep -q $'^fail\t'; then
+        ROUND_KIND=review
+      fi
+    fi
   fi
   # A proven red check head is counted as a clash round at most once: the same head still red on a later sweep
   # needs a fix round, so recover.sh neither counts again nor reruns merge.sh for it. That skip applies only when
