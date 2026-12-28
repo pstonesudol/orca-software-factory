@@ -2890,7 +2890,7 @@ echo "--- DEV-759 F3: one lost review worker does not spend the six extra review
 jq '.limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 dev759_claim_with_findings review 3 1
 NOW_F3=$(date -u +%FT%TZ)
-jq --arg n "$NOW_F3" '.prNumber=5 | .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" | .dispatchId="disp-dead-review" | .dispatchStage="review" | .stageStartedAt=$n | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+jq --arg n "$NOW_F3" '.lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" | .dispatchId="disp-dead-review" | .dispatchStage="review" | .stageStartedAt=$n | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
 reset_env
@@ -2910,5 +2910,69 @@ for _i in 2 3 4 5 6; do
   fi
 done
 ok "DEV-759 F3: with the key at 6 and one lost review worker, all six extra review fix rounds start and none asks the owner" "[ $f3_ok = 1 ] && [ $f3_starts = 5 ] && jq -e '.extraReviewRounds==6 and .extraReviewRetries==0 and (.ownerAskedAt // null)==null' '$F' >/dev/null && ! grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+
+echo "--- DEV-759 F3: real scripts through a fourth review, extra fix, lost review and lost merge keep every counter right"
+cp "$SFT/bin/merge.sh" "$T/merge.real759"
+printf 'QA: PASS\n' > "$T/wf759-qa.md"
+printf 'No findings.\n' > "$T/wf759-approved.md"
+workflow_state_ok() { # LABEL ATTEMPTS EXTRA_REVIEW REREVIEW_RETRIES
+  ok "DEV-759 workflow $1" "jq -e --argjson a '$2' --argjson x '$3' --argjson r '$4' '.attempts==\$a and (.extraReviewRounds // 0)==\$x and (.extraReviewRetries // 0)==\$r' '$F' >/dev/null"
+}
+jq '.limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+for A in 3 1; do
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  claim review "$A"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+  setup_ok=1
+  for i in 1 2 3; do
+    printf 'FINDING 1 [blocking]: Workflow finding %s\n' "$i" > "$T/wf759-$i.md"
+    reset_env
+    rc=0; "$SFT/bin/review-comment.sh" ENG-1 5 CHANGES_REQUESTED "$T/wf759-$i.md" "$T/wf759-qa.md" reviewer-model qa-model > "$T/log/wf$A-setup$i" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || setup_ok=0
+  done
+  ok "DEV-759 workflow attempts $A setup: three changes-requested reviews are recorded with no stop" "[ $setup_ok = 1 ] && jq -e '.reviewRounds.stop==false and ([.reviewRounds.rounds[] | select(.verdict==\"CHANGES_REQUESTED\")] | length)==3' '$F' >/dev/null"
+  workflow_state_ok "attempts $A setup counts: attempts $A extraReviewRounds 0 extraReviewRetries 0" "$A" 0 0
+
+  printf 'FINDING 1 [blocking]: Workflow finding 4\n' > "$T/wf759-4.md"
+  reset_env
+  rc=0; "$SFT/bin/review-comment.sh" ENG-1 5 CHANGES_REQUESTED "$T/wf759-4.md" "$T/wf759-qa.md" reviewer-model qa-model > "$T/log/wf$A-step1" 2>&1 || rc=$?
+  ok "DEV-759 workflow attempts $A step 1: fourth changes-requested review starts an extra round without stopping" "[ $rc = 0 ] && grep -q 'changesRequested=4' '$T/log/wf$A-step1' && jq -e '.reviewRounds.stop==false and ([.reviewRounds.rounds[] | select(.verdict==\"CHANGES_REQUESTED\")] | length)==4' '$F' >/dev/null"
+  workflow_state_ok "attempts $A step 1 counts: attempts $A extraReviewRounds 0 extraReviewRetries 0" "$A" 0 0
+
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+  rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+  ok "DEV-759 workflow attempts $A step 2: remediate starts an extra fix worker charging extraReviewRounds only" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-1\"' '$F' >/dev/null && grep -q 'extra review round, limit limits.autoExtraReviewRounds' '$SFT/logs/factory.jsonl'"
+  workflow_state_ok "attempts $A step 2 counts: attempts $A extraReviewRounds 1 extraReviewRetries 0" "$A" 1 0
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+
+  reset_env
+  rc=0; "$SFT/bin/run.sh" ENG-1 review stub/a > "$T/log/wf$A-step3" 2>&1 || rc=$?
+  ok "DEV-759 workflow attempts $A step 3: a review worker starts at stage review with no prNumber on the claim" "[ $rc = 0 ] && jq -e '.stage==\"review\" and .dispatchId==\"disp-1\" and (has(\"prNumber\")|not) and .reviewApproved==false' '$F' >/dev/null && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+  workflow_state_ok "attempts $A step 3 counts: attempts $A extraReviewRounds 1 extraReviewRetries 0" "$A" 1 0
+
+  reset_env
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+  rc=0; GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/wf$A-step4" 2>&1 || rc=$?
+  ok "DEV-759 workflow attempts $A step 4: recover relaunches the lost review worker on extraReviewRetries" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/wf$A-step4' && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+  workflow_state_ok "attempts $A step 4 counts: attempts $A extraReviewRounds 1 extraReviewRetries 1" "$A" 1 1
+
+  reset_env
+  rc=0; "$SFT/bin/review-comment.sh" ENG-1 5 APPROVED "$T/wf759-approved.md" "$T/wf759-qa.md" reviewer-model qa-model > "$T/log/wf$A-step5" 2>&1 || rc=$?
+  ok "DEV-759 workflow attempts $A step 5: the re-review approves the pull request" "[ $rc = 0 ] && jq -e '.reviewApproved==true and .reviewPostedHead==\"def456\" and .reviewRounds.rounds[-1].verdict==\"APPROVED\"' '$F' >/dev/null"
+  workflow_state_ok "attempts $A step 5 counts: attempts $A extraReviewRounds 1 extraReviewRetries 1" "$A" 1 1
+
+  cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+  chmod +x "$SFT/bin/merge.sh"
+  reset_env
+  prlist '[{"number":5,"state":"open","title":"t","headSha":"def456","mergeable":"clean"}]'
+  rc=0; GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/wf$A-step6" 2>&1 || rc=$?
+  cp "$T/merge.real759" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+  ok "DEV-759 workflow attempts $A step 6: recover continues the approved extra round by restarting merge on extraReviewRetries" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/wf$A-step6'"
+  workflow_state_ok "attempts $A step 6 counts: attempts $A extraReviewRounds 1 extraReviewRetries 2" "$A" 1 2
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

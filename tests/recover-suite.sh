@@ -1534,7 +1534,8 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 review
 F="$SFT/state/claims/test-app/ENG-1/state.json"
-jq '.attempts=3 | .extraReviewRounds=1 | .prNumber=5 | .reviewApproved=false |
+jq '.attempts=3 | .extraReviewRounds=1 | .reviewApproved=false |
+    .reviewRounds={pr:5,stop:false,stopReason:null,ownerQuestionAt:null,resumedAtRound:0,findings:[],rounds:[]} |
     .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" |
     .dispatchId="disp-dead-review" | .dispatchStage="review"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true

@@ -872,7 +872,6 @@ cp "$SFT/intake-policy.json" "$T/pol.before-f2"
 jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 eligible_review_record() { # STATE_FILE ROUNDS
   jq --argjson n "$2" '
-    .prNumber=5 |
     .reviewRounds={
       pr:5, stop:false, stopReason:null, ownerQuestionAt:null, resumedAtRound:0,
       findings:[{id:"F1",blocking:true,text:"open finding",note:null,whyMissed:null,ownerChoice:null,firstRound:1,lastRound:$n,status:"open",answer:null,rounds:([range(1; $n+1)])}],
