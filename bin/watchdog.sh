@@ -79,28 +79,37 @@ release_needs_human() { # KEY REASON
 # decision, adopted or already on the claim, empty when there is none), 1 to keep the claim (already printed and
 # logged), 2 to release it now (GATE_REASON already set).
 resolve_start_mark() { # K F STAGE IDLE_AGE DRY
-  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0 RECORDED_D
   GATE_REASON=
   RESOLVED_PROBED=0
   RESOLVED_PROBED_D=""
   worker_show_reuse_clear
   RESOLVED_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  RECORDED_D=$RESOLVED_D
   jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 && HAS_MARK=1
   if [ "$HAS_MARK" = 1 ]; then
     start_mark_probe "$K"
     if [ "$SF_START_PROBE" = live ]; then
-      RESOLVED_D=$SF_START_PROBE_DISPATCH
-      MARK_STAGE=$SF_START_PROBE_STAGE
-      MARK_REPLACED=1
-      if [ "$DRY" = 1 ]; then
-        echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+      if [ -n "$RECORDED_D" ] && [ "$RECORDED_D" != "$SF_START_PROBE_DISPATCH" ] \
+        && worker_chain_has_later "$RECORDED_D" "$SF_START_PROBE_DISPATCH"; then
+        # The probe found a later step of the recorded dispatch's handover chain, not a new
+        # start for the mark: the chain block below records that dispatch only, charging no
+        # attempt and leaving the stage time untouched.
+        :
       else
-        apply_fix_start_update "$K" "$MARK_STAGE" "$RESOLVED_D"
-        "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$RESOLVED_D" >/dev/null 2>&1 || true
-        log "$K" watchdog "adopted live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
-        echo "adopted $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+        RESOLVED_D=$SF_START_PROBE_DISPATCH
+        MARK_STAGE=$SF_START_PROBE_STAGE
+        MARK_REPLACED=1
+        if [ "$DRY" = 1 ]; then
+          echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+        else
+          apply_fix_start_update "$K" "$MARK_STAGE" "$RESOLVED_D"
+          "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$RESOLVED_D" >/dev/null 2>&1 || true
+          log "$K" watchdog "adopted live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+          echo "adopted $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+        fi
+        PROBED=1
       fi
-      PROBED=1
     elif [ "$SF_START_PROBE" = unreadable ]; then
       MARK_UNREADABLE=1
       PROBED=1

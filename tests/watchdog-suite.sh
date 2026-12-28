@@ -1167,6 +1167,19 @@ cp "$F" "$T/wd-ho-dry.before"
 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-ho-dry" 2>&1; rc=$?
 ok "watchdog live handover --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/wd-ho-dry' && cmp -s '$F' '$T/wd-ho-dry.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q 'WOULD release' '$T/log/wd-ho-dry'"
 
+echo "--- DEV-756 F14: a mark probe hit that is a later step of the recorded chain is recorded only"
+F14_OLD="$HO_OLD"
+state fix "$F14_OLD" "" "$F14_OLD"
+set_dispatch disp-1
+"$C" set-json ENG-1 startInProgress "$(jq -nc --arg s fix --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{stage:$s,worktree:$w,at:$at,by:$by}')"
+jq '.attempts=2 | .stageStartedAt=$t | .updatedAt=$t' --arg t "$F14_OLD" "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-2)]")" \
+  STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f14-mark-chain" 2>&1; rc=$?
+ok "F14 mark probe hit later in the recorded chain: records disp-2 only, no adoption, no attempt and no stage reset" "[ $rc = 0 ] && [ \"\$(jq -r .dispatchId '$F')\" = disp-2 ] && [ \"\$(jq -r .attempts '$F')\" = 2 ] && [ \"\$(jq -r .stageStartedAt '$F')\" = '$F14_OLD' ] && [ \"\$(jq -r .stage '$F')\" = fix ] && jq -e '.startInProgress.stage==\"fix\"' '$F' >/dev/null && ! grep -q 'adopted live dispatch\|WOULD adopt' '$T/log/wd-f14-mark-chain' '$SFT/logs/factory.jsonl' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|^orca orchestration worker-start\|needs-human' '$STUB_LOG'"
+ok "F14 mark probe hit later in the recorded chain: the chain block keeps the claim as a live worker" "grep -q 'ok ENG-1: stage fix idle [0-9]*m but worker disp-2 is live and active' '$T/log/wd-f14-mark-chain'"
+
 echo "--- DEV-756 F1: a failed first read of the recorded dispatch is an unreadable chain"
 ho_wd_claim disp-1
 cp "$F" "$T/wd-f1-fail.before"

@@ -401,6 +401,24 @@ worker_chain_fields() { # DISPATCH
   done
   return 0
 }
+# True (0) when TARGET appears after DISPATCH in its handedOnTo chain, so TARGET is a later step
+# of a recorded chain rather than a new worker. Returns 1 otherwise, including when the chain
+# cannot be read, loops or reaches the hop cap before TARGET. Never exits.
+worker_chain_has_later() { # DISPATCH TARGET
+  local D=$1 TARGET=$2 VISITED="" HOPS=0
+  [ -n "$D" ] && [ -n "$TARGET" ] && [ "$D" != "$TARGET" ] || return 1
+  while [ -n "$D" ]; do
+    case " $VISITED " in *" $D "*) return 1;; esac
+    VISITED="$VISITED $D"
+    worker_show_fields "$D" || return 1
+    [ -n "$WORKER_HANDED_ON" ] || return 1
+    HOPS=$((HOPS + 1))
+    [ "$HOPS" -le "$SF_HANDOVER_MAX_STEPS" ] || return 1
+    D=$WORKER_HANDED_ON
+    [ "$D" = "$TARGET" ] && return 0
+  done
+  return 1
+}
 # Follow result.handedOnTo from DISPATCH using worker_probe for each hop, leaving WORKER_STATUS,
 # WORKER_ACTIVITY, WORKER_SILENT_MIN, WORKER_BG_WAIT and WORKER_DISPATCH_STATUS for the latest
 # dispatch and SF_CHAIN_DISPATCH set to it. Returns 0 when the latest reply was readable (live,
