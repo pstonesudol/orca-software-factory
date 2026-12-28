@@ -7,6 +7,7 @@ D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ofs-orca-factory-suite.XXXXXX")" && pwd -P)" || exit 2
 cleanup() { chmod -R u+w "$T" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/scratch"
 printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\necho stub\n' > "$T/stub/gh"
 printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"
@@ -19,11 +20,11 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 make_template() { # DIR - copy the template without any git metadata
   local d="$1"
   mkdir -p "$d/docs" "$d/policy" "$d/ofs" || exit 2
-  for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$d/$p" || exit 2; done
-  cp -R "$D/ofs/scorers" "$d/ofs/scorers" || exit 2
+  for p in setup bin shim prechecks automations bots; do copy_tree "$D/$p" "$d/$p" || exit 2; done
+  copy_tree "$D/ofs/scorers" "$d/ofs/scorers" || exit 2
   cp "$D/docs/PLAYBOOK.md" "$d/docs/PLAYBOOK.md" || exit 2
-  cp -R "$D/docs/playbook" "$d/docs/playbook" || exit 2
-  cp -R "$D/policy/." "$d/policy/" || exit 2
+  copy_tree "$D/docs/playbook" "$d/docs/playbook" || exit 2
+  copy_tree "$D/policy/." "$d/policy/" || exit 2
   cp "$D/VERSION" "$d/VERSION" || exit 2
 }
 run_as() { # HOME KIND CMD...
@@ -41,7 +42,7 @@ install_from() { # TEMPLATE HOME_DIR
 }
 copy_home() { # SRC DST
   mkdir -p "$2" || exit 2
-  cp -R "$1/.orca" "$2/.orca" || exit 2
+  copy_tree "$1/.orca" "$2/.orca" || exit 2
 }
 run_at() { # DIR OUT HOME KIND CMD...
   local dir="$1" out="$2" home="$3" kind="$4"; shift 4
