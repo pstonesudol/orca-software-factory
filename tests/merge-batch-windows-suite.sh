@@ -204,6 +204,67 @@ cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
 jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
 rc=$(run_mb); ok "preMergeStatus pass on the batch sha lets both merge" "[ $rc = 0 ] && grep -q 'commits/$BUILD_TIP/status' '$STUB_LOG' && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
 
+echo "--- Finding A: an early macOS pass on the batch commit is read again after both sides finish"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP"
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"in_progress","conclusion":null},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+n=\$(cat "$STUB_CTRL/hook-count" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$STUB_CTRL/hook-count"
+cp "\$0" "$STUB_CTRL/hook-after-checks"
+if [ "\$n" -ge 2 ]; then
+  printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP"
+  printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+fi
+EOF
+chmod +x "$STUB_CTRL/hook-after-checks"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "Finding A batch: early macOS pass then failure on the batch commit while Linux runs exits 9, names the macOS side and merges nothing" "[ $rc = 9 ] && grep -q 'preMergeStatus tests macOS failed on ${BUILD_TIP:0:12} before merging' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.cancel' ] && refs_cleaned && locks_free"
+ok "Finding A batch: the batch status was read again after the early pass and the Linux checks finished" "[ \$(grep -c 'commits/$BUILD_TIP/status\$' '$STUB_LOG') -ge 2 ]"
+
+echo "--- DEV-765: batch Linux failure with macOS pending ends the wait at once and cancels the batch run once"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+printf 'pending' > "$STUB_CTRL/status-$BUILD_TIP"
+printf 'https://github.com/acme/test-app/actions/runs/424242' > "$STUB_CTRL/status-url-$BUILD_TIP"
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"in_progress","conclusion":null},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+EOF
+chmod +x "$STUB_CTRL/hook-after-checks"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "DEV-765: batch Linux failure with macOS pending cancels the batch run once and falls back to the single path" "[ $rc = 9 ] && grep -q 'batch checks failed: CI failed' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ \"\$(cat '$STUB_LOG.cancel' 2>/dev/null)\" = '424242' ] && [ \"\$(wc -l < '$STUB_LOG.cancel' | tr -d ' ')\" = 1 ] && grep -q 'preMergeStatus tests macOS: cancelled run 424242' '$T/out' && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
+ok "DEV-765: batch did not wait out the macOS status timeout and polled the status before failing" "! grep -q 'preMergeStatus tests macOS timed out' '$T/out' && grep -q 'commits/$BUILD_TIP/status' '$STUB_LOG'"
+
+echo "--- F2: batch Linux failure waits a bounded time for the posted run url, then cancels once"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+printf 'pending' > "$STUB_CTRL/status-$BUILD_TIP"
+printf 'https://github.com/acme/test-app/actions/runs/424242' > "$STUB_CTRL/status-url-$BUILD_TIP"
+printf '2' > "$STUB_CTRL/url-after-status"
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"in_progress","conclusion":null},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+EOF
+chmod +x "$STUB_CTRL/hook-after-checks"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "F2 batch: Linux failure waits for the run url then cancels the batch run once and falls back" "[ $rc = 9 ] && grep -q 'batch checks failed: CI failed' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ \"\$(cat '$STUB_LOG.cancel' 2>/dev/null)\" = '424242' ] && [ \"\$(wc -l < '$STUB_LOG.cancel' | tr -d ' ')\" = 1 ] && grep -q 'preMergeStatus tests macOS: cancelled run 424242' '$T/out' && [ \"\$(cat '$STUB_CTRL/commit-status-count')\" -ge 3 ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
+
+echo "--- F2: batch Linux failure with no run url ever posted logs one line and still exits 9"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+printf 'pending' > "$STUB_CTRL/status-$BUILD_TIP"
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "F2 batch: no run url ever posted logs one line, makes no cancel call and still exits 9 falling back" "[ $rc = 9 ] && grep -q 'batch checks failed: CI failed' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ ! -s '$STUB_LOG.cancel' ] && [ \"\$(grep -c 'no run url posted yet' '$T/out')\" = 1 ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
+
 
 echo "--- F2: the batch check wait reads commit statuses of the batch sha too"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
