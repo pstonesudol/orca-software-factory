@@ -2766,16 +2766,17 @@ rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_L
 ok "remediate live handover --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/out' && cmp -s '$F' '$T/rem-ho-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
 ho_rem_claim disp-1
+jq '.attempts=0' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" run)
-ok "remediate settled last worker: starts one fix worker as today" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==3' '$F' >/dev/null && ! grep -q 'chain could not be read\|followed handover' '$T/log/out' '$SFT/logs/factory.jsonl'"
+ok "remediate settled last worker: starts one fix worker as today" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && ! grep -q 'chain could not be read\|followed handover' '$T/log/out' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 ho_rem_claim disp-1
 cp "$F" "$T/rem-ho-unread.before"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" run)
-ok "remediate unreadable chain: keeps the skip, claim unchanged, starts nothing" "[ $rc = 0 ] && cmp -s '$F' '$T/rem-ho-unread.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'report ENG-1 PR 5: worker disp-1 chain could not be read, skipping' '$T/log/out'"
+ok "remediate unreadable chain: keeps the skip, claim unchanged, starts nothing" "[ $rc = 0 ] && cmp -s '$F' '$T/rem-ho-unread.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'report ENG-1 PR 5: worker disp-1 is live or its status could not be confirmed (chain could not be read)' '$T/log/out'"
 ok "remediate unreadable chain: one logged line says so" "grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

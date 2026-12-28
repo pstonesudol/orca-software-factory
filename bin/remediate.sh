@@ -623,7 +623,7 @@ while [ "$i" -lt "$COUNT" ]; do
       echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
     fi
     if [ "$WLC_RC" = 2 ]; then
-      echo "report $K PR $PR: worker $D chain could not be read, skipping"
+      echo "report $K PR $PR: worker $D is live or its status could not be confirmed (chain could not be read)"
       log "$K" remediate "worker $D chain could not be read (failed read, loop or hop cap), skipping PR $PR"
       unlock_claim; continue
     fi

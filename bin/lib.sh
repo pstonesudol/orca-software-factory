@@ -362,7 +362,7 @@ SF_HANDOVER_MAX_STEPS=${SF_HANDOVER_MAX_STEPS:-5}
 # was read (a confirmed-gone dispatch ends the walk as a terminal one), 1 when a read failed, and
 # 2 when an id repeats or the hop cap is passed. Never exits.
 worker_chain_fields() { # DISPATCH
-  local D=$1 VISITED="" HOPS=0 rc
+  local D=$1 VISITED="" HOPS=0
   SF_CHAIN_DISPATCH=$1
   SF_CHAIN_HOPS=0
   while [ -n "$D" ]; do

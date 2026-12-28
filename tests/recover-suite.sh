@@ -1596,8 +1596,8 @@ STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/r
 ok "handover unreadable reply: exits 2, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 2 ] && cmp -s '$HC' '$T/ho-unread.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
 ok "handover unreadable reply: says the chain could not be read in one printed line and one logged line" "grep -q 'skip ENG-1: worker disp-1 chain could not be read, not released' '$T/log/recover-ho-unread' && grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
 
-handover_claim disp-solo
-jq '.attempts=0' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
+handover_claim disp-solo "2026-01-02T03:04:05Z"
+jq '.startedAt="2026-01-02T03:04:05Z"' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-ho-none" 2>&1; rc=$?
 ok "no handover: recover makes exactly one worker-show call, the same as before" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration worker-show --dispatch disp-solo ' '$STUB_LOG'"
