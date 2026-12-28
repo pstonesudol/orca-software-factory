@@ -967,6 +967,55 @@ eligible_review_record "$F258" 4
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="stub/a" "$SFT/bin/run.sh" ENG-258 fix stub/a > "$T/run258.out" 2>&1 || rc=$?
 ok "DEV-759 F3 ENG-258: unknown start with a dispatch keeps the review pending record and charges nothing until adoption" "[ $rc = 7 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-unknown-1\" and .fixStartPending.roundKind==\"review\" and (.extraReviewRounds // 0)==0' '$F258' >/dev/null"
+
+echo "--- DEV-759 budget: a direct extra review round starts only under limits.autoExtraReviewRounds"
+new_claim ENG-261
+F261="$SFT/state/claims/test-app/ENG-261/state.json"
+eligible_review_record "$F261" 4
+jq '.extraReviewRounds=5' "$F261" > "$F261.tmp.$$" && mv "$F261.tmp.$$" "$F261"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-261 fix stub/a > "$T/run261.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-261: 5 of 6 used starts one worker and gives 6" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and .lastFixRoundKind==\"review\" and .extraReviewRounds==6 and ((.attempts // 0)==0)' '$F261' >/dev/null"
+
+new_claim ENG-262
+F262="$SFT/state/claims/test-app/ENG-262/state.json"
+eligible_review_record "$F262" 4
+jq '.extraReviewRounds=6' "$F262" > "$F262.tmp.$$" && mv "$F262.tmp.$$" "$F262"
+rm -f "$SFT/tmp/ENG-262-review-rounds-question.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-262 fix stub/a > "$T/run262.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-262: 6 of 6 starts nothing, changes no counter and exits 6" "[ $rc = 6 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"claimed\" and .extraReviewRounds==6 and ((.attempts // 0)==0) and (has(\"fixStartPending\")|not) and (has(\"startInProgress\")|not)' '$F262' >/dev/null"
+ok "DEV-759 budget ENG-262: 6 of 6 stops the claim the same way as other review stops and writes the question" "jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"budget\" and (.reviewRounds.ownerQuestionAt|type)==\"string\" and .onHold==true' '$F262' >/dev/null && [ -s '$SFT/tmp/ENG-262-review-rounds-question.md' ] && grep -q '^Reason: the extra review round budget is used up (limits.autoExtraReviewRounds)' '$SFT/tmp/ENG-262-review-rounds-question.md'"
+ok "DEV-759 budget ENG-262: 6 of 6 logs one review_rounds_stop with reason budget and extraUsed 6" "jq -se '[.[] | select(.event==\"review_rounds_stop\" and .issue==\"ENG-262\" and .reason==\"budget\" and .autoExtraRounds==6 and .extraUsed==6)] | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+rc=0; "$SFT/bin/findings.sh" resume ENG-262 > "$T/run262-resume.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-262: findings.sh resume clears the stop and resets the extra review counter" "[ $rc = 0 ] && jq -e '.reviewRounds.stop==false and .reviewRounds.stopReason==null and (.reviewRounds.ownerQuestionAt // null)==null and .extraReviewRounds==0 and (.onHold // false)==false' '$F262' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-262 fix stub/a > "$T/run262-after.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-262: after resume the next start is allowed and charges one extra review round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .extraReviewRounds==1 and .lastFixRoundKind==\"review\" and ((.attempts // 0)==0)' '$F262' >/dev/null"
+
+new_claim ENG-263
+F263="$SFT/state/claims/test-app/ENG-263/state.json"
+eligible_review_record "$F263" 4
+jq '.extraReviewRounds=5' "$F263" > "$F263.tmp.$$" && mv "$F263.tmp.$$" "$F263"
+rm -f "$SFT/tmp/ENG-263-review-rounds-question.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-263 fix stub/a > "$T/run263-fail1.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-263: a fix worker that fails clearly at 5 of 6 charges nothing and writes no question" "[ $rc = 1 ] && jq -e '.extraReviewRounds==5 and (has(\"fixStartPending\")|not) and (.reviewRounds.stop // false)==false and (.reviewRounds.rounds|length)==4' '$F263' >/dev/null && [ ! -e '$SFT/tmp/ENG-263-review-rounds-question.md' ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-263 fix stub/a > "$T/run263-fail2.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-263: another fix worker failing after it still charges nothing without a new review" "[ $rc = 1 ] && jq -e '.extraReviewRounds==5 and (has(\"fixStartPending\")|not) and (.reviewRounds.stop // false)==false and (.reviewRounds.rounds|length)==4' '$F263' >/dev/null && [ ! -e '$SFT/tmp/ENG-263-review-rounds-question.md' ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-263 fix stub/a > "$T/run263-ok.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-263: after the failed starts the next start is allowed and gives 6" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .extraReviewRounds==6 and .lastFixRoundKind==\"review\" and ((.attempts // 0)==0)' '$F263' >/dev/null"
+
+new_claim ENG-264
+F264="$SFT/state/claims/test-app/ENG-264/state.json"
+eligible_review_record "$F264" 4
+jq '.extraReviewRounds=6' "$F264" > "$F264.tmp.$$" && mv "$F264.tmp.$$" "$F264"
+rm -f "$SFT/tmp/ENG-264-review-rounds-question.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SFT/bin/run.sh" ENG-264 fix stub/a > "$T/run264.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-264: another real blocker at 6 of 6 keeps its normal real counting" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .attempts==1 and .extraReviewRounds==6 and (.reviewRounds.stop // false)==false' '$F264' >/dev/null && [ ! -e '$SFT/tmp/ENG-264-review-rounds-question.md' ]"
 cp "$T/pol.before-f2" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
