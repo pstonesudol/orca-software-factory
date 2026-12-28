@@ -430,10 +430,11 @@ cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
 gh_head() {
-  if [ -n "${STUB_HEAD_MOVE_AFTER:-}" ]; then
-    local n
+  local n
+  if [ -n "${STUB_HEAD_MOVE_AFTER:-}" ] || [ -n "${STUB_HEAD_FAIL_N:-}" ]; then
     n=$(cat "$STUB_HEAD_COUNTER" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_HEAD_COUNTER"
-    if [ "$n" -gt "$STUB_HEAD_MOVE_AFTER" ] && [ "${STUB_HEAD_MOVED_TO+x}" = x ]; then printf '%s\n' "$STUB_HEAD_MOVED_TO"; return 0; fi
+    if [ -n "${STUB_HEAD_MOVE_AFTER:-}" ] && [ "$n" -gt "$STUB_HEAD_MOVE_AFTER" ] && [ "${STUB_HEAD_MOVED_TO+x}" = x ]; then printf '%s\n' "$STUB_HEAD_MOVED_TO"; return 0; fi
+    if [ -n "${STUB_HEAD_FAIL_N:-}" ] && [ "$n" = "$STUB_HEAD_FAIL_N" ]; then echo "stub head read failure" >&2; return 1; fi
   fi
   if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi
 }
@@ -521,7 +522,10 @@ case "$*" in
     fi
     echo "{\"mergeable\":\"${STUB_MERGEABLE:-clean}\"}"; exit 0;;
   *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
-  *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
+  *"--json headRefOid"*)
+    HSHA=$(gh_head); hrc=$?
+    [ $hrc -eq 0 ] || exit 1
+    echo "{\"headSha\":\"$HSHA\"}"; exit 0;;
   "api -H"*"compare/"*)
     if [[ "$*" == *"compare/${STUB_OLD_MB:-oldmb}...${STUB_NEW_MB:-newmb}"* ]]; then
       [ "${STUB_BASE_DIFF_FAIL:-0}" = 1 ] && exit 1
@@ -935,29 +939,64 @@ ok "the half-created worktree directory is removed after create fails" "[ -n '$h
 ok "the half-created branch is removed after create fails" "[ -n '$hb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$hb"
 ok "a failed partial worktree create still logs a failure and starts no judge" "[ $rc = 0 ] && grep -q 'judge worktree create failed for scope-adherence' '$T/score-out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ ! -s '$SF/logs/scores.jsonl' ]"
 
+# own_pgid PID: the process group id of PID, trimmed for BSD and GNU ps.
+own_pgid() { ps -o pgid= -p "$1" 2>/dev/null | tr -d '[:space:]'; }
+# sigint_can_be_trapped: succeeds when a subshell can install its own INT trap, which proves this suite did not inherit
+# SIGINT ignored (a signal ignored at shell startup cannot be trapped, and trap -p prints nothing on bash 3.2).
+sigint_can_be_trapped() {
+  local seen
+  seen=$( ( trap ':' INT 2>/dev/null; trap -p INT 2>/dev/null ) )
+  case "$seen" in
+    *"trap -- ':' SIGINT"*) return 0;;
+    *) return 1;;
+  esac
+}
+# wait_signalled PID LABEL [MAX_ROUNDS]: wait up to MAX_ROUNDS tenths of a second (default 600, 60 seconds) for PID to stop,
+# print its exit status through wait, or fail one case clearly, kill its process group when it leads one, reap it and
+# return non-zero so no process is left behind.
+wait_signalled() {
+  local pid=$1 label=$2 max=${3:-600} i=0 rc pgid limit
+  limit=$((max / 10))
+  while [ "$i" -lt "$max" ] && kill -0 "$pid" 2>/dev/null; do i=$((i+1)); /bin/sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "FAIL  $label: the scorer was still running ${limit}s after the signal"
+    fail=$((fail+1))
+    pgid=$(own_pgid "$pid")
+    kill -KILL "$pid" 2>/dev/null
+    if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then kill -KILL -- "-$pid" 2>/dev/null; fi
+    wait "$pid" 2>/dev/null
+    return 124
+  fi
+  wait "$pid"; rc=$?
+  return "$rc"
+}
+
 echo "--- interruption: SIGTERM removes the throwaway worktree"
 rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+term_case_fail=$fail
 STUB_JUDGE_BLOCK=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
 spid=$!
 i=0; while [ "$i" -lt 100 ] && ! grep -q '^orca orchestration worker-start ' "$STUB_LOG"; do i=$((i+1)); /bin/sleep 0.05; done
 jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
 kill -TERM "$spid" 2>/dev/null
-wait "$spid"; termrc=$?
+wait_signalled "$spid" "SIGTERM"; termrc=$?
 ok "SIGTERM interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
 ok "SIGTERM logs a structured score_failed event for the interrupted run" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"killed by SIGTERM\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/score-failures-state.json" "$D/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
 ok "the interrupted run is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'killed by SIGTERM' '$T/report.out'"
 ok "the throwaway worktree is removed after SIGTERM" "[ -n '$jwpath' ] && [ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
 ok "the lock is released after SIGTERM" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+if [ "$fail" -ne "$term_case_fail" ]; then rm -rf "$SF/state/locks/score-test-app-5"; rm -rf "$SF/tmp"/score-5.*; fi
 rm -f "$SF/logs/scores.jsonl"
 
 echo "--- interruption during create: SIGTERM while worktree create is still running"
 rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$T/slow"
+slow_case_fail=$fail
 STUB_WORKTREE_SLOW=1 STUB_REPO_DIR="$T/jw-repo" STUB_SLOW_MARK="$T/slow" FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
 spid=$!
 i=0; while [ "$i" -lt 100 ] && [ ! -s "$T/slow" ]; do i=$((i+1)); /bin/sleep 0.05; done
 kill -TERM "$spid" 2>/dev/null
-wait "$spid"; termrc=$?
+wait_signalled "$spid" "SIGTERM during worktree create"; termrc=$?
 slowp=$(sed -n '1p' "$T/slow"); slowb=$(sed -n '2p' "$T/slow")
 ok "slow worktree create made the worktree and branch before SIGTERM" "[ -s '$T/slow' ] && [ -n '$slowp' ] && [ -n '$slowb' ]"
 ok "SIGTERM during worktree create interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
@@ -965,6 +1004,7 @@ ok "SIGTERM during worktree create logs a structured score_failed event" "jq -es
 ok "the worktree being created is removed after SIGTERM during create" "[ -n '$slowp' ] && [ ! -e '$slowp' ] && grep -q '^orca worktree rm --worktree path:$slowp --force --delete-branch' '$STUB_LOG'"
 ok "the branch being created is removed after SIGTERM during create" "[ -n '$slowb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$slowb"
 ok "the lock is released after SIGTERM during create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+if [ "$fail" -ne "$slow_case_fail" ]; then rm -rf "$SF/state/locks/score-test-app-5"; rm -rf "$SF/tmp"/score-5.*; fi
 rm -f "$SF/logs/scores.jsonl"
 
 echo "--- scoring temp folder: removed on a normal exit and on SIGINT"
@@ -974,21 +1014,58 @@ scoretmp=$(find "$SF/tmp" -maxdepth 1 -name 'score-5.*' -print)
 ok "the scoring temp folder is removed after a normal exit" "[ $rc = 0 ] && [ -z '$scoretmp' ]"
 
 rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -rf "$SF/tmp"/score-5.*
+int_case_fail=$fail
 # Background jobs in a non-interactive shell ignore SIGINT, so enable job control for the scorer to receive it.
 set -m
 STUB_JUDGE_BLOCK=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
 spid=$!
 set +m
+int_case_jc=1
+if ! sigint_can_be_trapped; then
+  echo "FAIL  SIGINT: this suite inherited SIGINT ignored, so the scorer cannot receive it"
+  fail=$((fail+1))
+  int_case_jc=0
+  kill -KILL "$spid" 2>/dev/null
+  wait "$spid" 2>/dev/null
+elif [ "$(own_pgid "$spid")" = "$(own_pgid "$$")" ]; then
+  echo "FAIL  SIGINT: the scorer would ignore SIGINT because job control did not take effect"
+  fail=$((fail+1))
+  int_case_jc=0
+  kill -KILL "$spid" 2>/dev/null
+  wait "$spid" 2>/dev/null
+fi
+if [ "$int_case_jc" = 1 ]; then
+  i=0; while [ "$i" -lt 100 ] && ! grep -q '^orca orchestration worker-start ' "$STUB_LOG"; do i=$((i+1)); /bin/sleep 0.05; done
+  scoretmp=$(find "$SF/tmp" -maxdepth 1 -name 'score-5.*' -print | head -1)
+  kill -INT "$spid" 2>/dev/null
+  wait_signalled "$spid" "SIGINT"; intrc=$?
+  ok "SIGINT interrupts the scorer and logs STOPPED" "[ $intrc = 130 ] && grep -q 'STOPPED: scorer interrupted for PR 5' '$SF/logs/factory.jsonl'"
+  ok "SIGINT logs a structured score_failed event for the interrupted run" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"interrupted\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+  FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/score-failures-state-int.json" "$D/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
+  ok "the SIGINT-interrupted run is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'interrupted' '$T/report.out'"
+  ok "the scoring temp folder is removed after SIGINT" "[ -n '$scoretmp' ] && [ ! -e '$scoretmp' ]"
+  ok "the lock is released after SIGINT" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+fi
+if [ "$fail" -ne "$int_case_fail" ]; then rm -rf "$SF/state/locks/score-test-app-5"; rm -rf "$SF/tmp"/score-5.*; fi
+rm -f "$SF/logs/scores.jsonl"
+
+echo "--- a scorer that inherits an ignored SIGINT says so and still stops on SIGTERM"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -rf "$SF/tmp"/score-5.*
+ign_case_fail=$fail
+# A plain background job of a shell without job control inherits SIGINT ignored, so the scorer cannot trap it.
+STUB_JUDGE_BLOCK=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
+spid=$!
 i=0; while [ "$i" -lt 100 ] && ! grep -q '^orca orchestration worker-start ' "$STUB_LOG"; do i=$((i+1)); /bin/sleep 0.05; done
-scoretmp=$(find "$SF/tmp" -maxdepth 1 -name 'score-5.*' -print | head -1)
+ok "a scorer started with SIGINT ignored says so on stderr" "grep -q 'started with SIGINT ignored' '$T/score-out' && grep -q 'SIGTERM is the stop signal' '$T/score-out'"
+# Give this case a 15 second inner bound so it cannot become the next hang.
 kill -INT "$spid" 2>/dev/null
-wait "$spid"; intrc=$?
-ok "SIGINT interrupts the scorer and logs STOPPED" "[ $intrc = 130 ] && grep -q 'STOPPED: scorer interrupted for PR 5' '$SF/logs/factory.jsonl'"
-ok "SIGINT logs a structured score_failed event for the interrupted run" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"interrupted\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
-FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/score-failures-state-int.json" "$D/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
-ok "the SIGINT-interrupted run is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'interrupted' '$T/report.out'"
-ok "the scoring temp folder is removed after SIGINT" "[ -n '$scoretmp' ] && [ ! -e '$scoretmp' ]"
-ok "the lock is released after SIGINT" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+i=0; while [ "$i" -lt 10 ]; do i=$((i+1)); /bin/sleep 0.1; done
+ok "a scorer that inherited SIGINT ignored is still running after SIGINT" "kill -0 '$spid' 2>/dev/null"
+kill -TERM "$spid" 2>/dev/null
+wait_signalled "$spid" "ignored-SIGINT scorer SIGTERM" 150; termrc=$?
+ok "SIGTERM still stops a scorer that inherited SIGINT ignored" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "the lock is released after SIGTERM stops the ignored-SIGINT scorer" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+if [ "$fail" -ne "$ign_case_fail" ]; then rm -rf "$SF/state/locks/score-test-app-5"; rm -rf "$SF/tmp"/score-5.*; fi
 rm -f "$SF/logs/scores.jsonl"
 
 echo "--- item 1 (round 9): a transient CI-check-read failure (a real gh outage, not a GitLab pipeline-with-no-jobs) must not stop the sweep at once"
@@ -1977,7 +2054,7 @@ dev592_fresh
 rc=$(GH_TRY_FAST=1 run)
 ok "approved GitHub merge pins the verified head as --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO=def456 run)
+rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=5 STUB_HEAD_MOVED_TO=def456 run)
 ok "a refused merge call after a push (head moved during the merge call) exits 6, logs the reason and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.; PR head moved from abc123 to def456, will re-verify on next sweep' '$T/out' && jq -e '.stage==\"merging\"' '$ST592' >/dev/null"
 ok "the refused merge reason and exit code are logged" "grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.; PR head moved from abc123 to def456' '$SF/logs/factory.jsonl' && ! grep -q 'NEEDS HUMAN' '$SF/logs/factory.jsonl'"
 ok "the refused merge call still carried the verified head pin" "grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
@@ -1987,17 +2064,17 @@ ok "a refused GitHub merge call on an unchanged head exits 2 as needs human, not
 ok "the refused GitHub merge reason and exit code are logged as needs human" "grep -q 'NEEDS HUMAN: merge did not complete: open.* (merge call exit 1: Protected branch update failed: approvals required.)' '$SF/logs/factory.jsonl' && ! grep -q 'api error' '$SF/logs/factory.jsonl'"
 ok "the refused GitHub merge call still carried the verified head pin" "grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO='' run)
+rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=5 STUB_HEAD_MOVED_TO='' run)
 ok "an unreadable head after a refused GitHub merge call exits 6 and never retries a permanent refusal as unchanged" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'could not read the PR head to check whether it moved' '$T/out'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO=def456 run)
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=4 STUB_HEAD_MOVED_TO=def456 run)
 ok "a head that moves between verify_common and the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
 ok "the moved head reason is logged" "grep -q 'head moved after the last check (was abc123, now def456)' '$SF/logs/factory.jsonl'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=3 run)
 ok "CI no longer green at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'CI is no longer green on PR 5 before merging' '$T/out'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO='' run)
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=4 STUB_HEAD_MOVED_TO='' run)
 ok "an unreadable head at the final recheck exits 6, says the read was empty and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q \"could not read PR 5's head before the final check: the answer was empty\" '$T/out' && ! grep -q 'head moved after the last check' '$T/out'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run)
@@ -2028,6 +2105,20 @@ ok "(c) a conflict reported before the update exits 4 with no update call and no
 dev593_fresh
 rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=unknown run)
 ok "(d) unknown at merge time still updates the branch, waits 60 seconds and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG'"
+
+echo "--- DEV-741: checksGreenHead and checksGreenAt are recorded after the pre-update green CI wait"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run)
+ok "checksGreenHead and checksGreenAt are recorded before a branch update" "[ $rc = 6 ] && jq -e \".checksGreenHead==\\\"abc123\\\" and (.checksGreenAt | type) == \\\"string\\\" and (.checksGreenAt | length) == 20\" '$ST592' >/dev/null"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=1 run)
+ok "checksGreenHead and checksGreenAt are not written when the pre-update CI wait fails" "[ $rc = 2 ] && ! grep -q 'pr update-branch' '$STUB_LOG' && jq -e \"(has(\\\"checksGreenHead\\\")|not) and (has(\\\"checksGreenAt\\\")|not)\" '$ST592' >/dev/null"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO=def456 run)
+ok "checksGreenHead and checksGreenAt are cleared when the head moved around the pre-update CI wait" "[ $rc = 6 ] && jq -e \"(.checksGreenHead // null) == null and (.checksGreenAt // null) == null\" '$ST592' >/dev/null"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' STUB_HEAD_FAIL_N=3 run)
+ok "a failed head read around the pre-update CI wait clears the green head and does not stop the update" "[ $rc = 6 ] && grep -q 'could not update PR 5 from main' '$T/out' && jq -e \"(.checksGreenHead // null) == null and (.checksGreenAt // null) == null\" '$ST592' >/dev/null"
 unset STUB_APPROVED
 
 echo "--- DEV-614: a clean base merge keeps the review and approval in onApproval"

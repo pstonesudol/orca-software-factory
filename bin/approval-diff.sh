@@ -142,6 +142,60 @@ base_only_carry_ok() { # OLD_HEAD NEW_HEAD [READ_ONLY]
   esac
   return 0
 }
+# base_clash_proof KEY PR: read-only proof that the reason an approved pull request needs a repair round is a
+# failed required check caused by another merge into the base branch. Returns 0 only when all five hold:
+#   1. the owner merge approval is recorded for this pull request (bin/approval.sh exits 0) and the claim
+#      carries its awaitingHead baseline;
+#   2. the claim records checksGreenHead and it differs from the current head;
+#   3. the merge base with the base branch differs between checksGreenHead and the current head, so the base
+#      branch really moved; equal, empty or unreadable merge bases are not proven;
+#   4. base_only_carry_ok checksGreenHead currentHead 1 returns 0, so the update brought in base commits only
+#      and left the pull request's own change the same;
+#   5. the current required checks report a failure.
+# Any missing, unreadable or unproven step returns 1, so callers count that round as a real problem.
+# On success BASE_CLASH_HEAD is the current head the proof was made for.
+# shellcheck disable=SC2034 # read by bin/recover.sh after base_clash_proof succeeds
+BASE_CLASH_HEAD=""
+base_clash_proof() { # KEY PR
+  local key=$1 pr=$2 bindir claim green head raw lines rc mb_green mb_head
+  bindir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  claim="$(claim_dir "$key")/state.json"
+  BASE_CLASH_HEAD=""
+  [ -f "$claim" ] || return 1
+  # 1. owner merge approval recorded for this PR, with its recorded awaiting baseline
+  [ -n "$(jq -r '.awaitingHead // empty' "$claim" 2>/dev/null)" ] || return 1
+  "$bindir/approval.sh" "$key" "$pr" >/dev/null 2>&1 || return 1
+  # 2. a recorded green head from before the branch update, now different from the current head
+  green=$(jq -r '.checksGreenHead // empty' "$claim" 2>/dev/null) || return 1
+  [ -n "$green" ] || return 1
+  raw=$(cr_view "$REPO_GH" "$pr" headSha 2>/dev/null) || return 1
+  head=$(printf '%s' "$raw" | jq -r '.headSha // empty' 2>/dev/null) || return 1
+  [ -n "$head" ] && [ "$head" != null ] || return 1
+  [ "$green" != "$head" ] || return 1
+  # 3. the base branch moved between the two checks: a different merge base with the base branch
+  mb_green=$(retry cr_merge_base "$REPO_GH" "$BASE_BRANCH" "$green" 2>/dev/null) || return 1
+  mb_head=$(retry cr_merge_base "$REPO_GH" "$BASE_BRANCH" "$head" 2>/dev/null) || return 1
+  mb_green=$(printf '%s' "$mb_green" | tr -d '[:space:]')
+  mb_head=$(printf '%s' "$mb_head" | tr -d '[:space:]')
+  [ -n "$mb_green" ] && [ "$mb_green" != null ] || return 1
+  [ -n "$mb_head" ] && [ "$mb_head" != null ] || return 1
+  [ "$mb_green" != "$mb_head" ] || return 1
+  # 4. base-only update proof, read only
+  # shellcheck disable=SC2034 # read by base_only_carry_ok from approval-diff.sh
+  R="$REPO_GH"
+  # shellcheck disable=SC2034 # read by base_only_carry_ok from approval-diff.sh
+  PR="$pr"
+  base_only_carry_ok "$green" "$head" 1; rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  # 5. current required checks report a failure
+  raw=$(retry cr_checks "$REPO_GH" "$pr" 2>/dev/null) || return 1
+  printf '%s' "$raw" | jq -e 'type=="array"' >/dev/null 2>&1 || return 1
+  lines=$(printf '%s' "$raw" | checks_by_name 2>/dev/null) || return 1
+  printf '%s\n' "$lines" | grep -q $'^fail\t' || return 1
+  # shellcheck disable=SC2034 # read by bin/recover.sh after base_clash_proof succeeds
+  BASE_CLASH_HEAD=$head
+  return 0
+}
 # review_marker_state: read-only decision for the recorded factory review marker against the current head in $CUR_HEAD.
 # Sets REVIEW_STATE to exactly one token: none (no APPROVED marker), same (reviewed head equals current head, reviewed
 # diff hash equals the current diff hash, only the base branch moved under an unchanged own change, or the new head is

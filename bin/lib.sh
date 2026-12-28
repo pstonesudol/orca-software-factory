@@ -75,7 +75,7 @@ owner_ask_signal() { # FILE -> 0 when the claim had been left with the owner
     or (.ownerAskLabelPending == false)
     or ((.factoryReleaseReason // "") != "")' "$1" >/dev/null 2>&1
 }
-# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta and set fields)
+# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta, clashRoundsDelta and set fields)
 # from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
 fold_pending_updates() { # DIR FILE
   local dir=$1 file=$2
@@ -85,8 +85,9 @@ fold_pending_updates() { # DIR FILE
   if jq -s '
       .[0] as $s
       | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
+      | (.[1:] | map(.clashRoundsDelta // 0) | add // 0) as $clash_delta
       | (.[1:] | map(.set // {}) | add // {}) as $sets
-      | ($s | .attempts = ((.attempts // 0) + $delta)) + $sets
+      | ($s | .attempts = ((.attempts // 0) + $delta) | .clashRounds = ((.clashRounds // 0) + $clash_delta)) + $sets
     ' "$file" "${files[@]}" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"; then
     rm -f "${files[@]}"
     return 0
@@ -117,7 +118,7 @@ linear_issue_labels() { # JSON
 # an owner ask whose label delivery is not still pending, and caches the labels
 # in SF_HANDBACK_LABELS / SF_HANDBACK_LABELS_KEY for the caller. With DRY=1 it
 # only prints the WOULD line and changes nothing. Otherwise it clears the five
-# owner ask fields and resets attempts to 0 in one write.
+# owner ask fields and resets attempts and clashRounds to 0 in one write.
 handback_check() { # KEY FILE DRY
   local key=$1 file=$2 dry=${3:-0} out labels state
   if jq -e '.ownerAskLabelPending == true' "$file" >/dev/null 2>&1; then return 1; fi
@@ -148,8 +149,8 @@ handback_check() { # KEY FILE DRY
   if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
     return 1
   fi
-  if jq '.attempts=0
-      | del(.ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .factoryReleaseReason)
+  if jq '.attempts=0 | .clashRounds=0
+      | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
       rm -rf "$(dirname "$file")/pending-updates"
@@ -164,6 +165,140 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# Real-problem fix round limit: limits.maxRemediationAttempts when it is a whole number of at least 1,
+# otherwise 3 (missing, non-numeric, fractional or below 1).
+max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 3 end'; }
+# Base branch clash repair limit: limits.maxClashRounds when it is a whole number of at least 1,
+# otherwise 10 (missing, non-numeric, fractional or below 1).
+max_clash_rounds() { policy '(.limits.maxClashRounds // 10) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 10 end'; }
+# round_counter_field KIND: claim field holding the count for a round kind (real or clash).
+round_counter_field() {
+  case "$1" in
+    clash) echo clashRounds;;
+    *) echo attempts;;
+  esac
+}
+# round_delta_field KIND: journal field for a round of this kind.
+round_delta_field() {
+  case "$1" in
+    clash) echo clashRoundsDelta;;
+    *) echo attemptsDelta;;
+  esac
+}
+# rounds_used FILE KIND: used rounds of that kind, reading a missing field as 0.
+rounds_used() {
+  local file=$1 kind=${2:-real} field value
+  field=$(round_counter_field "$kind")
+  value=$(jq -r --arg f "$field" '.[$f] // 0' "$file" 2>/dev/null) || value=0
+  case "$value" in ''|*[!0-9]*) value=0;; esac
+  printf '%s\n' "$value"
+}
+# last_fix_round_kind FILE: the kind recorded for the last applied fix start (lastFixRoundKind),
+# reading a missing or unknown record as real. bin/run.sh clears the record on every new fix
+# start and bin/claimctl.sh and handback_check clear it where the counters reset, so a record
+# left from an earlier start never stands for a later one.
+last_fix_round_kind() {
+  local file=$1 kind
+  kind=$(jq -r 'if (.lastFixRoundKind // "") == "clash" then "clash" else "real" end' "$file" 2>/dev/null) || kind=real
+  printf '%s\n' "$kind"
+}
+# finished_fix_round_kind FILE: clash only when the claim records a clash lastFixRoundKind for
+# the fix dispatch currently recorded on it (lastFixRoundDispatch equals dispatchId and
+# dispatchStage is fix); otherwise real, so a fix started another way or an older claim without
+# the record counts as real.
+finished_fix_round_kind() {
+  local file=$1 kind
+  kind=$(last_fix_round_kind "$file")
+  if [ "$kind" = clash ] && jq -e '(.dispatchId // "") != "" and (.dispatchStage // "") == "fix" and (.lastFixRoundDispatch // "") == .dispatchId' "$file" >/dev/null 2>&1; then
+    printf 'clash\n'
+  else
+    printf 'real\n'
+  fi
+}
+# round_budget_ok FILE KIND [EXTRA_USED]: 0 when a round of KIND may start, 1 when its own limit is
+# reached. A real round is gated only by limits.maxRemediationAttempts, a clash round only by
+# limits.maxClashRounds. Sets ROUND_LIMIT_KEY, ROUND_USED and ROUND_MAX for the caller.
+round_budget_ok() { # FILE KIND [EXTRA_USED]
+  local file=$1 kind=${2:-real} extra=${3:-0} used max key
+  [[ "$extra" =~ ^[0-9]+$ ]] || extra=0
+  used=$(rounds_used "$file" "$kind")
+  used=$((used + extra))
+  if [ "$kind" = clash ]; then
+    key=limits.maxClashRounds
+    max=$(max_clash_rounds)
+  else
+    key=limits.maxRemediationAttempts
+    max=$(max_remediation_attempts)
+  fi
+  # shellcheck disable=SC2034 # read by callers for the owner question, log line and dry run text
+  ROUND_LIMIT_KEY=$key
+  # shellcheck disable=SC2034 # read by callers for the owner question, log line and dry run text
+  ROUND_USED=$used
+  # shellcheck disable=SC2034 # read by callers for the owner question, log line and dry run text
+  ROUND_MAX=$max
+  [ "$used" -lt "$max" ]
+}
+# review_rounds_real FILE PR [HEAD]: 0 when the claim's review record makes a base branch conflict
+# count as a real-problem round, 1 when the conflict can be a clash-only round. For PR, a malformed
+# or unreadable review record stays real, and another pull request's record stays a clash. An empty
+# rounds list with an open blocking finding stays real; when the last recorded round is APPROVED,
+# earlier open findings are superseded and the round is a clash. Otherwise a finding with status
+# open and blocking true makes the round real; closed findings and open non-blocking findings do
+# not. A claim without reviewRounds keeps the earlier behaviour, except that a recorded factory
+# CHANGES_REQUESTED verdict on the current HEAD (reviewApproved false and reviewPostedHead equal to
+# HEAD) counts as real when HEAD is known.
+review_rounds_real() { # FILE PR [HEAD]
+  local file=$1 pr=$2 head=${3:-} verdict
+  verdict=$(jq -r --arg pr "$pr" --arg head "$head" '
+    def valid_finding: type == "object" and (.status | type) == "string" and (.blocking | type) == "boolean";
+    def valid_round: type == "object" and (.verdict | type) == "string";
+    if (has("reviewRounds") | not) or (.reviewRounds == null) then
+      (if $head != "" and (.reviewApproved == false) and ((.reviewPostedHead // "") == $head)
+       then "real" else "clash" end)
+    elif (.reviewRounds | type) != "object" then "real"
+    elif ((.reviewRounds.pr // "") | tostring) != $pr then "clash"
+    elif ((.reviewRounds.rounds | type) != "array") then "real"
+    elif ((.reviewRounds.findings | type) != "array") then "real"
+    elif ((.reviewRounds.findings | all(valid_finding)) | not) then "real"
+    elif ((.reviewRounds.rounds | all(valid_round)) | not) then "real"
+    elif ((.reviewRounds.rounds | length) == 0) and (.reviewRounds.findings | any(.status == "open" and .blocking == true)) then "real"
+    elif ((.reviewRounds.rounds | length) > 0) and (.reviewRounds.rounds[-1].verdict == "APPROVED") then "clash"
+    elif (.reviewRounds.findings | any(.status == "open" and .blocking == true)) then "real"
+    else "clash" end
+  ' "$file" 2>/dev/null) || verdict=real
+  [ "$verdict" = "real" ]
+}
+# review_blockers_read FILE PR [HANDLED_CR_OVERRIDE]: read the forge blockers bin/remediate.sh acts on for PR:
+# unresolved review threads and an outstanding changes-requested review from someone other than the factory account.
+# Sets REVIEW_THREADS, CR_UNHANDLED, CR_BLOCKED_BY and CR_TOKENS. HANDLED_CR_OVERRIDE, when non-empty, replaces the
+# claim's handledChangesRequested list. Returns 0 when both reads succeed, 2 when the unresolved threads cannot be
+# read and 3 when the latest reviews or the signed-in account cannot be read.
+review_blockers_read() { # FILE PR [HANDLED_CR_OVERRIDE]
+  local file=$1 pr=$2 handled_override=${3:-} thr thrrc revs revrc me cr_json handled_cr cr_rev cr_token
+  REVIEW_THREADS=0; CR_UNHANDLED=0; CR_BLOCKED_BY=""; CR_TOKENS=""
+  thr=$(retry cr_unresolved_threads "$REPO_GH" "$pr" 2>/dev/null); thrrc=$?
+  if [ "$thrrc" -ne 0 ] || ! [[ "$thr" =~ ^[0-9]+$ ]]; then return 2; fi
+  REVIEW_THREADS=$thr
+  revs=$(retry cr_latest_reviews "$REPO_GH" "$pr" 2>/dev/null); revrc=$?
+  [ "$revrc" -eq 0 ] || return 3
+  [ -z "$revs" ] && return 0
+  if ! printf '%s' "$revs" | jq -e 'type=="array"' >/dev/null 2>&1; then return 3; fi
+  if [ "$(printf '%s' "$revs" | jq 'length' 2>/dev/null)" = 0 ]; then return 0; fi
+  me=$(retry cr_whoami "$REPO_GH" 2>/dev/null) || return 3
+  [ -n "$me" ] || return 3
+  cr_json=$(printf '%s' "$revs" | jq -c --arg me "$me" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))' 2>/dev/null) || return 3
+  CR_BLOCKED_BY=$(printf '%s' "$cr_json" | jq -r 'map(.login) | unique | join(", ")' 2>/dev/null) || return 3
+  if [ -n "$CR_BLOCKED_BY" ]; then
+    if [ -n "$handled_override" ]; then handled_cr="$handled_override"; else handled_cr=$(jq -r '.handledChangesRequested // empty' "$file" 2>/dev/null); fi
+    while IFS= read -r cr_rev; do
+      [ -n "$cr_rev" ] || continue
+      cr_token=$(printf '%s' "$cr_rev" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
+      CR_TOKENS="$CR_TOKENS $cr_token"
+      case " $handled_cr " in *" $cr_token "*) ;; *) CR_UNHANDLED=1;; esac
+    done < <(printf '%s' "$cr_json" | jq -c '.[]')
+  fi
+  return 0
+}
 # True (0) when worker-show JSON says the dispatch no longer exists: ok false with error.code
 # dispatch_not_found, the response real worker-show writes before exiting 1 for a gone worker.
 worker_show_missing() { # JSON
@@ -629,21 +764,29 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
-# apply_fix_start_update KEY STAGE: apply, once, the attempts and review bookkeeping a confirmed fix
-# start would have recorded (attempts+1, and the stale-review and changes-requested fields), read
-# from the claim's fixStartPending field, but only when STAGE (the stage actually being confirmed or
-# adopted) is fix: that field is bin/remediate.sh's own bookkeeping for a fix start, and applying it
-# to an adopted dev, qa or review start instead would charge an attempt and write review records that
-# belong to a different, unrelated fix attempt. For any other STAGE a leftover field is dropped
-# instead, never applied. bin/remediate.sh writes fixStartPending before calling bin/run.sh for a fix
-# worker, so the same bookkeeping can be applied here too when recover.sh, remediate.sh, watchdog.sh
-# or run.sh later adopts a live fix-stage worker found for a startInProgress mark instead of
-# bin/remediate.sh's own confirmed-start path; either way an adopted start ends with the same claim as
-# a normal one. A no-op (returns 0) when there is nothing pending. Deletes the field once applied (or
-# dropped), so it is never applied twice. The caller must already hold the per-ticket claim lock.
-# Never exits.
-apply_fix_start_update() { # KEY STAGE
-  local key=$1 stage=$2 f
+# apply_fix_start_update KEY STAGE [DISPATCH]: apply, once, the round and review bookkeeping a confirmed fix
+# start would have recorded (one clashRounds round for a clash start, one attempts round for a real
+# one, and the stale-review and changes-requested fields), read from the claim's fixStartPending
+# field, but only when STAGE (the stage actually being confirmed or adopted) is fix: that field is
+# bin/remediate.sh's own bookkeeping for a fix start, and applying it to an adopted dev, qa or review
+# start instead would charge a round and write review records that belong to a different, unrelated
+# fix attempt. fixStartPending.roundKind says whether the start is a clash or a real round; it adds
+# to clashRounds for a clash and to attempts for a real one, never both. A pending record without a
+# round kind (an older claim) counts as a real round, so it adds to attempts. The applied start also
+# records its kind in lastFixRoundKind, with lastFixRoundDispatch set to the dispatch recorded for
+# this start (DISPATCH when given, the claim's current dispatchId otherwise), so a finished clash
+# round can use the clash limit and counter. bin/run.sh clears that record on every new fix start so
+# a kind left from an earlier start never stands for a later one, and a fix started another way or
+# an older claim without the record counts as real. For any other STAGE a leftover field is dropped
+# instead, never applied. bin/remediate.sh writes fixStartPending before calling bin/run.sh for a
+# fix worker, so the same bookkeeping can be applied here too when recover.sh, remediate.sh,
+# watchdog.sh or run.sh later adopts a live fix-stage worker found for a startInProgress mark
+# instead of bin/remediate.sh's own confirmed-start path; either way an adopted start ends with the
+# same claim as a normal one. A no-op (returns 0) when there is nothing pending. Deletes the field
+# once applied (or dropped), so it is never applied twice. The caller must already hold the
+# per-ticket claim lock. Never exits.
+apply_fix_start_update() { # KEY STAGE [DISPATCH]
+  local key=$1 stage=$2 disp=${3:-} f
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || return 0
   jq -e '(.fixStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
@@ -651,9 +794,17 @@ apply_fix_start_update() { # KEY STAGE
     jq 'del(.fixStartPending)' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
     return 0
   fi
-  jq '
+  if [ -z "$disp" ]; then
+    disp=$(jq -r '.dispatchId // empty' "$f" 2>/dev/null) || disp=""
+  fi
+  jq --arg disp "$disp" '
     .fixStartPending as $p
-    | .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1))
+    | (if (($p.roundKind // $p.kind // "real") == "clash") then "clash" else "real" end) as $kind
+    | (if $kind == "clash"
+       then .clashRounds = ((.clashRounds // 0) + ($p.attemptsDelta // $p.clashRoundsDelta // 1))
+       else .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1)) end)
+    | .lastFixRoundKind = $kind
+    | (if $disp != "" then .lastFixRoundDispatch = $disp else del(.lastFixRoundDispatch) end)
     | (if ($p.staleReviewPending // false) == true
        then .staleReviewPending = true
           | .pendingStaleReviewHead = ($p.pendingStaleReviewHead // null)
@@ -1430,10 +1581,11 @@ single_merge_command() {
 }
 # launch_single_merge KEY PR SUBJECT [LOG]: starts the normal single-path merge and finish in the background, as approvals.sh does.
 launch_single_merge() {
-  local k=$1 pr=$2 subj=$3 log=${4:-} cmd
+  local k=$1 pr=$2 subj=$3 log=${4:-}
   [ -n "$log" ] || log="$SF/logs/approve-$k.log"
-  cmd=$(single_merge_command "$k" "$pr" "$subj")
-  nohup bash -c "$cmd" > "$log" 2>&1 &
+  # Pass the title (and every other value) as an argument to a fixed command string, never inside it: the title is
+  # untrusted text and may hold quotes, dollar signs or shell syntax, so it must never be parsed as code.
+  nohup bash -c '"$1/bin/merge.sh" "$2" "$3" "$4" && "$1/bin/finish.sh" "$2" "$3"' sf-merge-then-finish "$SF" "$k" "$pr" "$subj" > "$log" 2>&1 &
 }
 # Watch settings (DEV-197). Every key is optional and an unusable value falls back
 # to the documented default, recorded in logs/factory.jsonl. validate-policy.sh is
