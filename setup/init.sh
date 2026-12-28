@@ -461,6 +461,12 @@ if [ "$FORCE" = 1 ] && [ "$ADD" = 0 ] && [ -f "$POLICY" ]; then
     exit 1
   fi
 fi
+PM_LABEL_GIVEN=0
+if [ -n "${PRE_MERGE_STATUS_LABEL+x}" ] && [ -n "$PRE_MERGE_STATUS_LABEL" ]; then PM_LABEL_GIVEN=1; fi
+if [ -n "${PRE_MERGE_STATUS+x}" ] && [ -z "$PRE_MERGE_STATUS" ] && [ "$PM_LABEL_GIVEN" = 1 ]; then
+  echo "refusing: PRE_MERGE_STATUS_LABEL was given together with an empty PRE_MERGE_STATUS; a label cannot be kept without a commit status. Set a commit status or unset the label." >&2
+  exit 1
+fi
 if [ -n "${PRE_MERGE_STATUS+x}" ]; then
   if [ -z "$PRE_MERGE_STATUS" ]; then
     if [ "$PM_HAS_EXISTING" = 1 ]; then
@@ -468,15 +474,22 @@ if [ -n "${PRE_MERGE_STATUS+x}" ]; then
     fi
   else
     PM_STATUS=$(trim_pm "$PRE_MERGE_STATUS")
-    if [ -z "${PRE_MERGE_STATUS_LABEL+x}" ] || [ -z "$PRE_MERGE_STATUS_LABEL" ]; then
-      PM_LABEL="$PM_DEFAULT_LABEL"
-    else
-      PM_LABEL=$(trim_pm "$PRE_MERGE_STATUS_LABEL")
-    fi
     valid_pm_value "$PM_STATUS" "commit status name" 255 || exit 1
-    valid_pm_value "$PM_LABEL" "pull request label" 50 || exit 1
+    if [ "$PM_LABEL_GIVEN" = 1 ]; then
+      PM_LABEL=$(trim_pm "$PRE_MERGE_STATUS_LABEL")
+      valid_pm_value "$PM_LABEL" "pull request label" 50 || exit 1
+    elif [ "$PM_HAS_EXISTING" = 1 ]; then
+      PM_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
+    else
+      PM_LABEL="$PM_DEFAULT_LABEL"
+    fi
     if [ "$PM_HAS_EXISTING" = 1 ]; then
-      echo "replacing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (replaced by $PM_STATUS)"
+      OLD_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
+      if [ "$PM_LABEL_GIVEN" = 1 ]; then
+        echo "replacing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (replaced by $PM_STATUS), pull request label $OLD_LABEL (replaced by $PM_LABEL)"
+      else
+        echo "replacing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (replaced by $PM_STATUS), keeping the pull request label $OLD_LABEL"
+      fi
       if [ -n "$EXISTING_PMW" ]; then
         PM_WAIT="$EXISTING_PMW"
         PM_WRITE_WAIT=1
@@ -485,10 +498,26 @@ if [ -n "${PRE_MERGE_STATUS+x}" ]; then
     fi
     PM_CHOSEN=1
   fi
+elif [ "$PM_LABEL_GIVEN" = 1 ]; then
+  if [ "$PM_HAS_EXISTING" = 1 ]; then
+    OLD_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
+    PM_LABEL=$(trim_pm "$PRE_MERGE_STATUS_LABEL")
+    valid_pm_value "$PM_LABEL" "pull request label" 50 || exit 1
+    PM_STATUS="$EXISTING_PM"
+    if [ -n "$EXISTING_PMW" ]; then
+      PM_WAIT="$EXISTING_PMW"
+      PM_WRITE_WAIT=1
+      PM_WAIT_NOTE=""
+    fi
+    PM_CHOSEN=1
+    echo "changing the pull request label of the extra test setting already in the policy for $PROJECT_NAME: $OLD_LABEL (changed to $PM_LABEL); keeping the commit status $PM_STATUS"
+  else
+    echo "refusing: PRE_MERGE_STATUS_LABEL was given without PRE_MERGE_STATUS; PRE_MERGE_STATUS is needed too. Set PRE_MERGE_STATUS, or unset PRE_MERGE_STATUS_LABEL." >&2
+    exit 1
+  fi
 elif [ "$PM_HAS_EXISTING" = 1 ]; then
   PM_STATUS="$EXISTING_PM"
-  PM_LABEL="$EXISTING_PML"
-  [ -n "$PM_LABEL" ] || PM_LABEL="$PM_DEFAULT_LABEL"
+  PM_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
   if [ -n "$EXISTING_PMW" ]; then
     PM_WAIT="$EXISTING_PMW"
     PM_WRITE_WAIT=1
