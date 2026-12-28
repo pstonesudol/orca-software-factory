@@ -125,6 +125,20 @@ ok "the run reports the summary with doctor and intake back on" "grep -q 'Update
 ok "intake-policy.json bytes and enabled are unchanged" "cmp -s '$T/pol.park.before' '$SFT/intake-policy.json' && jq -e '.enabled == false' '$SFT/intake-policy.json' >/dev/null"
 ok "the pause file is gone after success and the install lock is released" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
 
+echo "--- an active claim with a live worker does not block and stays byte identical"
+reset_template
+fresh hlive
+append_template bin/merge.sh '# UPDATE LIVE WORKER MARKER' "template live worker change"
+mk_claim ENG-LIVE dev '"dispatchId":"disp-live"'
+cp "$SFT/state/claims/test-app/ENG-LIVE/state.json" "$T/claim.live.before"
+cp "$SFT/intake-policy.json" "$T/pol.live.before"
+run_update live.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+if [ "$r" != 0 ]; then cat "$T/live.out" >&2; fi
+ok "update with only a live worker claim goes through" "[ $r = 0 ] && grep -q 'UPDATE LIVE WORKER MARKER' '$SFT/bin/merge.sh'"
+ok "update reports scripts mode and the active claim not waited for" "grep -q 'running work scan mode: scripts' '$T/live.out' && grep -q 'active claims not waited for: ENG-LIVE' '$T/live.out'"
+ok "update leaves the claim state.json byte identical and policy bytes unchanged" "cmp -s '$T/claim.live.before' '$SFT/state/claims/test-app/ENG-LIVE/state.json' && cmp -s '$T/pol.live.before' '$SFT/intake-policy.json'"
+ok "update removes the marker and clears the pause after success" "[ ! -e '$SFT/state/replacing.json' ] && [ ! -e '$SFT/state/intake-pause.json' ]"
+
 echo "--- waiting for a recorded live script keeps the pause, then upgrades and clears it"
 reset_template
 fresh hwait

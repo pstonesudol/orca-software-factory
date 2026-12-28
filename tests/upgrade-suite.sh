@@ -531,6 +531,7 @@ git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.em
 echo "--- standalone upgrade holds the install lock through scan and releases it"
 fresh hb1
 install
+grep -v '^FACTORY_COMPAT_CHAT=' "$SFT/bin/lib.sh" > "$T/libhb1.tmp" && cp "$T/libhb1.tmp" "$SFT/bin/lib.sh"
 append_line bin/merge.sh '# TEMPLATE STANDALONE LOCK CHANGE' "template standalone lock change"
 mkdir -p "$SFT/state/claims/test-app/ENG-B1"
 printf '%s\n' '{"issue":"ENG-B1","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-b1"}' > "$SFT/state/claims/test-app/ENG-B1/state.json"

@@ -5,6 +5,7 @@
 # Never touches your real ~/.orca, the network or your real factory.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-running-record-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/checkout" "$T/stub"
 printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\necho stub\n' > "$T/stub/gh"
 printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"
@@ -113,10 +114,10 @@ echo "--- live, dead, reused and unreadable records"
 rm -f "$SFT/state/running"/*.json
 sleep 30 & sp=$!
 sstart=$(proc_start "$sp")
-write_record "$SFT" "$sp" "$sstart" "fixture-live.sh"
+write_record "$SFT" "$sp" "$sstart" "score-pr.sh"
 scan "$SFT" "$D"; rc=$?
 ok "compat numbers match so the scan uses scripts mode" "[ $rc = 0 ] && [ '$SCAN_MODE' = scripts ] && [ -z '$SCAN_REASON' ]"
-ok "a live record blocks the scan and is named by script" "[ '$SCAN_RUNNING' = fixture-live.sh ]"
+ok "a live detached scorer record blocks the scan and is named by script" "[ '$SCAN_RUNNING' = score-pr.sh ]"
 ok "a live record is not pruned" "[ -f '$SFT/state/running/$sp.json' ]"
 kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null || true
 rm -f "$SFT/state/running/$sp.json"
@@ -230,6 +231,13 @@ ok "the restart cap message names the restarts and the install" "grep -q 'still 
 ok "the flapping marker never ran the script body" "[ ! -s '$T/body-flap.log' ]"
 ok "the flapping marker read exactly five marker states (live, clear, live, clear, live)" "[ \"\$(cat '$T/flap.count')\" = 5 ]"
 ok "the flapping script removed its record" "wait_no_running_files '$SFT' 20"
+
+echo "--- a replacement marker older than 10 minutes is ignored"
+rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-old.log"
+write_marker "$SFT" "$(utc_ago 11 M)"
+FACTORY_SF="$SFT" BODY_LOG="$T/body-old.log" "$T/body-script.sh" > "$T/old.out" 2>&1; rc=$?
+ok "an old marker does not wait, fail or block the script body" "[ $rc = 0 ] && [ \"\$(wc -l < '$T/body-old.log' | tr -d ' ')\" = 1 ]"
+rm -f "$SFT/state/replacing.json"
 
 echo "--- compat numbers choose scripts mode or strict with a reason"
 CT="$T/ct"; TPL="$T/tpl"
