@@ -1824,6 +1824,21 @@ rm -rf "$SF/state/locks/merge-queue"
 run_cleanup
 ok "cleanup deletes the orphan once the legacy merge-queue lock is gone" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-5 && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/test-app-5\$'"
 
+reset_fixtures
+cp "$SF/bin/lock.sh" "$SF/bin/lock.sh.real"
+cat > "$SF/bin/lock.sh" <<'EOS'
+#!/bin/bash
+if [ "$1" = acquire ] && [ "$2" = merge-queue ]; then
+  echo "lock-call $*" >> "$HOME/lock-calls"
+fi
+exec "$(dirname "$0")/lock.sh.real" "$@"
+EOS
+chmod +x "$SF/bin/lock.sh"
+: > "$HOME/lock-calls"
+run_cleanup
+ok "cleanup takes no merge-queue lock when no orphan batch branch exists and still finishes its other work" "[ $rc = 0 ] && [ ! -s '$HOME/lock-calls' ] && ! printf '%s\n' '$out' | grep -q 'leftover batch branches' && printf '%s\n' '$out' | grep -q '^cleanup: removed ' && [ ! -d '$SF/state/locks/merge-queue-test-app' ]"
+mv "$SF/bin/lock.sh.real" "$SF/bin/lock.sh"
+
 echo "--- F8/F9: orphan cleanup holds the merge-queue lock, releases it, and reports a failed branch listing"
 reset_fixtures
 git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-8 "$MAIN_SHA"
