@@ -1,12 +1,13 @@
 #!/bin/bash
 # setup/setup.sh [--dry-run] [--yes] [--sf DIR] [--offline] [-h|--help]
 # Guided first-time setup after orca-factory install: checks Linear labels, Orca bots and bot instructions,
-# sets bot models from the policy, creates missing scheduled sweeps and runs the first dry run, each only after a yes,
+# sets bot models from the policy, creates missing scheduled sweeps and runs the first dry run, each only after a yes
+# (the approval sweep is created only after its own question at a terminal, never by --yes),
 # offers the optional dashboard plugin without approving or updating it, and reports what is left.
 # It never calls orca bot create, never sets enabled or turns on merging, and never reads a token or Orca's private database.
 # It calls orca bot set, orca automations create and the installed dry-run scripts only after a yes.
 #   --dry-run   print the steps and what it would do, prompt for nothing and write nothing
-#   --yes       accept the yes/no prompts (never replaces changed bot instructions)
+#   --yes       accept the yes/no prompts (never replaces changed bot instructions and never creates the Factory approval sweep)
 #   --sf DIR    use another install folder (default ~/.orca/software-factory)
 #   --offline   pass --offline to setup/doctor.sh at the end
 # Exit 0 = every step is done and setup/doctor.sh passes, 1 = anything is left (including unknown or a doctor FAIL), 2 = usage error or unreadable install.
@@ -22,7 +23,7 @@ CAN_PROMPT=0
 if [ -t 0 ]; then CAN_PROMPT=1; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DRY=0; YES=0; OFFLINE=0; SF="$HOME/.orca/software-factory"
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift;;
@@ -1128,6 +1129,13 @@ eval_automations() {
   done <<< "$AUTOMATION_ROWS"
   if [ -z "$AUT_MISSING" ]; then
     AUT_STATUS="done"; AUT_NEXT="none"
+  elif printf '%s\n' "$AUT_MISSING" | grep -qxF -- "Factory approval sweep"; then
+    AUT_STATUS="not done"
+    if printf '%s\n' "$AUT_MISSING" | grep -vxF -- "Factory approval sweep" | grep -q .; then
+      AUT_NEXT="run setup at a terminal and answer the question to create the Factory approval sweep; the other missing scheduled sweeps need a terminal yes or --yes"
+    else
+      AUT_NEXT="run setup at a terminal and answer the question to create the Factory approval sweep"
+    fi
   else
     AUT_STATUS="not done"; AUT_NEXT="create the missing scheduled sweeps with setup at a terminal or with --yes"
   fi
@@ -1149,7 +1157,7 @@ print_automations_detail() {
   echo "   manual: the four event automations (Factory event: github.ci_failed, github.review_comment, linear.issue_created, linear.issue_moved), the github.pr_merged event and the GitLab webhook are created in the Orca UI; see automations/README.md; setup never creates event automations or reads or writes a webhook URL"
 }
 run_step_automations() {
-  local name trigger pre prompt_rel prompt_path pre_path prompt_text out rc val names_list do_create=0 refused=0 attempted=0 lead_count n
+  local name trigger pre prompt_rel prompt_path pre_path prompt_text out rc val names_list do_general=0 do_approval=0 refused=0 attempted=0 lead_count general_count=0 approval_missing=0
   if ! bare_sf_default; then
     eval_automations
     echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so setup would create live sweeps in Orca; nothing was created"
@@ -1167,72 +1175,93 @@ run_step_automations() {
   read_automations || true
   eval_automations
   print_automations_detail
-  names_list=""
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    if [ -z "$names_list" ]; then names_list="$name"; else names_list="${names_list}, ${name}"; fi
-  done <<< "$AUT_MISSING"
-  if [ "$DRY" = 1 ]; then
-    if [ "$AUT_OK" = 1 ]; then
+  if [ "$AUT_OK" = 1 ]; then
+    if printf '%s\n' "$AUT_MISSING" | grep -qxF -- "Factory approval sweep"; then approval_missing=1; fi
+    names_list=""
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      [ "$name" = "Factory approval sweep" ] && continue
+      general_count=$((general_count + 1))
+      if [ -z "$names_list" ]; then names_list="$name"; else names_list="${names_list}, ${name}"; fi
+    done <<< "$AUT_MISSING"
+    if [ "$DRY" = 1 ]; then
       [ -n "$names_list" ] || names_list="none"
       echo "   dry run: would run orca automations create for: ${names_list}"
-    fi
-  elif [ "$AUT_OK" = 1 ] && [ -n "$AUT_MISSING" ]; then
-    if [ "$YES" = 1 ]; then
-      do_create=1
-    elif can_prompt; then
-      n=$(printf '%s\n' "$AUT_MISSING" | grep -c . || true)
-      if ask_yes_no "   Create the ${n} missing scheduled sweep(s) with orca automations create?"; then do_create=1; fi
-    else
-      echo "   not creating scheduled sweeps without a terminal or --yes"
-    fi
-    if [ "$do_create" = 1 ]; then
-      lead_count="0"
-      if [ "$BOTS_OK" = 1 ]; then
-        lead_count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { c++ } END { print c + 0 }') || lead_count="0"
+      if [ "$approval_missing" = 1 ]; then
+        echo "   dry run: Factory approval sweep needs its own yes at a terminal; it runs every minute and carries out merges the owner has approved; --yes never creates it"
       fi
-      if [ "$lead_count" != 1 ]; then
-        echo "   not creating scheduled sweeps: exactly one Factory Lead bot is required; fix step 2 (Bots) first"
-        refused=1
-      else
-        attempted=1
-        while IFS='|' read -r name trigger pre prompt_rel; do
-          [ -n "$name" ] || continue
-          if ! printf '%s\n' "$AUT_MISSING" | grep -qxF -- "$name"; then continue; fi
-          prompt_path="${SF}/${prompt_rel}"
-          if [ ! -f "$prompt_path" ] || [ ! -r "$prompt_path" ]; then
-            echo "   skipped ${name}: prompt file is missing or unreadable: ${prompt_path}"
-            continue
-          fi
-          if [ -n "$pre" ]; then
-            pre_path="${SF}/${pre}"
-            if [ ! -e "$pre_path" ]; then
-              echo "   skipped ${name}: precheck file is missing: ${pre_path}"
+    else
+      if [ "$general_count" -gt 0 ]; then
+        if [ "$YES" = 1 ]; then
+          do_general=1
+        elif can_prompt; then
+          if ask_yes_no "   Create the ${general_count} missing scheduled sweep(s) with orca automations create?"; then do_general=1; fi
+        else
+          echo "   not creating scheduled sweeps without a terminal or --yes"
+        fi
+      fi
+      if [ "$approval_missing" = 1 ]; then
+        if [ "$YES" = 1 ]; then
+          echo "   not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved, so run setup at a terminal and answer its own question"
+        elif can_prompt; then
+          if ask_yes_no "   Create the Factory approval sweep? It runs every minute and carries out merges the owner has approved."; then do_approval=1; fi
+        else
+          echo "   not creating the Factory approval sweep without a terminal: it runs every minute and carries out merges the owner has approved, so run setup at a terminal and answer its own question; --yes never creates it"
+        fi
+      fi
+      if [ "$do_general" = 1 ] || [ "$do_approval" = 1 ]; then
+        lead_count="0"
+        if [ "$BOTS_OK" = 1 ]; then
+          lead_count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { c++ } END { print c + 0 }') || lead_count="0"
+        fi
+        if [ "$lead_count" != 1 ]; then
+          echo "   not creating scheduled sweeps: exactly one Factory Lead bot is required; fix step 2 (Bots) first"
+          refused=1
+        else
+          attempted=1
+          while IFS='|' read -r name trigger pre prompt_rel; do
+            [ -n "$name" ] || continue
+            if [ "$name" = "Factory approval sweep" ]; then
+              [ "$do_approval" = 1 ] || continue
+            else
+              [ "$do_general" = 1 ] || continue
+            fi
+            if ! printf '%s\n' "$AUT_MISSING" | grep -qxF -- "$name"; then continue; fi
+            prompt_path="${SF}/${prompt_rel}"
+            if [ ! -f "$prompt_path" ] || [ ! -r "$prompt_path" ]; then
+              echo "   skipped ${name}: prompt file is missing or unreadable: ${prompt_path}"
               continue
             fi
-          fi
-          if ! prompt_text=$(cat "$prompt_path" 2>/dev/null); then
-            echo "   skipped ${name}: could not read prompt file: ${prompt_path}"
-            continue
-          fi
-          if [ -n "$pre" ]; then
-            out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --precheck "${SF}/${pre}" --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
-          else
-            out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
-          fi
-          if [ "$rc" = 0 ]; then
-            [ -z "$out" ] || printf '%s\n' "$out"
-            val=$(jq -nc --arg t "$(state_timestamp)" '{at:$t}') || val=""
-            if [ -n "$val" ] && write_state_key "automations[\"${name}\"]" "$val"; then
-              echo "   created scheduled sweep: ${name}"
-            else
-              echo "   created scheduled sweep: ${name} (could not record state in ${STATE_FILE})"
+            if [ -n "$pre" ]; then
+              pre_path="${SF}/${pre}"
+              if [ ! -e "$pre_path" ]; then
+                echo "   skipped ${name}: precheck file is missing: ${pre_path}"
+                continue
+              fi
             fi
-          else
-            [ -z "$out" ] || printf '%s\n' "$out"
-            echo "   orca automations create failed for ${name}: exited ${rc}; setup continues"
-          fi
-        done <<< "$AUTOMATION_ROWS"
+            if ! prompt_text=$(cat "$prompt_path" 2>/dev/null); then
+              echo "   skipped ${name}: could not read prompt file: ${prompt_path}"
+              continue
+            fi
+            if [ -n "$pre" ]; then
+              out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --precheck "${SF}/${pre}" --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
+            else
+              out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
+            fi
+            if [ "$rc" = 0 ]; then
+              [ -z "$out" ] || printf '%s\n' "$out"
+              val=$(jq -nc --arg t "$(state_timestamp)" '{at:$t}') || val=""
+              if [ -n "$val" ] && write_state_key "automations[\"${name}\"]" "$val"; then
+                echo "   created scheduled sweep: ${name}"
+              else
+                echo "   created scheduled sweep: ${name} (could not record state in ${STATE_FILE})"
+              fi
+            else
+              [ -z "$out" ] || printf '%s\n' "$out"
+              echo "   orca automations create failed for ${name}: exited ${rc}; setup continues"
+            fi
+          done <<< "$AUTOMATION_ROWS"
+        fi
       fi
     fi
   fi

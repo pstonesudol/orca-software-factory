@@ -489,7 +489,7 @@ rm -f "$CASEHOME/.orca/bots/folder-3/SOUL.md"
 : > "$CASEHOME/.orca/bots/folder-4/SOUL.md"; chmod 640 "$CASEHOME/.orca/bots/folder-4/SOUL.md"
 printf 'old gnu stat changed\n' > "$CASEHOME/.orca/bots/folder-6/SOUL.md"; chmod 640 "$CASEHOME/.orca/bots/folder-6/SOUL.md"
 ok "fake GNU stat prints text and fails for -f, and works for -c" "! PATH='$T/gnustat:$PATH' stat -f '%Lp' '$CASEHOME' >/dev/null 2>&1 && [ \"\$(PATH='$T/gnustat:$PATH' stat -c '%a' '$CASEHOME/.orca/bots/folder-4/SOUL.md')\" = 640 ]"
-printf 'y\ny\nn\nn\nn\n' > "$T/gnustat.ans"
+printf 'y\ny\nn\nn\nn\nn\n' > "$T/gnustat.ans"
 old_path=$PATH; PATH="$T/gnustat:$PATH"; export PATH
 rc=$(run_setup_pty "$T/gnustat.out" "$T/gnustat.ans" --offline)
 PATH=$old_path; export PATH
@@ -503,7 +503,7 @@ new_home changed; write_all_labels; write_all_bots; all_folders id-lead
 mkdir -p "$CASEHOME/.orca/bots/folder-3"
 printf 'my old custom instructions\n' > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
 chmod 640 "$CASEHOME/.orca/bots/folder-3/SOUL.md"
-printf 'y\nn\nn\nn\n' > "$T/changed.ans"
+printf 'y\nn\nn\nn\nn\n' > "$T/changed.ans"
 rc=$(run_setup_pty "$T/changed.out" "$T/changed.ans" --offline)
 ok "changed SOUL.md with a terminal yes exits 1 (steps 4 to 6 remain)" "[ $rc = 1 ]"
 ok "changed SOUL.md asks on the terminal and prints the first 40 lines of a unified diff" "grep -q '\\[y/N\\]' '$T/changed.out' && grep -q 'diff for Developer' '$T/changed.out' && grep -q '^--- ' '$T/changed.out' && grep -q '^+++ ' '$T/changed.out' && grep -q '^@@' '$T/changed.out'"
@@ -569,12 +569,12 @@ ok "no terminal with --yes still never replaces changed instructions and writes 
 
 echo "--- labels check again and skip for now on a pseudo terminal"
 new_home labelrecheck; write_labels ENG agent-ready; write_all_bots; all_folders id-lead
-printf 'y\nn\nn\nn\nn\n' > "$T/labelrecheck.ans"
+printf 'y\nn\nn\nn\nn\nn\n' > "$T/labelrecheck.ans"
 rc=$(run_setup_pty "$T/labelrecheck.out" "$T/labelrecheck.ans" --offline)
 ok "labels check again asks again and re-reads the labels before skipping" "[ $rc = 1 ] && grep -q '^1\\. Labels: not done' '$T/labelrecheck.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/labelrecheck.out')\" -ge 2 ] && [ \"\$(grep -c '^orca linear team labels --team ENG --json$' '$STUB_LOG')\" = 2 ]"
 new_home labelskip; write_labels ENG agent-ready; write_all_bots; all_folders id-lead
 tree_stat "$CASEHOME" > "$T/labelskip.before"
-printf 'n\nn\nn\nn\n' > "$T/labelskip.ans"
+printf 'n\nn\nn\nn\nn\n' > "$T/labelskip.ans"
 rc=$(run_setup_pty "$T/labelskip.out" "$T/labelskip.ans" --offline)
 tree_stat "$CASEHOME" > "$T/labelskip.after"
 ok "labels skip for now asks once, reads once and changes nothing" "[ $rc = 1 ] && grep -q '^1\\. Labels: not done' '$T/labelskip.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/labelskip.out')\" = 1 ] && [ \"\$(grep -c '^orca linear team labels --team ENG --json$' '$STUB_LOG')\" = 1 ] && cmp -s '$T/labelskip.before' '$T/labelskip.after'"
@@ -585,7 +585,7 @@ for i in 0 1 2 3 4 5 6 7 8; do
   make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
   if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" id-lead; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
 done
-printf 'y\nn\nn\nn\nn\n' > "$T/botrecheck.ans"
+printf 'y\nn\nn\nn\nn\nn\n' > "$T/botrecheck.ans"
 rc=$(run_setup_pty "$T/botrecheck.out" "$T/botrecheck.ans" --offline)
 ok "bots check again asks again and re-reads the bot list before skipping" "[ $rc = 1 ] && grep -q '^2\\. Bots: not done' '$T/botrecheck.out' && grep -q 'Installer' '$T/botrecheck.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/botrecheck.out')\" -ge 2 ] && [ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 2 ]"
 new_home botsskip; write_all_labels; make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}"
@@ -594,7 +594,7 @@ for i in 0 1 2 3 4 5 6 7 8; do
   if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" id-lead; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
 done
 tree_stat "$CASEHOME" > "$T/botsskip.before"
-printf 'n\nn\nn\nn\n' > "$T/botsskip.ans"
+printf 'n\nn\nn\nn\nn\n' > "$T/botsskip.ans"
 rc=$(run_setup_pty "$T/botsskip.out" "$T/botsskip.ans" --offline)
 tree_stat "$CASEHOME" > "$T/botsskip.after"
 ok "bots skip for now asks once, reads once and changes nothing" "[ $rc = 1 ] && grep -q '^2\\. Bots: not done' '$T/botsskip.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/botsskip.out')\" = 1 ] && [ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 1 ] && cmp -s '$T/botsskip.before' '$T/botsskip.after'"
@@ -606,7 +606,7 @@ make_bots_json "$T/fixtures/bots-after.json" "${BOT_SPECS[@]}"
 export STUB_BOT_JSON_AFTER="$T/fixtures/bots-after.json"
 all_folders id-lead
 rm -f "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'y\ny\nn\nn\nn\n' > "$T/leadrecheck.ans"
+printf 'y\ny\nn\nn\nn\nn\n' > "$T/leadrecheck.ans"
 rc=$(run_setup_pty "$T/leadrecheck.out" "$T/leadrecheck.ans" --offline)
 unset STUB_BOT_JSON_AFTER
 ok "check again after the user creates the Factory Lead refreshes the bot list before step 3" "[ $rc = 1 ] && grep -q 'check again: bots are now done' '$T/leadrecheck.out' && grep -q 'filled Architect: .*folder-1/SOUL.md' '$T/leadrecheck.out' && ! grep -q -- '- 3\\. Bot instructions:' '$T/leadrecheck.out'"
@@ -877,7 +877,7 @@ rc=$(run_setup "$T/symsoul.out" --yes --offline)
 ok "live and dangling SOUL.md symlinks are reported and listed as remaining" "[ $rc = 1 ] && grep -q 'Developer: SOUL.md is a symlink at .*folder-3/SOUL.md; never written' '$T/symsoul.out' && grep -q 'QA Validator: SOUL.md is a symlink at .*folder-4/SOUL.md; never written' '$T/symsoul.out' && grep -q '^3\\. Bot instructions: not done' '$T/symsoul.out' && grep -q -- '- Developer: SOUL.md is a symlink' '$T/symsoul.out'"
 ok "live SOUL.md symlink target is unchanged and dangling target is not created" "grep -qx 'outside target' '$T/outside-soul' && [ ! -e '$T/no-such-target' ] && [ -L '$CASEHOME/.orca/bots/folder-3/SOUL.md' ] && [ -L '$CASEHOME/.orca/bots/folder-4/SOUL.md' ]"
 find "$CASEHOME" | sort | grep -vF "$SFT/state/setup.json" > "$T/symsoul.after.nostate"
-ok "symlinked SOUL.md makes no backup and leaves the bot tree unchanged apart from the state record" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && cmp -s '$T/symsoul.after.nostate' '$T/symsoul.before' && [ \"\$(state_json '.automations | length')\" = 5 ] && policy_same && allowed_calls"
+ok "symlinked SOUL.md makes no backup and leaves the bot tree unchanged apart from the state record" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && cmp -s '$T/symsoul.after.nostate' '$T/symsoul.before' && [ \"\$(state_json '.automations | length')\" = 4 ] && policy_same && allowed_calls"
 
 new_home symfolder; write_all_labels; write_all_bots
 mkdir -p "$T/outside-bot"
@@ -904,7 +904,7 @@ rc=$(run_setup "$T/badjson.out" --yes --offline)
 find "$CASEHOME" | sort > "$T/badjson.after"
 grep -vF "$SFT/state/setup.json" "$T/badjson.after" > "$T/badjson.after.nostate"
 ok "invalid and unreadable bot.json make step 3 unknown and name both folders" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: unknown' '$T/badjson.out' && grep -q 'bot folder folder-3: unknown (bot.json is not valid JSON; never written)' '$T/badjson.out' && grep -q 'bot folder folder-4: unknown (no readable bot.json; never written)' '$T/badjson.out'"
-ok "invalid and unreadable bot.json folders are left untouched, listed remaining and create no backup" "cmp -s '$T/badjson.before' '$T/badjson.after.nostate' && grep -qx 'bad json soul' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && grep -qx 'unreadable soul' '$CASEHOME/.orca/bots/folder-4/SOUL.md' && grep -q -- '- bot folder folder-3: unknown' '$T/badjson.out' && grep -q -- '- bot folder folder-4: unknown' '$T/badjson.out' && [ \"\$(state_json '.automations | length')\" = 5 ] && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+ok "invalid and unreadable bot.json folders are left untouched, listed remaining and create no backup" "cmp -s '$T/badjson.before' '$T/badjson.after.nostate' && grep -qx 'bad json soul' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && grep -qx 'unreadable soul' '$CASEHOME/.orca/bots/folder-4/SOUL.md' && grep -q -- '- bot folder folder-3: unknown' '$T/badjson.out' && grep -q -- '- bot folder folder-4: unknown' '$T/badjson.out' && [ \"\$(state_json '.automations | length')\" = 4 ] && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
 echo "--- architect placeholder fills and keeps other changes"
 new_home phfill; write_all_labels; write_all_bots; all_folders
@@ -916,7 +916,7 @@ ok "after the placeholder is filled a rerun shows step 3 done and prompts nothin
 
 new_home phkeep; write_all_labels; write_all_bots; all_folders id-lead
 { printf 'custom architect preamble\n'; cat "$SFT/bots-rendered/architect/SOUL.md"; } > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'y\nn\nn\nn\n' > "$T/phkeep.ans"
+printf 'y\nn\nn\nn\nn\n' > "$T/phkeep.ans"
 rc=$(run_setup_pty "$T/phkeep.out" "$T/phkeep.ans" --offline)
 ok "changed Architect file with a placeholder is offered placeholder-only replacement and keeps the rest" "[ $rc = 1 ] && grep -q 'bot:id-lead' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'custom architect preamble' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'replaced only <factory-lead-bot-id> in Architect' '$T/phkeep.out'"
 ok "placeholder-only replacement writes a backup of the old file" "grep -rqx 'custom architect preamble' '$SFT/backups' && grep -rq '<factory-lead-bot-id>' '$SFT/backups'"
@@ -939,7 +939,7 @@ for i in 1 2 3 4 5 6 7 8 9; do
     copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
   fi
 done
-printf 'n\ny\nn\nn\nn\n' > "$T/phnext0.ans"
+printf 'n\ny\nn\nn\nn\nn\n' > "$T/phnext0.ans"
 rc=$(run_setup_pty "$T/phnext0.out" "$T/phnext0.ans" --offline)
 ok "zero Factory Lead changed Architect placeholder shows the normal diff and asks" "[ $rc = 1 ] && grep -q 'diff for Architect' '$T/phnext0.out' && grep -q 'Replace changed Architect SOUL.md' '$T/phnext0.out' && grep -q 'replaced Architect:' '$T/phnext0.out'"
 ok "zero Factory Lead yes replaces with the rendered placeholder, backs up, and still lists the placeholder remaining" "cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$SFT/bots-rendered/architect/SOUL.md' && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -rqx 'custom zero lead preamble' '$SFT/backups' && grep -q -- '- Architect: <factory-lead-bot-id> remains' '$T/phnext0.out'"
@@ -977,7 +977,7 @@ for i in 1 2 3 4 5 6 7 8 9; do
   if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" some-real-id; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
 done
 printf 'extra architect change\n' >> "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'n\nn\nn\nn\n' > "$T/realchange.ans"
+printf 'n\nn\nn\nn\nn\n' > "$T/realchange.ans"
 rc=$(run_setup_pty "$T/realchange.out" "$T/realchange.ans" --offline)
 ok "a changed Architect file with a real id is never replaced by a placeholder" "[ $rc = 1 ] && grep -q 'some-real-id' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'extra architect change' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'not replacing changed Architect' '$T/realchange.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
@@ -1030,7 +1030,7 @@ for i in 1 2 3 4 5 6 7 8 9; do
   copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
 done
 printf 'default architect instructions\n' > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'n\ny\nn\nn\nn\n' > "$T/realnoid.ans"
+printf 'n\ny\nn\nn\nn\nn\n' > "$T/realnoid.ans"
 rc=$(run_setup_pty "$T/realnoid.out" "$T/realnoid.ans" --offline)
 ok "with no Factory Lead a changed Architect file with no real id gets the normal diff and question, never the over-existing-id message" "[ $rc = 1 ] && grep -q 'diff for Architect' '$T/realnoid.out' && grep -q 'Replace changed Architect SOUL.md' '$T/realnoid.out' && ! grep -q 'over the existing id' '$T/realnoid.out' && ! grep -q 'not replacing changed Architect' '$T/realnoid.out' && grep -q 'replaced Architect:' '$T/realnoid.out'"
 ok "the changed Architect file with no real id is replaced with the rendered file after the terminal yes and backed up" "grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q 'default architect instructions' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -rqx 'default architect instructions' '$SFT/backups'"
@@ -1058,7 +1058,7 @@ fi
 echo "--- diff cut at 40 lines"
 new_home longdiff; write_all_labels; write_all_bots; all_folders id-lead
 i=1; while [ $i -le 60 ]; do printf 'old custom line %s\n' "$i"; i=$((i + 1)); done > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
-printf 'n\nn\nn\nn\n' > "$T/long.ans"
+printf 'n\nn\nn\nn\nn\n' > "$T/long.ans"
 rc=$(run_setup_pty "$T/long.out" "$T/long.ans" --offline)
 sed "s|<factory-lead-bot-id>|id-lead|g" "$SFT/bots-rendered/developer/SOUL.md" > "$T/dev.rendered"
 total=$(diff -u "$CASEHOME/.orca/bots/folder-3/SOUL.md" "$T/dev.rendered" | wc -l | tr -d ' ')
@@ -1136,15 +1136,37 @@ echo "--- automations step (step 5)"
 new_home autosall; ready_no_models
 rc=$(run_setup "$T/autosall.out" --yes --offline)
 grep '^orca automations create ' "$STUB_LOG" > "$T/autosall.log" || true
-ok "automations --yes creates exactly five scheduled sweeps with the exact names and arguments" '[ "$(grep -c . "$T/autosall.log")" = 5 ] && grep -qF -- "--name Factory intake sweep --trigger */10 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-intake.sh --prompt " "$T/autosall.log" && grep -qF -- "--name Factory health sweep --trigger */30 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-health.sh --prompt " "$T/autosall.log" && grep -qF -- "--name Factory idea sweep --trigger */30 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-ideas.sh --prompt " "$T/autosall.log" && grep -qF -- "--name Factory approval sweep --trigger * * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-approvals.sh --prompt " "$T/autosall.log"'
+ok "automations --yes creates exactly the four general sweeps and never the approval sweep" '[ "$(grep -c . "$T/autosall.log")" = 4 ] && grep -qF -- "--name Factory intake sweep --trigger */10 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-intake.sh --prompt " "$T/autosall.log" && grep -qF -- "--name Factory health sweep --trigger */30 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-health.sh --prompt " "$T/autosall.log" && grep -qF -- "--name Factory idea sweep --trigger */30 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-ideas.sh --prompt " "$T/autosall.log" && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG"'
 ok "the score summary sweep has its weekly trigger and no precheck, and prompts come from the prompt files" 'grep -qF -- "--name Factory score summary --trigger 0 9 * * 1 --bot Factory Lead --agent opencode --runs-in new --results-to chat --prompt " "$T/autosall.log" && ! grep -F -- "--name Factory score summary" "$T/autosall.log" | grep -q -- "--precheck" && grep -qF -- "--prompt $(cat "$SFT/prompts/intake-sweep.txt")" "$T/autosall.log" && grep -qF -- "--prompt $(cat "$SFT/prompts/score-summary-sweep.txt")" "$T/autosall.log"'
-ok "automations --yes records five entries, lists event automations as manual and ends step 5 done" '[ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".automations[\"Factory intake sweep\"].at | length")" -gt 0 ] && grep -q "manual: the four event automations" "$T/autosall.out" && grep -q "automations/README.md" "$T/autosall.out" && grep -q "Orca UI" "$T/autosall.out" && grep -q "^5\. Automations: done" "$T/autosall.out" && policy_same && allowed_calls'
+ok "automations --yes records four entries, says --yes never creates the approval sweep, lists event automations as manual and leaves step 5 not done with the terminal question next" '[ "$(state_json ".automations | length")" = 4 ] && [ "$(state_json ".automations[\"Factory intake sweep\"].at | length")" -gt 0 ] && grep -q "not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved" "$T/autosall.out" && grep -q "manual: the four event automations" "$T/autosall.out" && grep -q "automations/README.md" "$T/autosall.out" && grep -q "Orca UI" "$T/autosall.out" && grep -q "^5\. Automations: not done" "$T/autosall.out" && grep -q "next: run setup at a terminal and answer the question to create the Factory approval sweep" "$T/autosall.out" && policy_same && allowed_calls'
 
 new_home autospart; ready_no_models
 write_automations "Factory intake sweep" "Factory health sweep"
 rc=$(run_setup "$T/autospart.out" --yes --offline)
-ok "automations partly present creates exactly the three missing sweeps and never an existing name" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 3 ] && grep -q "^orca automations create --name Factory idea sweep " "$STUB_LOG" && grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && grep -q "^orca automations create --name Factory score summary " "$STUB_LOG" && ! grep -q "^orca automations create --name Factory intake sweep " "$STUB_LOG" && ! grep -q "^orca automations create --name Factory health sweep " "$STUB_LOG"'
-ok "partly present automations end step 5 done and record only the three created ones" 'grep -q "^5\. Automations: done" "$T/autospart.out" && [ "$(state_json ".automations | length")" = 3 ] && [ "$(state_json ".automations[\"Factory idea sweep\"].at | length")" -gt 0 ] && policy_same && allowed_calls'
+ok "automations partly present with --yes creates only the two missing general sweeps and never the approval sweep or an existing name" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 2 ] && grep -q "^orca automations create --name Factory idea sweep " "$STUB_LOG" && grep -q "^orca automations create --name Factory score summary " "$STUB_LOG" && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && ! grep -q "^orca automations create --name Factory intake sweep " "$STUB_LOG" && ! grep -q "^orca automations create --name Factory health sweep " "$STUB_LOG"'
+ok "partly present automations with --yes record only the two created ones and stay not done while approval is missing" 'grep -q "^5\. Automations: not done" "$T/autospart.out" && [ "$(state_json ".automations | length")" = 2 ] && [ "$(state_json ".automations[\"Factory idea sweep\"].at | length")" -gt 0 ] && policy_same && allowed_calls'
+
+new_home autosapprove4; ready_no_models
+printf 'y\nn\nn\n' > "$T/autosapprove4.ans"
+rc=$(run_setup_pty "$T/autosapprove4.out" "$T/autosapprove4.ans" --offline)
+ok "a terminal run with yes to the general sweeps and no to the approval sweep creates four and never the approval sweep" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 4 ] && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && grep -q "Create the 4 missing scheduled sweep(s) with orca automations create?" "$T/autosapprove4.out" && grep -q "Create the Factory approval sweep? It runs every minute and carries out merges the owner has approved." "$T/autosapprove4.out" && grep -q "^5\. Automations: not done" "$T/autosapprove4.out" && grep -q "next: run setup at a terminal and answer the question to create the Factory approval sweep" "$T/autosapprove4.out" && [ "$(state_json ".automations | length")" = 4 ] && policy_same && allowed_calls'
+
+new_home autosapprove5; ready_no_models
+printf 'y\ny\nn\n' > "$T/autosapprove5.ans"
+rc=$(run_setup_pty "$T/autosapprove5.out" "$T/autosapprove5.ans" --offline)
+grep '^orca automations create ' "$STUB_LOG" > "$T/autosapprove5.log" || true
+ok "a terminal run with yes to both questions creates all five including the approval sweep with its exact arguments" '[ "$(grep -c . "$T/autosapprove5.log")" = 5 ] && grep -qF -- "--name Factory approval sweep --trigger * * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosapprove5.log" && grep -qF -- "/precheck-approvals.sh --prompt " "$T/autosapprove5.log" && grep -qF -- "--prompt $(cat "$SFT/prompts/approval-sweep.txt")" "$T/autosapprove5.log"'
+ok "yes to both ends step 5 done and records five entries" '[ "$rc" = 1 ] && grep -q "^5\. Automations: done" "$T/autosapprove5.out" && [ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".automations[\"Factory approval sweep\"].at | length")" -gt 0 ] && policy_same && allowed_calls'
+
+new_home autosapprovalexists; ready_no_models
+write_automations "Factory approval sweep"
+rc=$(run_setup "$T/autosapprovalexists.out" --yes --offline)
+ok "an existing approval sweep counts as present and is never created again while --yes creates only the four general sweeps" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 4 ] && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && grep -q "^5\. Automations: done" "$T/autosapprovalexists.out" && [ "$(state_json ".automations | length")" = 4 ] && policy_same && allowed_calls'
+
+new_home autosnotty; ready_no_models
+cp "$SFT/state/setup.json" "$T/autosnotty.state"
+rc=$(run_setup "$T/autosnotty.out" --offline)
+ok "no terminal and no --yes creates no scheduled sweep and prints that the approval sweep needs its own terminal answer" '[ "$rc" = 1 ] && no_automations_create_calls && grep -q "not creating scheduled sweeps without a terminal or --yes" "$T/autosnotty.out" && grep -q "not creating the Factory approval sweep without a terminal: it runs every minute and carries out merges the owner has approved" "$T/autosnotty.out" && grep -q "^5\. Automations: not done" "$T/autosnotty.out" && grep -q "next: run setup at a terminal and answer the question to create the Factory approval sweep" "$T/autosnotty.out" && no_write_calls && cmp -s "$T/autosnotty.state" "$SFT/state/setup.json" && policy_same && allowed_calls'
 
 new_home autosrerun; ready_no_models; write_all_automations
 cp "$SFT/state/setup.json" "$T/autosrerun.state"
@@ -1163,12 +1185,12 @@ ok "automations with no Factory Lead creates nothing, prints the reason and poin
 new_home autosprompt; ready_no_models
 rm -f "$SFT/prompts/idea-sweep.txt"
 rc=$(run_setup "$T/autosprompt.out" --yes --offline)
-ok "automations with a missing prompt file skips only that sweep and creates the other four" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 4 ] && ! grep -q "^orca automations create --name Factory idea sweep " "$STUB_LOG" && grep -q "skipped Factory idea sweep: prompt file is missing or unreadable: .*/prompts/idea-sweep.txt" "$T/autosprompt.out" && grep -q "^5\. Automations: not done" "$T/autosprompt.out" && [ "$(state_json ".automations | length")" = 4 ] && policy_same && allowed_calls'
+ok "automations with a missing prompt file skips only that sweep and creates the other three general sweeps" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 3 ] && ! grep -q "^orca automations create --name Factory idea sweep " "$STUB_LOG" && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && grep -q "skipped Factory idea sweep: prompt file is missing or unreadable: .*/prompts/idea-sweep.txt" "$T/autosprompt.out" && grep -q "^5\. Automations: not done" "$T/autosprompt.out" && [ "$(state_json ".automations | length")" = 3 ] && policy_same && allowed_calls'
 
 new_home autospre; ready_no_models
 rm -f "$SFT/precheck-health.sh"
 rc=$(run_setup "$T/autospre.out" --yes --offline)
-ok "automations with a missing precheck file skips only that sweep" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 4 ] && ! grep -q "^orca automations create --name Factory health sweep " "$STUB_LOG" && grep -q "skipped Factory health sweep: precheck file is missing: .*/precheck-health.sh" "$T/autospre.out" && grep -q "^5\. Automations: not done" "$T/autospre.out" && policy_same && allowed_calls'
+ok "automations with a missing precheck file skips only that sweep and creates the other three general sweeps" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 3 ] && ! grep -q "^orca automations create --name Factory health sweep " "$STUB_LOG" && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && grep -q "skipped Factory health sweep: precheck file is missing: .*/precheck-health.sh" "$T/autospre.out" && grep -q "^5\. Automations: not done" "$T/autospre.out" && policy_same && allowed_calls'
 
 echo "--- first dry run step (step 6)"
 new_home drypass; steps123_done; write_all_automations
@@ -1221,16 +1243,16 @@ ok "a missing dry-run script fail is not recorded as a pass" '[ "$(state_json ".
 
 echo "--- terminal prompts for the three new steps"
 new_home ptyno; steps123_done; set_policy_models
-printf 'n\nn\nn\nn\n' > "$T/ptyno.ans"
+printf 'n\nn\nn\nn\nn\n' > "$T/ptyno.ans"
 tree_stat "$CASEHOME" > "$T/ptyno.before"
 rc=$(run_setup_pty "$T/ptyno.out" "$T/ptyno.ans" --offline)
 tree_stat "$CASEHOME" > "$T/ptyno.after"
-ok "answering n to models, automations and first dry run asks all three and writes nothing" '[ "$rc" = 1 ] && grep -q "Set the agent and model of 9 bot(s) from the policy with orca bot set?" "$T/ptyno.out" && grep -q "Create the 5 missing scheduled sweep(s) with orca automations create?" "$T/ptyno.out" && grep -q "Run the first dry run now (bin/watchdog.sh --dry, bin/recover.sh --dry, precheck-intake.sh)?" "$T/ptyno.out" && no_write_calls && no_state_file && [ ! -s "$DRYRUN_FIX/called" ] && cmp -s "$T/ptyno.before" "$T/ptyno.after" && policy_same && allowed_calls'
+ok "answering n to models, automations, approval, and first dry run asks each and writes nothing" '[ "$rc" = 1 ] && grep -q "Set the agent and model of 9 bot(s) from the policy with orca bot set?" "$T/ptyno.out" && grep -q "Create the 4 missing scheduled sweep(s) with orca automations create?" "$T/ptyno.out" && grep -q "Create the Factory approval sweep? It runs every minute and carries out merges the owner has approved." "$T/ptyno.out" && grep -q "Run the first dry run now (bin/watchdog.sh --dry, bin/recover.sh --dry, precheck-intake.sh)?" "$T/ptyno.out" && no_write_calls && no_state_file && [ ! -s "$DRYRUN_FIX/called" ] && cmp -s "$T/ptyno.before" "$T/ptyno.after" && policy_same && allowed_calls'
 
 new_home ptyyes; steps123_done; set_policy_models
-printf 'y\ny\ny\nn\n' > "$T/ptyyes.ans"
+printf 'y\ny\ny\ny\nn\n' > "$T/ptyyes.ans"
 rc=$(run_setup_pty "$T/ptyyes.out" "$T/ptyyes.ans" --offline)
-ok "answering y to models, automations and first dry run does all three and records state" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && [ "$(grep -c "^orca automations create " "$STUB_LOG")" = 5 ] && [ "$(wc -l < "$DRYRUN_FIX/called" | tr -d " ")" = 3 ] && grep -q "^4\. Models: done" "$T/ptyyes.out" && grep -q "^5\. Automations: done" "$T/ptyyes.out" && grep -q "^6\. First dry run: done" "$T/ptyyes.out" && [ "$(state_json ".models | length")" = 9 ] && [ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".dryRun.result")" = pass ] && policy_same && allowed_calls'
+ok "answering y to models, both automation questions and first dry run does all of it and records state" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && [ "$(grep -c "^orca automations create " "$STUB_LOG")" = 5 ] && [ "$(wc -l < "$DRYRUN_FIX/called" | tr -d " ")" = 3 ] && grep -q "^4\. Models: done" "$T/ptyyes.out" && grep -q "^5\. Automations: done" "$T/ptyyes.out" && grep -q "^6\. First dry run: done" "$T/ptyyes.out" && [ "$(state_json ".models | length")" = 9 ] && [ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".dryRun.result")" = pass ] && policy_same && allowed_calls'
 
 echo "--- no terminal and no --yes for the three new steps"
 new_home nottynew; steps123_done; set_policy_models
@@ -1242,7 +1264,7 @@ new_home dryrunnew; steps123_done; set_policy_models
 tree_stat "$CASEHOME" > "$T/dryrunnew.before"
 rc=$(run_setup "$T/dryrunnew.out" --dry-run --offline)
 tree_stat "$CASEHOME" > "$T/dryrunnew.after"
-ok "dry run prints seven numbered steps and the three new dry run lines with exact commands" '[ "$rc" = 1 ] && [ "$(grep -c "^[1-7]\. " "$T/dryrunnew.out")" = 7 ] && grep -q "^4\. Models: unknown" "$T/dryrunnew.out" && grep -q "^5\. Automations: not done" "$T/dryrunnew.out" && grep -q "^6\. First dry run: not done" "$T/dryrunnew.out" && grep -q "dry run: would run orca bot set for 9 bot(s)" "$T/dryrunnew.out" && grep -q "dry run: would run: orca bot set --bot \"Factory Lead\" --agent opencode --model opencode-go/deepseek-v4.1-flash" "$T/dryrunnew.out" && grep -q "dry run: would run orca automations create for: Factory intake sweep, Factory health sweep, Factory idea sweep, Factory approval sweep, Factory score summary" "$T/dryrunnew.out" && grep -q "dry run: would run: bash bin/watchdog.sh --dry, bash bin/recover.sh --dry, bash precheck-intake.sh" "$T/dryrunnew.out"'
+ok "dry run prints seven numbered steps, the four general sweeps, the approval sweep separately as needing its own yes, and the exact commands" '[ "$rc" = 1 ] && [ "$(grep -c "^[1-7]\. " "$T/dryrunnew.out")" = 7 ] && grep -q "^4\. Models: unknown" "$T/dryrunnew.out" && grep -q "^5\. Automations: not done" "$T/dryrunnew.out" && grep -q "^6\. First dry run: not done" "$T/dryrunnew.out" && grep -q "dry run: would run orca bot set for 9 bot(s)" "$T/dryrunnew.out" && grep -q "dry run: would run: orca bot set --bot \"Factory Lead\" --agent opencode --model opencode-go/deepseek-v4.1-flash" "$T/dryrunnew.out" && grep -qx "   dry run: would run orca automations create for: Factory intake sweep, Factory health sweep, Factory idea sweep, Factory score summary" "$T/dryrunnew.out" && grep -qx "   dry run: Factory approval sweep needs its own yes at a terminal; it runs every minute and carries out merges the owner has approved; --yes never creates it" "$T/dryrunnew.out" && grep -q "dry run: would run: bash bin/watchdog.sh --dry, bash bin/recover.sh --dry, bash precheck-intake.sh" "$T/dryrunnew.out"'
 ok "dry run makes no write call, runs no script, creates no state and changes nothing under HOME" 'no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && no_state_file && cmp -s "$T/dryrunnew.before" "$T/dryrunnew.after" && policy_same && allowed_calls'
 
 echo "--- unusable state file guard"

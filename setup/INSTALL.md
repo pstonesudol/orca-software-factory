@@ -115,7 +115,11 @@ Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, 
   A record with another bot id, or with no bot id, counts as missing, so a bot that was deleted and made again under the same name is `unknown` and can be set again; the step is also `unknown` when a record is missing or a bot is missing or duplicated in `orca bot list`, and not done when a policy entry is unfilled or placeholder or a record is stale.
   The Installer has no policy entry, is skipped and listed as a manual choice; setup prints a per-bot line for each bot and names the exact agent and model in a dry run, and one failing `orca bot set` is reported with its exit code while the other bots are still set.
   When `--sf` points away from `~/.orca/software-factory`, the step is `unknown`, says why in plain words and calls no `orca bot set` even with `--yes`, a yes at a terminal or a dry run, because `orca bot set` changes the real bots in Orca.
-- Automations: after a yes, setup reads `orca automations list --json`, matches the five scheduled sweeps (Factory intake sweep, Factory health sweep, Factory idea sweep, Factory approval sweep and Factory score summary) by exact name, and creates only the missing ones with `orca automations create` using the trigger, precheck and prompt from `automations/create-automations.sh`.
+- Automations: setup reads `orca automations list --json` and matches the five scheduled sweeps (Factory intake sweep, Factory health sweep, Factory idea sweep, Factory approval sweep and Factory score summary) by exact name.
+  After a yes, it creates only the missing ones of the four general sweeps (Factory intake sweep, Factory health sweep, Factory idea sweep and Factory score summary) with `orca automations create` using the trigger, precheck and prompt from `automations/create-automations.sh`.
+  The Factory approval sweep has its own separate question that says in plain words that it runs every minute and carries out merges the owner has approved.
+  `--yes` never creates the Factory approval sweep and a run without a terminal does not create it either, and both print one line saying so.
+  While the Factory approval sweep is missing, step 5 stays `not done` and the next step says to run setup at a terminal and answer that question; a dry run lists the approval sweep separately as needing its own yes, and an existing approval sweep counts as present and is never created again.
   An existing name is never created again, a deleted automation shows as missing again even with a state record, and each successful create is recorded in `state/setup.json`.
   Setup refuses to create when there is no single Factory Lead bot, skips a sweep whose prompt file is unreadable or whose precheck file is missing, and lists the event automations and the GitLab webhook as manual choices in the Orca UI; it never creates an event automation and never reads or writes a webhook URL.
   When `--sf` points away from `~/.orca/software-factory`, the step is `unknown`, says why in plain words and creates no live sweep even with `--yes`, a yes at a terminal or a dry run.
@@ -143,7 +147,7 @@ Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, 
   No dashboard outcome is added to what is left or changes the exit code.
 - `--dry-run` prints the steps and what it would do, prompts for nothing, writes nothing and prints the `setup/doctor.sh` command instead of running it.
   It uses the same exit rule as a real run: exit 1 while any step is not done or unknown, and doctor does not count because it is not run.
-- `--yes` accepts the yes or no prompts, except replacing changed bot instructions (including an Architect `SOUL.md` with the placeholder and other content), accepts filling the placeholder only when the Architect file is otherwise identical to the rendered template, and attempts the optional dashboard install.
+- `--yes` accepts the yes or no prompts, except replacing changed bot instructions (including an Architect `SOUL.md` with the placeholder and other content) and creating the Factory approval sweep, accepts filling the placeholder only when the Architect file is otherwise identical to the rendered template, and attempts the optional dashboard install.
 - `--sf DIR` points at another install folder, and `--offline` is passed to `setup/doctor.sh`.
   When `--sf` is not `~/.orca/software-factory`, steps 4 to 6 are `unknown` with the reason and run none of their actions, even with `--yes`, a yes at a terminal or `--dry-run`.
 
@@ -215,7 +219,7 @@ Each install needs the owner's approval on its Linear ticket: the owner adds the
 
 Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The scheduled sweeps (intake, health, idea, approval and the weekly score summary) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
 
-For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it creates the missing scheduled sweeps by exact name after a yes, lists the event automations as manual, and ends with `setup/doctor.sh` and a plain list of what is left.
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it creates the missing general scheduled sweeps by exact name after a yes, gives the Factory approval sweep its own question at a terminal that `--yes` never answers, lists the event automations as manual, and ends with `setup/doctor.sh` and a plain list of what is left.
 
 ## 7. Dry runs, then one ticket
 
