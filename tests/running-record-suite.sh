@@ -239,6 +239,29 @@ FACTORY_SF="$SFT" BODY_LOG="$T/body-old.log" "$T/body-script.sh" > "$T/old.out" 
 ok "an old marker does not wait, fail or block the script body" "[ $rc = 0 ] && [ \"\$(wc -l < '$T/body-old.log' | tr -d ' ')\" = 1 ]"
 rm -f "$SFT/state/replacing.json"
 
+echo "--- lock.sh show and show-dir answer during replacement without a record; acquire is still stopped"
+rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json"
+rm -rf "$SFT/state/locks/install" "$SFT/state/locks/pr-77"
+write_marker "$SFT"
+mkdir -p "$SFT/state/locks/install"
+printf '{"owner":"install-owner","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/install/owner.json"
+out=$(env -u FACTORY_READONLY FACTORY_SF="$SFT" "$SFT/bin/lock.sh" show install 2>/dev/null); rc=$?
+ok "show answers during replacement with the owner and exit 0" "[ $rc = 0 ] && [ '$out' = install-owner ]"
+ok "show leaves no running record" "wait_no_running_files '$SFT' 20"
+out=$(env -u FACTORY_READONLY FACTORY_SF="$SFT" "$SFT/bin/lock.sh" show-dir install 2>/dev/null); rc=$?
+ok "show-dir answers during replacement with the owner and exit 0" "[ $rc = 0 ] && [ '$out' = install-owner ]"
+ok "show-dir leaves no running record" "wait_no_running_files '$SFT' 20"
+out=$(env -u FACTORY_READONLY FACTORY_SF="$SFT" "$SFT/bin/lock.sh" show-dir pr-77 2>/dev/null); rc=$?
+ok "show-dir reports a missing lock with exit 1 during replacement" "[ $rc = 1 ] && [ -z '$out' ]"
+out=$(env -u FACTORY_READONLY FACTORY_SF="$SFT" "$SFT/bin/lock.sh" show ./pr-77 2>/dev/null); rc=$?
+ok "show reports a missing lock with exit 1 during replacement" "[ $rc = 1 ] && [ -z '$out' ]"
+ok "the read-only queries leave no running record" "wait_no_running_files '$SFT' 20"
+env FACTORY_RESTART_COUNT=2 FACTORY_SF="$SFT" "$SFT/bin/lock.sh" acquire pr-77 taker 90 >"$T/lock-acquire.out" 2>&1; rc=$?
+ok "acquire is still stopped by the replacement marker" "[ $rc = 75 ] && [ ! -d '$SFT/state/locks/pr-77' ] && grep -q 'still being replaced after two restarts' '$T/lock-acquire.out'"
+ok "the stopped acquire leaves no running record" "wait_no_running_files '$SFT' 20"
+rm -rf "$SFT/state/locks/install"
+rm -f "$SFT/state/replacing.json"
+
 echo "--- compat numbers choose scripts mode or strict with a reason"
 CT="$T/ct"; TPL="$T/tpl"
 setup_target "$CT"
