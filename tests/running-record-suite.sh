@@ -213,6 +213,49 @@ names=$(PATH="$T/psfailbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_run
 ok "a failed ps removes no dead record either and does not name it" "[ -f '$SFT/state/running/deadps.json' ] && ! printf '%s\n' '$names' | grep -q 'dead-ps.sh'"
 rm -f "$SFT/state/running/deadps.json"
 
+echo "--- two scans in one shell forget a pid that ended between them"
+rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/start-between"
+twoscan=$(bash -c '
+  . "$1/setup/lib-running.sh"
+  FACTORY_SF="$2" STARTED_MARK="$4" HOLD_SECONDS=30 "$5" >/dev/null 2>&1 &
+  p=$!
+  i=0
+  while [ ! -f "$2/state/running/$p.json" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+  scan_running_work "$2" "$3"
+  printf "first=%s\n" "$RUNNING_NAMES"
+  kill -9 "$p" 2>/dev/null
+  wait "$p" 2>/dev/null || true
+  scan_running_work "$2" "$3"
+  printf "second=%s\n" "$RUNNING_NAMES"
+  if [ -e "$2/state/running/$p.json" ]; then printf "record=present\n"; else printf "record=gone\n"; fi
+' _ "$D" "$SFT" "$D" "$T/start-between" "$T/hold-script.sh")
+ok "the first scan in one shell names the live script" "printf '%s\n' '$twoscan' | grep -qx 'first=hold-script.sh'"
+ok "the second scan in the same shell drops the script that ended in between" "printf '%s\n' '$twoscan' | grep -qx 'second='"
+ok "the second scan in the same shell prunes the leftover record" "printf '%s\n' '$twoscan' | grep -qx 'record=gone'"
+
+echo "--- a second scan with a failing ps does not keep the old start time"
+rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/start-psfail-again"
+failsecond=$(bash -c '
+  . "$1/setup/lib-running.sh"
+  FACTORY_SF="$2" STARTED_MARK="$4" HOLD_SECONDS=30 "$5" >/dev/null 2>&1 &
+  p=$!
+  i=0
+  while [ ! -f "$2/state/running/$p.json" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+  scan_running_work "$2" "$3"
+  printf "first=%s\n" "$RUNNING_NAMES"
+  kill -9 "$p" 2>/dev/null
+  wait "$p" 2>/dev/null || true
+  PATH="$6:$PATH"
+  scan_running_work "$2" "$3"
+  printf "second=%s\n" "$RUNNING_NAMES"
+  eval "old=\${SCAN_PSTART_${p}+set}"
+  printf "old=%s\n" "$old"
+  if [ -e "$2/state/running/$p.json" ]; then printf "record=present\n"; else printf "record=gone\n"; fi
+' _ "$D" "$SFT" "$D" "$T/start-psfail-again" "$T/hold-script.sh" "$T/psfailbin")
+ok "the first scan with a working ps records the live start time" "printf '%s\n' '$failsecond' | grep -qx 'first=hold-script.sh'"
+ok "the failing second scan uses no old start time from the first scan" "printf '%s\n' '$failsecond' | grep -qx 'old='"
+ok "the failing second scan names nothing for the gone pid and keeps the record" "printf '%s\n' '$failsecond' | grep -qx 'second=' && printf '%s\n' '$failsecond' | grep -qx 'record=present'"
+
 echo "--- one ps call per scan"
 REAL_PS=$(command -v ps)
 mkdir -p "$T/pscountbin"
