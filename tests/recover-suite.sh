@@ -1615,6 +1615,21 @@ cp "$HC" "$T/ho-dry.before"
 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" --dry > "$T/log/recover-ho-dry" 2>&1; rc=$?
 ok "handover live --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/recover-ho-dry' && cmp -s '$HC' '$T/ho-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
+echo "--- DEV-756 F15: an unreadable chain still respects a held pr-<N> lock"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 dispatchId disp-1
+F15F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+cp "$F15F" "$T/f15-lock.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done STUB_PR_STATE=merged STUB_WORKER_SHOW_FAIL_IDS="disp-1" GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-f15-lock" 2>&1; rc=$?
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+ok "unreadable chain with a held PR lock: waits and prints the held-lock skip" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation (stage merging)' '$T/log/recover-f15-lock'"
+ok "unreadable chain with a held PR lock: changes nothing, starts nothing and does not finish" "cmp -s '$F15F' '$T/f15-lock.before' && ! grep -q 'ENG-1 done\|^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$T/log/recover-f15-lock' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+
 echo "--- DEV-756: a successful hand-back at the attempt limit resumes instead of releasing"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1

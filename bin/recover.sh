@@ -314,7 +314,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
    ci-wait|pr-maintenance|merge-queue|merging|fix) LOCKCHECK=1;;
    *) [ "$REVIEW_APPROVAL_RECORDED" = 1 ] && LOCKCHECK=1;;
   esac
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
+  if [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
     echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
   fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
