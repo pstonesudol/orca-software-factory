@@ -33,6 +33,10 @@ die() {
   exit 1
 }
 
+# Work from the repository root so repo-relative plan paths from shard-suites.sh resolve in this
+# checkout, not in whichever directory the caller started from.
+cd "$ROOT" || die "could not change to repository root: $ROOT"
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --shards)
@@ -145,23 +149,37 @@ cleanup() {
 trap cleanup EXIT
 
 SLOT_PID=()
+SLOT_PGID=()
 SLOT_PLAN=()
 SLOT_START=()
 j=0
 while [ "$j" -lt "$JOBS" ]; do
   SLOT_PID[$j]=""
+  SLOT_PGID[$j]=""
   SLOT_PLAN[$j]=""
   SLOT_START[$j]=0
   j=$((j + 1))
 done
 
-# signal_group PID SIGNAL: signal the suite's process group when the pid leads one, else just the pid.
-signal_group() {
-  local pid="$1" sig="$2" pgid=""
-  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || true
-  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
-    kill "-$sig" -- "-$pid" 2>/dev/null || true
+# slot_alive SLOT: true while the suite's process group (or its pid when no own group was recorded)
+# still has a process. Checking the group notices a child that outlived a leader killed by TERM.
+slot_alive() {
+  local slot="$1" pgid="${SLOT_PGID[$1]}" pid="${SLOT_PID[$1]}"
+  if [ -n "$pgid" ]; then
+    kill -0 -- "-$pgid" 2>/dev/null
   else
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+  fi
+}
+
+# signal_slot SLOT SIGNAL: signal the suite's own process group when one was verified at start, else
+# just the pid. SLOT_PGID is only set when ps confirmed pgid equals pid, so a group kill after the
+# leader has gone can never reach a group that is not the suite's own.
+signal_slot() {
+  local slot="$1" sig="$2" pgid="${SLOT_PGID[$1]}" pid="${SLOT_PID[$1]}"
+  if [ -n "$pgid" ]; then
+    kill "-$sig" -- "-$pgid" 2>/dev/null || true
+  elif [ -n "$pid" ]; then
     kill "-$sig" "$pid" 2>/dev/null || true
   fi
 }
@@ -177,13 +195,12 @@ print_log() {
 }
 
 on_signal() { # EXIT_CODE
-  local code="$1" n any pid j
+  local code="$1" n any j
   trap - EXIT INT TERM
   j=0
   while [ "$j" -lt "$JOBS" ]; do
-    pid="${SLOT_PID[$j]}"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      signal_group "$pid" TERM
+    if [ -n "${SLOT_PID[$j]}" ]; then
+      signal_slot "$j" TERM
     fi
     j=$((j + 1))
   done
@@ -192,8 +209,7 @@ on_signal() { # EXIT_CODE
     any=0
     j=0
     while [ "$j" -lt "$JOBS" ]; do
-      pid="${SLOT_PID[$j]}"
-      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      if [ -n "${SLOT_PID[$j]}" ] && slot_alive "$j"; then
         any=1
       fi
       j=$((j + 1))
@@ -204,12 +220,9 @@ on_signal() { # EXIT_CODE
   done
   j=0
   while [ "$j" -lt "$JOBS" ]; do
-    pid="${SLOT_PID[$j]}"
-    if [ -n "$pid" ]; then
-      if kill -0 "$pid" 2>/dev/null; then
-        signal_group "$pid" KILL
-      fi
-      wait "$pid" 2>/dev/null || true
+    if [ -n "${SLOT_PID[$j]}" ]; then
+      signal_slot "$j" KILL
+      wait "${SLOT_PID[$j]}" 2>/dev/null || true
     fi
     j=$((j + 1))
   done
@@ -220,7 +233,7 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
 start_suite() { # SLOT PLAN_INDEX
-  local slot="$1" idx="$2" p label base name tmpdir logfile pid
+  local slot="$1" idx="$2" p label base name tmpdir logfile pid pgid
   p="${PLAN_PATHS[$idx]}"
   label="${PLAN_LABELS[$idx]}"
   base="${label#tests/}"
@@ -235,6 +248,11 @@ start_suite() { # SLOT PLAN_INDEX
   ( TMPDIR="$tmpdir"; export TMPDIR; exec bash "$p" ) </dev/null >"$logfile" 2>&1 &
   pid="$!"
   set +m
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || true
+  SLOT_PGID[$slot]=""
+  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
+    SLOT_PGID[$slot]="$pgid"
+  fi
   SLOT_PID[$slot]="$pid"
   SLOT_PLAN[$slot]="$idx"
   SLOT_START[$slot]="$SECONDS"
@@ -250,6 +268,7 @@ finish_slot() { # SLOT RC TIMED_OUT
   logfile="$WORK/log/$name.log"
   elapsed=$((SECONDS - ${SLOT_START[$slot]}))
   SLOT_PID[$slot]=""
+  SLOT_PGID[$slot]=""
   SLOT_PLAN[$slot]=""
   DONE=$((DONE + 1))
   FINISHED_LABELS+=("$label")
@@ -272,15 +291,15 @@ finish_slot() { # SLOT RC TIMED_OUT
 timeout_slot() { # SLOT
   local slot="$1" pid rc waited
   pid="${SLOT_PID[$slot]}"
-  signal_group "$pid" TERM
+  signal_slot "$slot" TERM
   waited=0
-  while [ "$waited" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
+  while [ "$waited" -lt 50 ] && slot_alive "$slot"; do
     sleep 0.1
     waited=$((waited + 1))
   done
-  if kill -0 "$pid" 2>/dev/null; then
-    signal_group "$pid" KILL
-  fi
+  # Always send KILL to the suite's own process group after the grace period, even when the leader
+  # has exited and a child that ignores TERM is still running in that group.
+  signal_slot "$slot" KILL
   rc=0
   wait "$pid" 2>/dev/null || rc=$?
   finish_slot "$slot" "$rc" 1

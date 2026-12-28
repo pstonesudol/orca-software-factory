@@ -81,17 +81,99 @@ else
 fi
 ok "the hung suite's recorded child process is gone afterwards" '[ "$hang_child_alive" = 0 ]'
 
+echo "--- a child that ignores TERM is killed with its process group on timeout"
+fx="$T/case-ignterm/tests"
+mkdir -p "$fx"
+cat > "$fx/aignterm-suite.sh" <<EOF
+#!/bin/bash
+( trap "" TERM; exec sleep 300 ) &
+echo \$! > "$T/ignterm-child.pid"
+echo "ignterm started"
+wait
+EOF
+cat > "$fx/zpass-suite.sh" <<EOF
+#!/bin/bash
+echo "ignterm pair pass"
+sleep 0.3
+EOF
+printf 'aignterm-suite\t100\nzpass-suite\t90\n' > "$T/case-ignterm/weights.tsv"
+run_suites "$T/ignterm.out" --shards 1 --jobs 2 --dir "$fx" --weights "$T/case-ignterm/weights.tsv" --timeout 2 1
+ok "a suite whose child ignores TERM still times out with exit 1" '[ "$RC" = 1 ] && grep -Fq "FAILED: tests/aignterm-suite.sh (timed out after 2s)" "$T/ignterm.out"'
+ok "the passing suite still reports beside the TERM-ignoring suite" 'grep -Fq "ignterm pair pass" "$T/ignterm.out" && grep -Fq "<== tests/zpass-suite.sh exit=0 seconds=" "$T/ignterm.out"'
+if [ -f "$T/ignterm-child.pid" ]; then
+  cpid="$(cat "$T/ignterm-child.pid")"
+  n=0
+  while [ "$n" -lt 50 ] && kill -0 "$cpid" 2>/dev/null; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  if kill -0 "$cpid" 2>/dev/null; then
+    ignterm_child_alive=1
+    kill -KILL "$cpid" 2>/dev/null || true
+  else
+    ignterm_child_alive=0
+  fi
+else
+  ignterm_child_alive=2
+fi
+ok "the TERM-ignoring child is gone after the timeout KILL" '[ "$ignterm_child_alive" = 0 ]'
+
+echo "--- the signal handler kills a TERM-ignoring child group after the grace period"
+fx="$T/case-sigterm/tests"
+mkdir -p "$fx"
+cat > "$fx/asigkill-suite.sh" <<EOF
+#!/bin/bash
+( trap "" TERM; exec sleep 300 ) &
+echo \$! > "$T/sigterm-child.pid"
+echo "sigkill started"
+wait
+EOF
+printf 'asigkill-suite\t100\n' > "$T/case-sigterm/weights.tsv"
+bash "$RUNNER" --shards 1 --jobs 1 --dir "$fx" --weights "$T/case-sigterm/weights.tsv" --timeout 60 1 > "$T/sigterm.out" 2> "$T/sigterm.out.err" &
+rpid=$!
+n=0
+while [ "$n" -lt 100 ] && [ ! -s "$T/sigterm-child.pid" ]; do
+  sleep 0.1
+  n=$((n + 1))
+done
+kill -TERM "$rpid" 2>/dev/null || true
+rc=0
+wait "$rpid" || rc=$?
+if [ -f "$T/sigterm-child.pid" ]; then
+  cpid="$(cat "$T/sigterm-child.pid")"
+  n=0
+  while [ "$n" -lt 50 ] && kill -0 "$cpid" 2>/dev/null; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  if kill -0 "$cpid" 2>/dev/null; then
+    sigterm_child_alive=1
+    kill -KILL "$cpid" 2>/dev/null || true
+  else
+    sigterm_child_alive=0
+  fi
+else
+  sigterm_child_alive=2
+fi
+ok "the runner exits 143 after TERM while the suite child ignores TERM" '[ "$rc" = 143 ]'
+ok "the signal handler kills the TERM-ignoring child group" '[ "$sigterm_child_alive" = 0 ]'
+
 echo "--- SIGINT is not ignored in a started suite"
 fx="$T/case-sig/tests"
 mkdir -p "$fx"
 cat > "$fx/sig-suite.sh" <<EOF
 #!/bin/bash
+trap ':' INT
 trap -p INT > "$T/sigint.txt"
 echo "sig suite done"
 EOF
 run_suites "$T/sig.out" --shards 1 --jobs 1 --dir "$fx" --timeout 5 1
 ok "the SIGINT fixture suite exits 0" '[ "$RC" = 0 ] && [ -f "$T/sigint.txt" ]'
-ok "the started suite does not inherit SIGINT ignored" '! grep -Fq "trap -- '"''"' SIGINT" "$T/sigint.txt"'
+sig_ok=0
+if grep -Fq "trap -- ':' SIGINT" "$T/sigint.txt" 2>/dev/null; then
+  sig_ok=1
+fi
+ok "the started suite does not inherit SIGINT ignored" '[ "$sig_ok" = 1 ]'
 
 echo "--- separate TMPDIRs exist while each suite runs and differ"
 fx="$T/case-tmp/tests"
@@ -195,6 +277,23 @@ ok "an out of range shard index exits non-zero with a message" '[ "$RC" != 0 ] &
 mkdir -p "$T/case-empty/tests"
 run_suites "$T/empty.out" --shards 1 --jobs 1 --dir "$T/case-empty/tests" --timeout 5 1
 ok "an empty suite directory exits non-zero with a message" '[ "$RC" != 0 ] && grep -Eq "no \*-suite|no test suites|shard plan" "$T/empty.out.err"'
+
+echo "--- works from any working directory"
+repo="$T/runner-repo"
+mkdir -p "$repo/scripts" "$repo/tests" "$T/decoy/tests"
+cp "$D/scripts/run-suites.sh" "$D/scripts/shard-suites.sh" "$repo/scripts/"
+cat > "$repo/tests/fromrepo-suite.sh" <<EOF
+#!/bin/bash
+echo "ran from the runner repo"
+EOF
+cat > "$T/decoy/tests/fromrepo-suite.sh" <<EOF
+#!/bin/bash
+echo "ran from the decoy checkout"
+EOF
+RC=0
+(cd "$T/decoy" && bash "$repo/scripts/run-suites.sh" --shards 1 --jobs 1 --timeout 5 1) > "$T/cwd.out" 2> "$T/cwd.out.err" || RC=$?
+ok "the runner works from another working directory and exits 0" '[ "$RC" = 0 ]'
+ok "it runs the suite from its own repository, not the caller's checkout" 'grep -Fq "ran from the runner repo" "$T/cwd.out" && ! grep -Fq "ran from the decoy checkout" "$T/cwd.out"'
 
 echo "--- no em dash or en dash in the new script and suite"
 EM=$(printf '\342\200\224'); EN=$(printf '\342\200\223')
