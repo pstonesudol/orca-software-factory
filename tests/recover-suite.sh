@@ -1622,6 +1622,7 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
 "$SFT/bin/claimctl.sh" set-field ENG-1 dispatchId disp-1
 F15F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
 "$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
 cp "$F15F" "$T/f15-lock.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
@@ -1659,7 +1660,7 @@ ok "hand-back at stage merging --dry changes nothing and starts no merge" "cmp -
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-handback-merge" 2>&1; rc=$?
 ok "hand-back at stage merging resumes the claim and does not release it" "[ $rc = 0 ] && ! grep -q 'released ENG-1 (needs-human)' '$T/log/recover-handback-merge' && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl' && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-handback-merge' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
-ok "hand-back at stage merging resets attempts and clears the owner ask fields on the claim" "jq -e '.stage==\"merging\" and .attempts==0 and (has(\"ownerAskedAt\")|not) and (has(\"factoryReleaseReason\")|not)' '$HB' >/dev/null && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG'"
+ok "hand-back at stage merging resets attempts, clears the owner ask fields and counts the restarted merge round" "jq -e '.stage==\"merging\" and .attempts==1 and (has(\"ownerAskedAt\")|not) and (has(\"factoryReleaseReason\")|not)' '$HB' >/dev/null && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG'"
 cp "$T/merge.real-handback" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 
