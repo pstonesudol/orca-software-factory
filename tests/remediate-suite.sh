@@ -2720,4 +2720,56 @@ rc=$(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_D
 ok "F15 proven failing checks plus an open review thread are a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==3 and (.clashRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-759: extra review rounds charge extraReviewRounds and not attempts, and keep their own limit"
+dev759_claim_with_findings() { # STAGE ATTEMPTS [EXTRA_REVIEW]
+  claim "$1" "$2"
+  jq --argjson x "${3:-0}" '
+    .extraReviewRounds=$x |
+    .reviewApproved=false | .reviewPostedHead="def456" |
+    .reviewRounds={
+      pr:5, stop:false, stopReason:null, ownerQuestionAt:null, resumedAtRound:0,
+      findings:[{id:"F1",blocking:true,text:"open finding",note:null,whyMissed:null,ownerChoice:null,firstRound:1,lastRound:4,status:"open",answer:null,rounds:[1,2,3,4]}],
+      rounds:[
+        {round:1,verdict:"CHANGES_REQUESTED",head:"h1",at:"2020-01-01T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F1"]},
+        {round:2,verdict:"CHANGES_REQUESTED",head:"h2",at:"2020-01-02T00:00:00Z",count:1,blocking:1,new:0,repeated:1,ids:["F1"]},
+        {round:3,verdict:"CHANGES_REQUESTED",head:"h3",at:"2020-01-03T00:00:00Z",count:1,blocking:1,new:0,repeated:1,ids:["F1"]},
+        {round:4,verdict:"CHANGES_REQUESTED",head:"h4",at:"2020-01-04T00:00:00Z",count:1,blocking:1,new:0,repeated:1,ids:["F1"]}
+      ]}
+  ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+}
+jq '.limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=6 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+dev759_claim_with_findings review 3 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "DEV-759: at maxRemediationAttempts 3 an extra review round whose only blocker is unaddressed review findings starts a fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==3 and .extraReviewRounds==1 and .lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-1\"' '$F' >/dev/null"
+ok "DEV-759: the extra review round log names the extra review round kind and limits.autoExtraReviewRounds" "grep -q 'fix worker started for PR 5: blocker unaddressed factory review findings for the current head, round 1 of 6, extra review round, limit limits.autoExtraReviewRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+jq 'del(.limits.autoExtraReviewRounds)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+dev759_claim_with_findings review 0 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "DEV-759: with the key absent the same claim keeps today's real-problem round and charges attempts" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'round 1 of 3, real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+jq '.limits.autoExtraReviewRounds=6' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+dev759_claim_with_findings fix 0 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' run)
+ok "DEV-759: a failing required check next to the findings keeps the round real and charges attempts" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+dev759_claim_with_findings review 0 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "DEV-759: a base conflict next to the findings keeps the round real and charges attempts" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+dev759_claim_with_findings review 0 6
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "DEV-759: an exhausted extraReviewRounds asks the owner naming limits.autoExtraReviewRounds and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==0 and .extraReviewRounds==6' '$F' >/dev/null && grep -q 'limits.autoExtraReviewRounds (6 of 6 extra review rounds used)' '$STUB_LOG' && grep -q 'left with the owner: limits.autoExtraReviewRounds (6 of 6 extra review rounds used)' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

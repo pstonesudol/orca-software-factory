@@ -676,6 +676,151 @@ ok "worker route after a bot send-back on the same head: gets its own single sen
 rc=0; out=$(STUB_GH_HEAD="$H34" "$SF/bin/review-stage.sh" worker-finish ENG-34 100 "$T/worker-reply-own-route.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
 ok "worker route after a bot send-back on the same head: the second worker reply posts and does not send back again" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && jq -e --arg h '$H34' '.fileCheckSentWorkerHead==\$h and .fileCheckSentBotHead==\$h' '$SF/state/claims/test-app/ENG-34/state.json' >/dev/null"
 
+echo "--- 14. DEV-759 extra review rounds, stop reasons and owner-choice markers"
+cp "$SF/intake-policy.json" "$T/policy.before-759"
+jq 'del(.limits.autoExtraReviewRounds)' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+claim ENG-40 fix
+mkdir -p "$HOME/orca/workspaces/test-app/eng-40-wt"
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: Absent key round one\n' > "$T/r40-1.md"
+printf 'FINDING 1 [blocking]: Absent key round two\n' > "$T/r40-2.md"
+printf 'FINDING 1 [blocking]: Absent key round three\n' > "$T/r40-3.md"
+"$SF/bin/findings.sh" record ENG-40 140 CHANGES_REQUESTED "$T/r40-1.md" a140 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-40 140 CHANGES_REQUESTED "$T/r40-2.md" b140 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-40 140 CHANGES_REQUESTED "$T/r40-3.md" c140 2>&1) || rc=$?
+ok "DEV-759 absent key: third changes-requested review stops as before with STOP, park and the existing question first sentence" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"budget\" and .onHold==true and (.reviewRounds.ownerQuestionAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-40/state.json' >/dev/null && grep -q '^Owner question for ENG-40 on pull request #140: the code review reached the review round limit (3 CHANGES_REQUESTED rounds, limit 3). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume ENG-40.\$' '$SF/tmp/ENG-40-review-rounds-question.md' && grep -q '^Reason: the extra review round budget is used up (limits.autoExtraReviewRounds), after 3 changes-requested rounds of 3 plus 0 extra.\$' '$SF/tmp/ENG-40-review-rounds-question.md'"
+ok "DEV-759 absent key: review_rounds_stop logs reason budget, autoExtraRounds 0 and extraUsed 0" "jq -se '[.[] | select(.event==\"review_rounds_stop\")] | length==1 and .[0].reason==\"budget\" and .[0].autoExtraRounds==0 and .[0].extraUsed==0' '$SF/logs/factory.jsonl' >/dev/null"
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/run.sh" ENG-40 fix stub/model "$T/extra.md" 2>&1) || rc=$?
+ok "DEV-759 absent key: run.sh fix exits 6 and starts no worker" "[ $rc = 6 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+jq '.limits.autoExtraReviewRounds=0' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+claim ENG-41 fix
+mkdir -p "$HOME/orca/workspaces/test-app/eng-41-wt"
+printf 'FINDING 1 [blocking]: Zero key round one\n' > "$T/r41-1.md"
+printf 'FINDING 1 [blocking]: Zero key round two\n' > "$T/r41-2.md"
+printf 'FINDING 1 [blocking]: Zero key round three\n' > "$T/r41-3.md"
+"$SF/bin/findings.sh" record ENG-41 141 CHANGES_REQUESTED "$T/r41-1.md" a141 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-41 141 CHANGES_REQUESTED "$T/r41-2.md" b141 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-41 141 CHANGES_REQUESTED "$T/r41-3.md" c141 2>&1) || rc=$?
+: > "$STUB_LOG"
+rc_run=0; "$SF/bin/run.sh" ENG-41 fix stub/model "$T/extra.md" >/dev/null 2>&1 || rc_run=$?
+ok "DEV-759 key 0: third changes-requested review stops, parks, writes the question and run.sh fix exits 6" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"budget\" and .onHold==true' '$SF/state/claims/test-app/ENG-41/state.json' >/dev/null && [ -s '$SF/tmp/ENG-41-review-rounds-question.md' ] && [ $rc_run = 6 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+jq '.limits.autoExtraReviewRounds=6' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+claim ENG-42 fix
+mkdir -p "$HOME/orca/workspaces/test-app/eng-42-wt"
+: > "$SF/logs/factory.jsonl"
+rm -f "$SF/tmp/ENG-42-review-rounds-question.md"
+extra_ok=1
+for i in 1 2 3 4 5 6 7 8; do
+  printf 'FINDING 1 [blocking]: Extra budget finding round %s\n' "$i" > "$T/r42-$i.md"
+  rc=0; out=$("$SF/bin/findings.sh" record ENG-42 142 CHANGES_REQUESTED "$T/r42-$i.md" "h$i" 2>&1) || rc=$?
+  if [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q '^STOP: '; then extra_ok=0; fi
+  if jq -e '.reviewRounds.stop == true or .onHold == true' "$SF/state/claims/test-app/ENG-42/state.json" >/dev/null; then extra_ok=0; fi
+  if [ "$i" -ge 3 ] && ! printf '%s\n' "$out" | grep -q "changesRequested=$i extraReviewRounds=$((i-3+1))/6\$"; then extra_ok=0; fi
+done
+ok "DEV-759 key 6: changes-requested reviews 3 to 8 print no STOP, stay active and report extraReviewRounds used of 6" "[ $extra_ok = 1 ]"
+ok "DEV-759 key 6: reviews 3 to 8 write no question file, log six review_extra_round events and keep stop false" "[ ! -e '$SF/tmp/ENG-42-review-rounds-question.md' ] && jq -se '[.[] | select(.event==\"review_extra_round\" and .pr==142)] | length==6' '$SF/logs/factory.jsonl' >/dev/null && jq -e '.reviewRounds.stop==false and (.onHold // false)==false and .reviewRounds.stopReason==null' '$SF/state/claims/test-app/ENG-42/state.json' >/dev/null"
+printf 'FINDING 1 [blocking]: Extra budget finding round 9\n' > "$T/r42-9.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-42 142 CHANGES_REQUESTED "$T/r42-9.md" h9 2>&1) || rc=$?
+ok "DEV-759 key 6: review 9 stops once, parks and names the used-up budget and rounds run" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"budget\" and .onHold==true' '$SF/state/claims/test-app/ENG-42/state.json' >/dev/null && grep -q '^Reason: the extra review round budget is used up (limits.autoExtraReviewRounds), after 9 changes-requested rounds of 3 plus 6 extra.\$' '$SF/tmp/ENG-42-review-rounds-question.md'"
+ok "DEV-759 key 6: review 9 logs one review_rounds_stop with reason budget, autoExtraRounds 6 and extraUsed 6, and no seventh extra round" "jq -se '[.[] | select(.event==\"review_rounds_stop\" and .pr==142)] | length==1 and .[0].reason==\"budget\" and .[0].autoExtraRounds==6 and .[0].extraUsed==6' '$SF/logs/factory.jsonl' >/dev/null && jq -se '[.[] | select(.event==\"review_extra_round\" and .pr==142)] | length==6' '$SF/logs/factory.jsonl' >/dev/null"
+
+claim ENG-43 review
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: Same finding never fixed\n' > "$T/r43-1.md"
+printf 'FINDING 1 [blocking]: Same finding never fixed\n' > "$T/r43-2.md"
+printf 'FINDING 1 [blocking]: Same finding never fixed\n' > "$T/r43-3.md"
+"$SF/bin/findings.sh" record ENG-43 143 CHANGES_REQUESTED "$T/r43-1.md" a143 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-43 143 CHANGES_REQUESTED "$T/r43-2.md" b143 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-43 143 CHANGES_REQUESTED "$T/r43-3.md" c143 2>&1) || rc=$?
+ok "DEV-759 not-converging: the same blocking finding in three changes-requested rounds stops with budget left and names the reason and finding id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"not-converging\" and .onHold==true' '$SF/state/claims/test-app/ENG-43/state.json' >/dev/null && grep -q '^Reason: the same finding is still blocking after two fix rounds (F1), after 3 changes-requested rounds of 3 plus 6 extra.\$' '$SF/tmp/ENG-43-review-rounds-question.md'"
+
+claim ENG-44 review
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: First normal finding\n' > "$T/r44-1.md"
+printf 'FINDING 1 [blocking]: Second normal finding\n' > "$T/r44-2.md"
+cat > "$T/r44-3.md" <<'EOF'
+FINDING 1 [blocking]: First normal finding
+  owner-choice: choose the scope of this change
+EOF
+"$SF/bin/findings.sh" record ENG-44 144 CHANGES_REQUESTED "$T/r44-1.md" a144 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-44 144 CHANGES_REQUESTED "$T/r44-2.md" b144 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-44 144 CHANGES_REQUESTED "$T/r44-3.md" c144 2>&1) || rc=$?
+ok "DEV-759 owner-choice marker: a reviewer owner-choice line stops with budget left and asks the owner naming the choice" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"owner-choice\" and .reviewRounds.findings[0].ownerChoice==\"choose the scope of this change\" and .onHold==true' '$SF/state/claims/test-app/ENG-44/state.json' >/dev/null && grep -q 'owner choice (F1: choose the scope of this change), after 3 changes-requested rounds of 3 plus 6 extra.' '$SF/tmp/ENG-44-review-rounds-question.md'"
+
+claim ENG-45 review
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: Choice finding from round one\n' > "$T/r45-1.md"
+"$SF/bin/findings.sh" record ENG-45 145 CHANGES_REQUESTED "$T/r45-1.md" a145 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-45 145 CHANGES_REQUESTED "$T/r45-1.md" b145 >/dev/null 2>&1
+printf 'F1: owner choice - ask the owner about the allowed scope\n' > "$T/report45.md"
+rc=0; out=$("$SF/bin/findings.sh" check ENG-45 "$T/report45.md" 2>&1) || rc=$?
+ok "DEV-759 fix report owner choice: check exits 0, records ownerChoice and keeps the finding open" "[ $rc = 0 ] && jq -e '.reviewRounds.findings[0].status==\"open\" and .reviewRounds.findings[0].ownerChoice==\"ask the owner about the allowed scope\" and .reviewRounds.findings[0].answer==\"owner choice - ask the owner about the allowed scope\"' '$SF/state/claims/test-app/ENG-45/state.json' >/dev/null"
+printf 'FINDING 1 [blocking]: Different round three finding\n' > "$T/r45-3.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-45 145 CHANGES_REQUESTED "$T/r45-3.md" c145 2>&1) || rc=$?
+ok "DEV-759 fix report owner choice: the next changes-requested review stops with the owner-choice reason" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"owner-choice\"' '$SF/state/claims/test-app/ENG-45/state.json' >/dev/null && grep -q 'Reason: a finding needs an owner choice (F1: ask the owner about the allowed scope), after 3 changes-requested rounds of 3 plus 6 extra.' '$SF/tmp/ENG-45-review-rounds-question.md'"
+
+claim ENG-46 review
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: Approved-between finding one\n' > "$T/r46-1.md"
+printf 'No findings.\n' > "$T/r46-approved.md"
+printf 'FINDING 1 [blocking]: Approved-between finding two\n' > "$T/r46-2.md"
+printf 'FINDING 1 [blocking]: Approved-between finding three\n' > "$T/r46-3.md"
+"$SF/bin/findings.sh" record ENG-46 146 CHANGES_REQUESTED "$T/r46-1.md" a146 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-46 146 APPROVED "$T/r46-approved.md" b146 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-46 146 CHANGES_REQUESTED "$T/r46-2.md" c146 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-46 146 CHANGES_REQUESTED "$T/r46-3.md" d146 2>&1) || rc=$?
+ok "DEV-759 approved reviews: an APPROVED round does not raise the changes-requested count or use the extra budget" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^STOP: ' && printf '%s\n' \"\$out\" | grep -q 'changesRequested=3 extraReviewRounds=1/6\$' && jq -e '.reviewRounds.stop==false and ([.reviewRounds.rounds[] | select(.verdict==\"CHANGES_REQUESTED\")] | length)==3 and ([.reviewRounds.rounds[] | select(.verdict==\"APPROVED\")] | length)==1' '$SF/state/claims/test-app/ENG-46/state.json' >/dev/null && jq -se '[.[] | select(.event==\"review_extra_round\" and .pr==146)] | length==1' '$SF/logs/factory.jsonl' >/dev/null"
+
+jq 'del(.limits.autoExtraReviewRounds)' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+claim ENG-47 fix
+mkdir -p "$HOME/orca/workspaces/test-app/eng-47-wt"
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: Old rule round one\n' > "$T/r47-1.md"
+printf 'FINDING 1 [blocking]: Old rule round two\n' > "$T/r47-2.md"
+printf 'FINDING 1 [blocking]: Old rule round three\n' > "$T/r47-3.md"
+"$SF/bin/findings.sh" record ENG-47 147 CHANGES_REQUESTED "$T/r47-1.md" a147 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-47 147 CHANGES_REQUESTED "$T/r47-2.md" b147 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-47 147 CHANGES_REQUESTED "$T/r47-3.md" c147 >/dev/null 2>&1
+OQ47=$(field ENG-47 '.reviewRounds.ownerQuestionAt')
+jq '.limits.autoExtraReviewRounds=6' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+printf 'FINDING 1 [blocking]: Old rule round four\n' > "$T/r47-4.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-47 147 CHANGES_REQUESTED "$T/r47-4.md" d147 2>&1) || rc=$?
+: > "$STUB_LOG"
+rc_run=0; "$SF/bin/run.sh" ENG-47 fix stub/model "$T/extra.md" >/dev/null 2>&1 || rc_run=$?
+ok "DEV-759 old parked claim: a further changes-requested review writes no second question, keeps stop and onHold, starts no extra round and run.sh fix exits 6" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .onHold==true and .reviewRounds.ownerQuestionAt==\"'$OQ47'\"' '$SF/state/claims/test-app/ENG-47/state.json' >/dev/null && ! grep -q 'Old rule round four' '$SF/tmp/ENG-47-review-rounds-question.md' && jq -se '[.[] | select(.event==\"review_rounds_stop\" and .issue==\"ENG-47\")] | length==1' '$SF/logs/factory.jsonl' >/dev/null && jq -se '[.[] | select(.event==\"review_extra_round\" and .issue==\"ENG-47\")] | length==0' '$SF/logs/factory.jsonl' >/dev/null && [ $rc_run = 6 ]"
+
+claim ENG-48 review
+: > "$SF/logs/factory.jsonl"
+rm -f "$SF/tmp/ENG-48-review-rounds-question.md"
+for i in 1 2 3 4 5 6 7 8 9; do
+  printf 'FINDING 1 [blocking]: Resume budget finding %s\n' "$i" > "$T/r48-$i.md"
+  "$SF/bin/findings.sh" record ENG-48 148 CHANGES_REQUESTED "$T/r48-$i.md" "h$i" >/dev/null 2>&1
+done
+jq '.reviewRounds.findings[0].ownerChoice="stale choice" | .extraReviewRounds=3' "$SF/state/claims/test-app/ENG-48/state.json" > "$T/e48.tmp" && mv "$T/e48.tmp" "$SF/state/claims/test-app/ENG-48/state.json"
+rc=0; out=$("$SF/bin/findings.sh" resume ENG-48 2>&1) || rc=$?
+ok "DEV-759 resume: sets resumedAtRound, clears stopReason and ownerChoice and resets extraReviewRounds" "[ $rc = 0 ] && jq -e '.reviewRounds.stop==false and .reviewRounds.stopReason==null and .reviewRounds.resumedAtRound==9 and .extraReviewRounds==0 and ([.reviewRounds.findings[] | select((.ownerChoice // null) != null)] | length)==0' '$SF/state/claims/test-app/ENG-48/state.json' >/dev/null"
+printf 'FINDING 1 [blocking]: Resume next finding\n' > "$T/r48-10.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-48 148 CHANGES_REQUESTED "$T/r48-10.md" h10 2>&1) || rc=$?
+ok "DEV-759 resume after used-up budget: the next changes-requested review stops again and asks once" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"budget\"' '$SF/state/claims/test-app/ENG-48/state.json' >/dev/null && grep -q 'Resume next finding' '$SF/tmp/ENG-48-review-rounds-question.md' && jq -se '[.[] | select(.event==\"review_rounds_stop\" and .issue==\"ENG-48\")] | length==2' '$SF/logs/factory.jsonl' >/dev/null"
+
+claim ENG-49 review
+cat > "$T/r49.md" <<'EOF'
+FINDING 1 [blocking]: First owner choice finding
+  owner-choice: scope must be chosen by owner
+  more detail stays in the finding text
+FINDING 2 [blocking]: Second owner choice finding
+  owner-choice: whether FINDING line closes now
+  why-missed: missed earlier
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-49 149 CHANGES_REQUESTED "$T/r49.md" a149 2>"$T/r49.err") || rc=$?
+ok "DEV-759 parser: owner-choice is stored separately, does not end the finding and is kept out of its text" "[ $rc = 0 ] && jq -e '.reviewRounds.findings[0].text==\"First owner choice finding more detail stays in the finding text\" and .reviewRounds.findings[0].ownerChoice==\"scope must be chosen by owner\" and (.reviewRounds.findings[0].text|test(\"owner-choice\")|not)' '$SF/state/claims/test-app/ENG-49/state.json' >/dev/null"
+ok "DEV-759 parser: a finding carrying both owner-choice and why-missed records both and no near-miss warning is raised" "jq -e '.reviewRounds.findings[1].text==\"Second owner choice finding\" and .reviewRounds.findings[1].ownerChoice==\"whether FINDING line closes now\" and .reviewRounds.findings[1].whyMissed==\"missed earlier\"' '$SF/state/claims/test-app/ENG-49/state.json' >/dev/null && [ ! -s '$T/r49.err' ] && ! grep -q 'did not parse' '$SF/logs/factory.jsonl'"
+
+cp "$T/policy.before-759" "$SF/intake-policy.json"
+
 echo "--- 13. no em dash or en dash in the new script, suite or changed docs"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/findings.sh" "$D/tests/findings-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/ofs/stages/code-review.md" "$D/ofs/stages/remediate.md" "$D/bots/code-reviewer/SOUL.md" "$D/changelog.d/DEV-572.md" 2>/dev/null || true)
 if [ -z "$DASH" ]; then
