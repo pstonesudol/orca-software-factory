@@ -2860,23 +2860,89 @@ EOS
 chmod +x "$SFT/bin/run.sh"
 hand_clash_claim
 rc=$(STUB_RUN_RC=5 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "F2: a busy stage review start (exit 5) leaves the clashCountedHead proof untouched" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\"' '$F' >/dev/null"
+ok "F2: a busy stage review start (exit 5) keeps the clashCountedHead proof and the clash kind for the fix dispatch" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
+hand_clash_claim
+rc=$(STUB_RUN_RC=6 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F2: a worker review start at the review limit (exit 6) keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'stage review at the review round limit' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .onHold==true and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
 hand_clash_claim
 rc=$(STUB_RUN_RC=7 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "F2: an unknown stage review start result (exit 7) leaves the clashCountedHead proof untouched" "[ $rc = 0 ] && grep -q 'stage review start result unknown' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\"' '$F' >/dev/null"
+ok "F2: an unknown stage review start result (exit 7) keeps the clashCountedHead proof and the clash kind for the fix dispatch" "[ $rc = 0 ] && grep -q 'stage review start result unknown' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
+hand_clash_claim
+rc=$(STUB_RUN_RC=143 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F2: a signal-killed review start keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'stage review start result unknown (killed by signal, exit 143' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
 hand_clash_claim
 rc=$(STUB_RUN_RC=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "F2: a failed stage review start charges clashRounds and leaves the clashCountedHead proof and no clash record untouched" "[ $rc = 0 ] && grep -q 'failed to start a review worker' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==2 and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+ok "F2: a failed stage review start charges clashRounds once and keeps the clashCountedHead proof and the clash kind for the fix dispatch" "[ $rc = 0 ] && grep -q 'failed to start a review worker' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==2 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
 cp "$T/run.sh.real-f2" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 
 cp "$SFT/bin/review-stage.sh" "$T/review-stage.sh.real-f2"
-printf '#!/bin/bash\nexit 5\n' > "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+cat > "$SFT/bin/review-stage.sh" <<'EOS'
+#!/bin/bash
+exit "${STUB_REVIEW_RC:-5}"
+EOS
+chmod +x "$SFT/bin/review-stage.sh"
 jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
-hand_clash_claim
-rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "F2: a busy bot review request without starting a review leaves the clashCountedHead proof untouched" "[ $rc = 0 ] && grep -q 'bot review busy' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\"' '$F' >/dev/null"
+for _bot_case in 5 6 7 143 1; do
+  hand_clash_claim
+  rc=$(STUB_REVIEW_RC="$_bot_case" STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+  case "$_bot_case" in
+    5) ok "F2: a busy bot review request without starting a review keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review busy' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and ((.onHold // false)==false) and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
+    6) ok "F2: a bot review request at the review limit (exit 6) keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review at the review round limit' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .onHold==true and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
+    7) ok "F2: an unknown bot review start result (exit 7) keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
+    143) ok "F2: a signal-killed bot review request keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
+    1) ok "F2: a failed bot review request charges clashRounds once and keeps the clashCountedHead proof and the clash kind for the fix dispatch" "[ $rc = 0 ] && grep -q 'failed to request a bot review' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==2 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
+  esac
+done
 cp "$T/review-stage.sh.real-f2" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
 jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+echo "--- DEV-757 review fix: a later hand-started fix does not inherit the clash kind left by an unconfirmed review start"
+cp "$SFT/bin/run.sh" "$T/run.sh.real-after-clash"
+printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+hand_clash_claim
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "setup: the failed review start leaves the clash kind from the hand-started clash round" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .clashCountedHead==\"oldhead\"' '$F' >/dev/null"
+cp "$T/run.sh.real-after-clash" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean newhead)]"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+STUB_HEAD_SHA=newhead STUB_DIFF_TEXT='diff --git a b' STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-1 fix stub/a > "$T/log/after-clash-hand-fix" 2>&1; rc=$?
+ok "a later hand-started fix on another head clears the old clash kind and the mismatching clash proof" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchStage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=newhead STUB_UNRESOLVED_THREADS=0 run)
+ok "the later hand-started fix finishes as a real-problem round and asks the owner under attempts, not the clash kind" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==2' '$F' >/dev/null"
+
+echo "--- DEV-757 review fix: hand-started clash start dry run and failed kind write"
+hand_clash_claim
+cp "$F" "$T/hand-clash-dry-before"
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run_dry)
+ok "the dry run on a finished hand-started clash fix prints the WOULD review line, writes no record and keeps the proof" "[ $rc = 0 ] && grep -q 'WOULD move ENG-1 to stage review' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/hand-clash-dry-before' && jq -e '.stage==\"fix\" and .attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+
+JQ_REAL=$(command -v jq)
+cat > "$T/stub/jq" <<EOS
+#!/bin/bash
+if [ "\${STUB_JQ_FAIL_HAND_CLASH_RECORD:-0}" = 1 ]; then
+  for _a in "\$@"; do
+    case "\$_a" in
+      *'.lastFixRoundKind="clash"'*)
+        case "\$_a" in *'del(.clashCountedHead)'*) ;; *) exit 1;; esac;;
+    esac
+  done
+fi
+exec "$JQ_REAL" "\$@"
+EOS
+chmod +x "$T/stub/jq"
+hand_clash_claim
+cp "$F" "$T/hand-writefail-before"
+rc=$(STUB_JQ_FAIL_HAND_CLASH_RECORD=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a failed kind write before the worker review start starts no review, leaves the claim unchanged and retries next sweep" "[ $rc = 0 ] && grep -q 'could not record the hand-started clash round before starting a review worker' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/hand-writefail-before' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not)' '$F' >/dev/null"
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "the next sweep retries the review start and spends the proof once the start succeeds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+hand_clash_claim
+cp "$F" "$T/hand-writefail-bot-before"
+rc=$(STUB_JQ_FAIL_HAND_CLASH_RECORD=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a failed kind write before the bot review request starts no review, leaves the claim unchanged and retries next sweep" "[ $rc = 0 ] && grep -q 'could not record the hand-started clash round before requesting a bot review' '$T/log/out' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && cmp -s '$F' '$T/hand-writefail-bot-before' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not)' '$F' >/dev/null"
+jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -f "$T/stub/jq"
 
 claim fix 0
 jq '.clashCountedHead="oldhead"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
@@ -3014,7 +3080,13 @@ for route in worker bot; do
     else
       cp "$T/run.sh.real-matrix" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
     fi
-    if [ "$route" = bot ]; then
+    if [ "$row" = proven-hand ]; then
+      if [ "$route" = bot ]; then
+        ok "$tag / review start busy: no counter moves, proof kept and clash kind recorded for the fix dispatch" "[ $rc = 0 ] && grep -q 'bot review busy' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG' && jq -e '.stage==\"fix\" and .attempts==1 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null && grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'"
+      else
+        ok "$tag / review start busy: no counter moves, proof kept and clash kind recorded for the fix dispatch" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG' && jq -e '.stage==\"fix\" and .attempts==1 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null && grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'"
+      fi
+    elif [ "$route" = bot ]; then
       ok "$tag / review start busy: no counter moves (total 0), no record, proof or proof spend changes" "[ $rc = 0 ] && grep -q 'bot review busy' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG' && cmp -s '$F' '$T/matrix-busy-before'"
     else
       ok "$tag / review start busy: no counter moves (total 0), no record, proof or proof spend changes" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG' && cmp -s '$F' '$T/matrix-busy-before'"
@@ -3032,7 +3104,7 @@ for route in worker bot; do
       remediate-real)
         ok "$tag / review started: keeps the recorded real round" "jq -e '.lastFixRoundKind==\"real\" and .lastFixRoundDispatch==\"disp-real-done\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null";;
       proven-hand)
-        ok "$tag / review started: writes the clash round record with the fix dispatch and spends clashCountedHead" "jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'";;
+        ok "$tag / review started: keeps the clash round record with the fix dispatch and spends clashCountedHead" "jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null";;
       unproven-hand)
         ok "$tag / review started: writes no clash record and spends clashCountedHead" "jq -e '(has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && ! grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'";;
     esac
@@ -3187,7 +3259,7 @@ ok "F10 recorded clash: a real new owner approval while waiting is accepted and 
 printf '#!/bin/bash\nexit 5\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 hand_clash_stale_claim
 rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "F10 proven hand busy sweep leaves the proof and absent record untouched and starts no review" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .staleReviewPending==true and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null && ! grep -qx merge-approved '$STUB_LABELS_FILE'"
+ok "F10 proven hand busy sweep keeps the proof, records the clash kind for the fix dispatch and starts no review" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .staleReviewPending==true' '$F' >/dev/null && ! grep -qx merge-approved '$STUB_LABELS_FILE'"
 cp "$T/run.sh.real-f10" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 printf 'merge-approved\n' > "$STUB_LABELS_FILE"
 rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
@@ -3281,5 +3353,96 @@ it_reset
 env "${IT_ENV3[@]}" "$SFT/bin/recover.sh" > "$T/log/it-recover2" 2>&1; it_rc=$?
 it_wait_merge
 ok "real scripts: the final recover counts one more clash round, asks nothing and leaves attempts at 3" "[ $it_rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover2' && ! grep -q 'released ENG-1\|linear comment add\|linear label add ENG-1 --label needs-human' '$T/log/it-recover2' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and .clashCountedHead==\"fix456\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+
+it_prepare_hand_clash() {
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+  : > "$STUB_LABELS_FILE"; printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  claim review 3
+  jq '.awaitingSince="2020-01-01T00:00:00Z" | .awaitingHead="greenhead" | .checksGreenHead="greenhead"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+  it_reset
+  STUB_HEAD_SHA=def456 STUB_DIFF_TEXT='diff --git a b' "$SFT/bin/review-comment.sh" ENG-1 5 APPROVED "$T/it-review.md" "$T/it-qa.md" stub/a qa-model > "$T/log/it-prep-approve" 2>&1
+  it_reset
+  env "${IT_ENV[@]}" "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/it-prep-merge" 2>&1 || true
+  it_reset
+  env "${IT_ENV[@]}" "$SFT/bin/recover.sh" > "$T/log/it-prep-recover" 2>&1 || true
+  it_wait_merge
+  it_reset
+  STUB_HEAD_SHA=def456 STUB_DIFF_TEXT='diff --git a b' STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-1 fix stub/a > "$T/log/it-prep-handfix" 2>&1
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean fix456 | jq -c '. + {state:"open"}')]"
+}
+it_recover_after_approval() { # LOG NAME: approve fix456 with the real review comment and run the real recover with green checks
+  local log=$1
+  STUB_HEAD_SHA=fix456 STUB_DIFF_TEXT='diff --git a c' "$SFT/bin/review-comment.sh" ENG-1 5 APPROVED "$T/it-review.md" "$T/it-qa.md" stub/a qa-model > "$T/log/it-recover-approve-$$.out" 2>&1
+  cp "$SFT/bin/merge.sh" "$T/merge.sh.real-it"
+  cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+  chmod +x "$SFT/bin/merge.sh"
+  it_reset
+  STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=fix456 STUB_DIFF_TEXT='diff --git a c' STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/$log" 2>&1
+  local rrc=$?
+  for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+  cp "$T/merge.sh.real-it" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+  return $rrc
+}
+
+echo "--- DEV-757 review fix: unknown and signal-killed hand-started clash review starts count as clashes on approval"
+it_prepare_hand_clash
+it_reset
+env "${IT_ENV2[@]}" STUB_WORKER_START_RAW='{"ok":false,"result":{"dispatchId":"disp-review7","state":"outcome_unknown","failedStage":"turn_start","lastError":"start outcome not observed"}}' STUB_WORKER_START_RC=1 "$SFT/bin/remediate.sh" > "$T/log/it-w7-sweep" 2>&1; it_rc=$?
+ok "real scripts worker 7: the review start leaves stage review with the new dispatch and keeps the clash kind and proof" "[ $it_rc = 0 ] && grep -q 'stage review start result unknown' '$T/log/it-w7-sweep' && jq -e '.stage==\"review\" and .dispatchId==\"disp-review7\" and .dispatchStage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\" and .clashCountedHead==\"def456\"' '$F' >/dev/null"
+it_recover_after_approval it-recover-w7; rrc=$?
+ok "real scripts worker 7: recover continues the merge after approval, counts clashRounds and leaves attempts at 3" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover-w7' && ! grep -q 'released ENG-1' '$T/log/it-recover-w7' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+
+it_prepare_hand_clash
+cp "$SFT/bin/run.sh" "$SFT/bin/run.sh.real-it-sig"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+"$(dirname "$0")/run.sh.real-it-sig" "$@" || exit $?
+exit 143
+EOS
+chmod +x "$SFT/bin/run.sh"
+it_reset
+env "${IT_ENV2[@]}" STUB_WORKER_START_RAW='{"ok":true,"result":{"dispatchId":"disp-reviewsig"}}' STUB_WORKER_START_RC=0 "$SFT/bin/remediate.sh" > "$T/log/it-wsig-sweep" 2>&1; it_rc=$?
+mv "$SFT/bin/run.sh.real-it-sig" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "real scripts worker signal: the killed review start leaves stage review with the new dispatch and keeps the clash kind and proof" "[ $it_rc = 0 ] && grep -q 'stage review start result unknown (killed by signal, exit 143' '$T/log/it-wsig-sweep' && jq -e '.stage==\"review\" and .dispatchId==\"disp-reviewsig\" and .dispatchStage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\" and .clashCountedHead==\"def456\"' '$F' >/dev/null"
+it_recover_after_approval it-recover-wsig; rrc=$?
+ok "real scripts worker signal: recover continues the merge after approval, counts clashRounds and leaves attempts at 3" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover-wsig' && ! grep -q 'released ENG-1' '$T/log/it-recover-wsig' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+
+jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+it_prepare_hand_clash
+cp "$SFT/bin/review-stage.sh" "$SFT/bin/review-stage.sh.real-it"
+cat > "$SFT/bin/review-stage.sh" <<EOS
+#!/bin/bash
+if [ "\${1:-}" = start ]; then
+  jq '.startInProgress={stage:"review",worktree:"$HOME/orca/workspaces/test-app/eng-1-work",at:"2020-01-01T00:00:00Z",by:"it-probe"}' "$F" > "$F.tmp.it" && mv "$F.tmp.it" "$F"
+fi
+exec "$SFT/bin/review-stage.sh.real-it" "\$@"
+EOS
+chmod +x "$SFT/bin/review-stage.sh"
+it_reset
+env "${IT_ENV2[@]}" STUB_WORKER_LIST_RAW='{"ok":true,"result":{"workers":[{"dispatchId":"disp-live-probe","liveness":"live","workspace":"'"$HOME/orca/workspaces/test-app/eng-1-work"'"}],"scope":{"source":"all"},"nextCursor":null}}' "$SFT/bin/remediate.sh" > "$T/log/it-b7-sweep" 2>&1; it_rc=$?
+mv "$SFT/bin/review-stage.sh.real-it" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+ok "real scripts bot 7: the review start mark in progress keeps the claim at stage fix with the clash kind and proof for the next sweep" "[ $it_rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/it-b7-sweep' && jq -e '.stage==\"fix\" and .dispatchId==\"disp-1\" and .dispatchStage==\"fix\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\" and .clashCountedHead==\"def456\"' '$F' >/dev/null"
+
+it_prepare_hand_clash
+cp "$SFT/bin/review-stage.sh" "$SFT/bin/review-stage.sh.real-it"
+cat > "$SFT/bin/review-stage.sh" <<EOS
+#!/bin/bash
+"$SFT/bin/review-stage.sh.real-it" "\$@" || exit \$?
+exit 143
+EOS
+chmod +x "$SFT/bin/review-stage.sh"
+it_reset
+env "${IT_ENV2[@]}" "$SFT/bin/remediate.sh" > "$T/log/it-bsig-sweep" 2>&1; it_rc=$?
+mv "$SFT/bin/review-stage.sh.real-it" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+ok "real scripts bot signal: the killed review request leaves stage review with the clash kind and proof" "[ $it_rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/it-bsig-sweep' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\" and .clashCountedHead==\"def456\"' '$F' >/dev/null"
+it_recover_after_approval it-recover-bsig; rrc=$?
+ok "real scripts bot signal: recover continues the merge after approval, counts clashRounds and leaves attempts at 3" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover-bsig' && ! grep -q 'released ENG-1' '$T/log/it-recover-bsig' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+jq '.stageRouting.codeReviewer="worker"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
