@@ -2959,7 +2959,7 @@ matrix_reset_claim() { # START
       jq '.prNumber=5 | .clashRounds=1 | .dispatchId="disp-hand" | .dispatchStage="fix" |
           .reviewApproved=false | .clashCountedHead="oldhead"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
   esac
-  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
 }
 matrix_run() { # START: one remediate sweep with the merge-base stub the row needs
   case "$1" in
