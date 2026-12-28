@@ -460,7 +460,27 @@ scan "$SFT" "$D"
 ok "the record without a start time blocks the scan and is named with its path" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qxF '$ns_rec'"
 ok "the record without a start time is not pruned" "[ -f '$ns_rec' ]"
 kill "$ns_pid" 2>/dev/null; wait "$ns_pid" 2>/dev/null || true
-rm -f "$ns_rec"
+
+echo "--- a dead record without a start time does not block and is pruned, while a live one still blocks"
+rm -f "$SFT/state/running"/*.json
+printf '%s\n' '{"pid":999996,"script":"dead-nostart.sh","at":"x"}' > "$SFT/state/running/999996.json"
+scan "$SFT" "$D"
+ok "a dead record without a start time does not block and is pruned" "[ -z '$SCAN_RUNNING' ] && [ ! -e '$SFT/state/running/999996.json' ]"
+printf '%s\n' '{"pid":999995,"script":"dead-nostart-dry.sh","at":"x"}' > "$SFT/state/running/999995.json"
+dry_names=$(bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3" 0; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a dry scan ignores a dead record without a start time and leaves the file in place" "[ -z '$dry_names' ] && [ -f '$SFT/state/running/999995.json' ]"
+rm -f "$SFT/state/running/999995.json" "$ns_rec"
+
+echo "--- an unlistable state/running folder fails closed instead of looking empty"
+rm -f "$SFT/state/running"/*.json
+if [ "$(id -u)" != 0 ]; then
+  chmod 300 "$SFT/state/running"
+  scan "$SFT" "$D"
+  ok "a mode 300 state/running folder blocks the scan and is named with its path" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qxF '$SFT/state/running'"
+  chmod 755 "$SFT/state/running"
+  scan "$SFT" "$D"
+  ok "the scan sees an empty state/running folder again after permissions are restored" "[ -z '$SCAN_RUNNING' ]"
+fi
 
 echo "--- marker order A timeout exits 75 without running the body"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-timeout.log"

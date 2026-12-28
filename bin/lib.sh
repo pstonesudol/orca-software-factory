@@ -68,7 +68,7 @@ _factory_script_path_init() {
     */*)
       d=${p%/*}; b=${p##*/}
       [ -n "$d" ] || d=/
-      d=$(cd "$d" 2>/dev/null && pwd) || return 0
+      d=$(CDPATH='' cd "$d" 2>/dev/null && pwd) || return 0
       _FACTORY_SCRIPT_PATH="${d%/}/$b";;
     *)
       [ -f "./$p" ] || return 0
@@ -90,7 +90,8 @@ _factory_record_warning() {
 }
 # Shared liveness rule for running script records, kept word for word identical in bin/lib.sh and setup/lib-running.sh.
 # A record is proven dead only when ps succeeded and either ps clearly lists the pid with another start
-# time (a reused pid), or ps has no row for the pid and kill -0 clearly reports no such process. A pid
+# time (a reused pid), or ps has no row for the pid and kill -0 clearly reports no such process; a record
+# written without a start time is proven dead only when kill -0 clearly reports no such process. A pid
 # missing from a partial ps reply, a failed or empty ps, a refused kill -0 and any unclear answer all
 # count as alive so a record is never deleted without proof. Accept only plain digits as a pid before
 # using it in a variable name.
@@ -108,8 +109,12 @@ _factory_running_pid_gone() { # PID: 0 only when kill -0 clearly says there is n
   esac
   return 1
 }
-_factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when the record is proven dead
+_factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when proven dead; empty REC_START uses kill -0 only
   _factory_running_pid_plain "$1" || return 1
+  if [ -z "${2:-}" ]; then
+    _factory_running_pid_gone "$1"
+    return $?
+  fi
   [ "${3:-0}" = 1 ] || return 1
   if [ -n "$4" ]; then
     [ "$4" != "$2" ] && return 0
@@ -165,19 +170,19 @@ _factory_prune_running() {
   done
   [ "$nfiles" -gt 0 ] || return 0
   _factory_ps_load
-  [ "${_FACTORY_PS_OK:-0}" = 1 ] || return 0
   for f in "${files[@]}"; do
     parsed=$(jq -r '
       select(type == "object"
         and (.pid | type) == "number" and .pid == (.pid | floor) and .pid > 0
-        and (.startedAt | type) == "string" and (.startedAt | length) > 0
+        and (((.startedAt | type) == "string" and (.startedAt | length) > 0) or (has("startedAt") | not))
         and (.script | type) == "string" and (.script | length) > 0
         and (.at | type) == "string")
-      | [.pid, .startedAt] | @tsv
+      | [.pid, (if (.startedAt | type) == "string" then .startedAt else "-" end)] | @tsv
     ' "$f" 2>/dev/null) || continue
     [ -n "$parsed" ] || continue
     rec_pid=${parsed%%$'\t'*}
     rec_start=${parsed#*$'\t'}
+    [ "$rec_start" = "-" ] && rec_start=""
     _factory_running_pid_plain "$rec_pid" || continue
     eval "live=\${_FACTORY_PSTART_${rec_pid}:-}"
     if _factory_running_record_dead "$rec_pid" "$rec_start" "${_FACTORY_PS_OK:-0}" "$live"; then
@@ -215,7 +220,8 @@ _factory_running_record() {
       _factory_record_warning
     fi
   else
-    # Without the process start time the record still blocks the scan, which treats it as unreadable.
+    # Without the process start time the record still blocks while its pid is alive, and the scan
+    # removes it once kill -0 clearly reports the pid is gone.
     if { jq -nc --argjson pid "$$" --arg script "$script_f" --arg at "$(date -u +%FT%TZ)" \
       '{pid:$pid,script:$script,at:$at}' > "$tmp"; } 2>/dev/null \
       && mv -f "$tmp" "$RUNNING_DIR/$$.json" 2>/dev/null; then

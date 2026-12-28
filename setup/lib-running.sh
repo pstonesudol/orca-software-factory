@@ -17,9 +17,11 @@
 # RUNNING_NAMES holds live recorded scripts from state/running plus every lock checked below, and active
 # claims are only reported in WORKER_NAMES. A record is pruned only when ps succeeded and either ps lists
 # its pid with another start time (a reused pid) or ps has no row and kill -0 clearly reports no such
-# process; a missing pid in a partial ps reply counts as alive. An unreadable or malformed record blocks
-# and is named with its path. running_record_selftest writes and removes a test record in state/running
-# for installers.
+# process; a missing pid in a partial ps reply counts as alive. A record written without a start time
+# blocks while kill -0 finds its pid and is pruned once kill -0 clearly reports no such process. An
+# unreadable or malformed record blocks and is named with its path, and an unlistable state/running
+# folder blocks and is named with its path. running_record_selftest writes and removes a test record
+# in state/running for installers.
 #
 # Strict mode is today's full wait: a claim is running when it is active and either not parked (onHold or
 # awaiting-approval) or has a live worker: a current dispatchId not recorded stopped whose worker-show state
@@ -178,7 +180,8 @@ _scan_choose_mode() { # TARGET TEMPLATE_ROOT: sets RUNNING_MODE and RUNNING_FALL
 
 # Shared liveness rule for running script records, kept word for word identical in bin/lib.sh and setup/lib-running.sh.
 # A record is proven dead only when ps succeeded and either ps clearly lists the pid with another start
-# time (a reused pid), or ps has no row for the pid and kill -0 clearly reports no such process. A pid
+# time (a reused pid), or ps has no row for the pid and kill -0 clearly reports no such process; a record
+# written without a start time is proven dead only when kill -0 clearly reports no such process. A pid
 # missing from a partial ps reply, a failed or empty ps, a refused kill -0 and any unclear answer all
 # count as alive so a record is never deleted without proof. Accept only plain digits as a pid before
 # using it in a variable name.
@@ -196,8 +199,12 @@ _factory_running_pid_gone() { # PID: 0 only when kill -0 clearly says there is n
   esac
   return 1
 }
-_factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when the record is proven dead
+_factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when proven dead; empty REC_START uses kill -0 only
   _factory_running_pid_plain "$1" || return 1
+  if [ -z "${2:-}" ]; then
+    _factory_running_pid_gone "$1"
+    return $?
+  fi
   [ "${3:-0}" = 1 ] || return 1
   if [ -n "$4" ]; then
     [ "$4" != "$2" ] && return 0
@@ -235,7 +242,19 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
   local names="" nullglob_was=0 nread=0 i=0 out ndead=0 batch_rc=0 nfiles=0
   local filter dead=()
   dir="$target/state/running"
-  [ -d "$dir" ] || return 0
+  if [ ! -d "$dir" ]; then
+    if [ -e "$dir" ]; then
+      names+="$dir"$'\n'
+      _SCAN_RECORD_NAMES="$names"
+    fi
+    return 0
+  fi
+  # A folder that exists but cannot be listed must fail closed, never look empty.
+  if ! ls -A "$dir" >/dev/null 2>&1; then
+    names+="$dir"$'\n'
+    _SCAN_RECORD_NAMES="$names"
+    return 0
+  fi
   if shopt -q nullglob; then nullglob_was=1; fi
   shopt -s nullglob
   local readable=()
@@ -251,10 +270,10 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
   filter='
     if (type == "object"
         and (.pid | type) == "number" and .pid == (.pid | floor) and .pid > 0
-        and (.startedAt | type) == "string" and (.startedAt | length) > 0
+        and (((.startedAt | type) == "string" and (.startedAt | length) > 0) or (has("startedAt") | not))
         and (.script | type) == "string" and (.script | length) > 0
         and (.at | type) == "string") then
-      ["F", input_filename, (.pid | tostring), .startedAt, .script] | @tsv
+      ["F", input_filename, (.pid | tostring), (if (.startedAt | type) == "string" then .startedAt else "-" end), .script] | @tsv
     else
       ["B", input_filename] | @tsv
     end
@@ -289,12 +308,18 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
       names+="$file"$'\n'
       continue
     fi
+    [ "$rec_start" = "-" ] && rec_start=""
     eval "live_start=\${SCAN_PSTART_${rec_pid}:-}"
     if _factory_running_record_dead "$rec_pid" "$rec_start" "${SCAN_PS_OK:-0}" "$live_start"; then
       if [ "$prune" = 1 ]; then
         dead[$ndead]="$file"
         ndead=$((ndead+1))
       fi
+      continue
+    fi
+    if [ -z "$rec_start" ]; then
+      # A record written without a start time blocks while its pid is alive and is named with its path.
+      names+="$file"$'\n'
       continue
     fi
     if [ "$SCAN_PS_OK" != 1 ]; then
