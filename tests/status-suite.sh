@@ -1097,10 +1097,10 @@ exit 0
 STUB
 chmod +x "$T/psstub/ps"
 
-/bin/sleep 30 >/dev/null 2>&1 & ml_p1=$!
-/bin/sleep 30 >/dev/null 2>&1 & ml_p2=$!
-/bin/sleep 30 >/dev/null 2>&1 & ml_p3=$!
-/bin/sleep 30 >/dev/null 2>&1 & ml_p4=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p1=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p2=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p3=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p4=$!
 ML_PIDS="$ml_p1 $ml_p2 $ml_p3 $ml_p4"
 cleanup_status_suite() {
   local p
