@@ -156,9 +156,13 @@ case "$*" in
     exit 0;;
   "api repos/acme/repo/commits/abc123/status")
     [ "$STUB_COMMIT_STATUS_FAIL" = 1 ] && { echo "stub commit status failure" >&2; exit 1; }
+    if [ -n "${STUB_COMMIT_STATUS_STATUSES_RAW:-}" ]; then
+      printf '{"state":"pending","statuses":%s}\n' "$STUB_COMMIT_STATUS_STATUSES_RAW"
+      exit 0
+    fi
     S="$STUB_COMMIT_STATUS_STATE"
     if [ -n "$S" ]; then
-      echo '{"state":"'"$S"'","statuses":[{"context":"tests macOS","state":"'"$S"'"},{"context":"other","state":"success"}]}'
+      echo '{"state":"'"$S"'","statuses":[{"context":"tests macOS","state":"'"$S"'","target_url":"'"${STUB_COMMIT_STATUS_TARGET_URL:-}"'"},{"context":"other","state":"success"}]}'
     else
       echo '{"state":"pending","statuses":[{"context":"other","state":"success"}]}'
     fi
@@ -180,6 +184,10 @@ case "$*" in
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     if [ -n "${STUB_MERGE_OUT:-}" ]; then printf '%s\n' "$STUB_MERGE_OUT" >&2; fi
     exit "${STUB_MERGE_RC:-0}";;
+  "api -X POST repos/acme/repo/actions/runs/"*"/cancel")
+    echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    [ "${STUB_CANCEL_RUN_FAIL:-0}" = 1 ] && { echo "stub cancel failure" >&2; exit 1; }
+    echo '{}'; exit 0;;
 esac
 echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
 EOF
@@ -247,6 +255,21 @@ OUT=$(run 'cr_commit_status acme/repo abc123 "tests macOS"')
 ok "cr_commit_status returns none when the context has no status on the commit" "[ \"\$OUT\" = none ]"
 rc=0; STUB_COMMIT_STATUS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_status acme/repo abc123 x" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_commit_status propagates a failed gh call" "[ $rc -ne 0 ]"
+OUT=$(STUB_COMMIT_STATUS_STATUSES_RAW='[{"context":"tests macOS","state":"pending","target_url":"https://github.com/acme/repo/actions/runs/111"},{"context":"tests macOS","state":"success","target_url":"https://github.com/acme/repo/actions/runs/222"},{"context":"other","state":"success","target_url":"https://github.com/acme/repo/actions/runs/333"}]' run 'cr_commit_status_url acme/repo abc123 "tests macOS"')
+ok "cr_commit_status_url returns the newest status target url for the context" "[ \"\$OUT\" = 'https://github.com/acme/repo/actions/runs/222' ] && grep -q '^gh api repos/acme/repo/commits/abc123/status' '$STUB_LOG'"
+OUT=$(run 'cr_commit_status_url acme/repo abc123 "missing"')
+ok "cr_commit_status_url returns empty when the context has no status" "[ -z \"\$OUT\" ]"
+OUT=$(STUB_COMMIT_STATUS_STATUSES_RAW='[{"context":"tests macOS","state":"success","target_url":null}]' run 'cr_commit_status_url acme/repo abc123 "tests macOS"')
+ok "cr_commit_status_url returns empty when the newest status has no target url" "[ -z \"\$OUT\" ]"
+rc=0; STUB_COMMIT_STATUS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_status_url acme/repo abc123 x" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_status_url propagates a failed gh call" "[ $rc -ne 0 ]"
+rm -f "$STUB_LOG.write"
+OUT=$(run 'cr_cancel_run acme/repo 4242')
+ok "cr_cancel_run posts to the cancel endpoint" "[ -e '$STUB_LOG.write' ] && grep -q '^gh api -X POST repos/acme/repo/actions/runs/4242/cancel' '$STUB_LOG'"
+rc=0; STUB_CANCEL_RUN_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_cancel_run acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_cancel_run propagates a failed gh call" "[ $rc -ne 0 ]"
+rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_cancel_run acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_cancel_run is refused when read only" "[ $rc -eq 99 ] && grep -q 'blocked write' '$T/err'"
 STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS","completedAt":"2026-12-22T10:05:00Z","startedAt":"2026-12-22T10:00:00Z"},{"name":"test","conclusion":"FAILURE","completedAt":"2026-12-22T10:02:00Z","startedAt":"2026-12-22T10:01:00Z"},{"name":"unfinished","status":"IN_PROGRESS","completedAt":"0001-01-01T00:00:00Z","startedAt":"2026-12-22T10:03:00Z"},{"name":"queued","status":"QUEUED","createdAt":"2026-12-22T10:04:00Z"},{"name":"unknown","status":"QUEUED"}]'
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "cr_checks carries at from when the run started (startedAt, then createdAt), not completedAt, ignores the zero timestamp, and is null when none is present" "echo \"\$OUT\" | jq -e '.[0].at==\"2026-12-22T10:00:00Z\" and .[1].at==\"2026-12-22T10:01:00Z\" and .[2].name==\"unfinished\" and .[2].at==\"2026-12-22T10:03:00Z\" and .[3].at==\"2026-12-22T10:04:00Z\" and .[4].name==\"unknown\" and .[4].at==null' >/dev/null"
