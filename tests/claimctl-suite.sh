@@ -690,4 +690,17 @@ ok "a failed claim restores the earlier valid journal file to its pre-clear cont
 ok "a failed claim leaves the released stage and state unchanged" "cmp -s '$(state ENG-57)' '$T/eng57.before' && jq -e '.stage==\"released\" and .attempts==2' '$(state ENG-57)' >/dev/null"
 ok "a failed claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-57' ]"
 
+echo "--- DEV-818: root-cause stage mapping and re-claim reset"
+"$SFT/bin/claimctl.sh" claim ENG-60 >/dev/null 2>&1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-60 root-cause disp-rc-1
+ok "set-stage root-cause writes stage fix and dispatchStage root-cause" "jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-1\"' '$(state ENG-60)' >/dev/null"
+ok "set-stage root-cause clears the startInProgress mark" "jq -e 'has(\"startInProgress\")|not' '$(state ENG-60)' >/dev/null"
+"$SFT/bin/claimctl.sh" set-json ENG-60 fixRounds '[{"pr":5,"cause":"failed_check","head":"h1","dispatch":"d1","at":"2026-01-01T00:00:00Z"}]'
+"$SFT/bin/claimctl.sh" set-json ENG-60 rootCause '{"pr":5,"tries":1,"dispatch":"disp-rc-1","startedAt":"2026-01-01T00:00:00Z"}'
+"$SFT/bin/claimctl.sh" release ENG-60 released "factory release for test"
+export WORKER_SHOW_MODE=settled-reclaimable
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-60 > "$T/log/reclaim-60" 2>&1 || rc=$?
+ok "re-claim after an owner ask exits 0" "[ $rc = 0 ]"
+ok "the re-claim reset deletes fixRounds and rootCause" "jq -e '.stage==\"claimed\" and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"factoryReleaseReason\")|not)' '$(state ENG-60)' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

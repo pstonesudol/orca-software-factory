@@ -758,4 +758,20 @@ rc=0; bash "$REPORT" --sf "$SF" --out "$T/propenedreal.md" > "$T/propenedreal.ou
 ok "a real failure for the same repository is still listed as an error next to the ignored success line" "[ $rc = 0 ] && grep -q '^| $TS4 | open-pr | other |\$' '$T/propenedreal.md' && grep -q '^error entries in window: 1\$' '$T/propenedreal.md'"
 mv "$T/log.keep-propened" "$SF/logs/factory.jsonl" || exit 2
 
+echo "--- DEV-818: root-cause is a known stage and the new log lines are not errors"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-818"
+mkclaim ZZQ-16 root-cause impl ''
+TR1=$(utc_ago 5 M); TR2=$(utc_ago 4 M); TR3=$(utc_ago 3 M)
+{
+  printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-16","stage":"fix","result":"fix round recorded for PR 77","event":"fix_round","cause":"failed_check","pr":77,"dispatch":"d77"}\n' "$TR1"
+  printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-16","stage":"root-cause","result":"root-cause step recorded for PR 77","event":"root_cause","pr":77,"dispatch":"d78"}\n' "$TR2"
+  printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-16","stage":"remediate","result":"started the root-cause step for PR 77; no fix round charged"}\n' "$TR3"
+} > "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/rootcause.md" > "$T/rootcause.out" 2> "$T/rootcause.err" || rc=$?
+ok "report exits 0 with root-cause claims and new log lines" "[ $rc = 0 ] && [ -f '$T/rootcause.md' ]"
+ok "root-cause is a known claim stage in the report table" "grep -q '^| root-cause | impl | 1 | 0 |\$' '$T/rootcause.md'"
+ok "the new fix_round and root_cause log lines are not listed as errors" "grep -q '^error entries in window: 0\$' '$T/rootcause.md' && grep -q '^errors shown: 0\$' '$T/rootcause.md'"
+ok "no new log line appears in the recent error table" "! grep -q \"^| $TR1 |\" '$T/rootcause.md' && ! grep -q \"^| $TR2 |\" '$T/rootcause.md' && ! grep -q \"^| $TR3 |\" '$T/rootcause.md'"
+mv "$T/log.keep-818" "$SF/logs/factory.jsonl" || exit 2
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

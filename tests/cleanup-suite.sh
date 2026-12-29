@@ -2776,4 +2776,14 @@ done
 
 ok "no cleanup sweep in the new section writes a Linear label, comment or status" "! grep -qE '^orca linear (label|comment|status set)' '$DEV659_LOG'"
 
+echo "--- DEV-818: an idle root-cause worker at stage fix is not stopped as left over"
+reset_fixtures
+make_ws dev-820-rootcause DEV-820 || exit 2
+set_claim_worker DEV-820 fix disp-820 '.dispatchStage="root-cause" | .prNumber=820'
+set_ticket DEV-820 "In Progress"
+set_worker_show disp-820 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-820 disp-820 "$OLD_IDLE_EPOCH"
+run_cleanup_659
+ok "cleanup treats dispatchStage root-cause with stage fix as at its stage and stops nothing" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -q 'stopped worker disp-820' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-820\" and (has(\"stoppedDispatchId\")|not)' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

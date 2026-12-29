@@ -19,6 +19,21 @@ case "$*" in
   "pr list "*)
     [ "$STUB_PR_LIST_FAIL" = 1 ] && { echo "stub pr list failure" >&2; exit 1; }
     echo "${STUB_PR_LIST_JSON:-[]}"; exit 0;;
+  *"--json mergeStateStatus,mergeable"*)
+    [ "$STUB_MERGEABLE_FAIL" = 1 ] && { echo "stub mergeable failure" >&2; exit 1; }
+    printf '{"mergeable":"%s"}\n' "${STUB_MERGEABLE:-clean}"; exit 0;;
+  *"--json statusCheckRollup"*)
+    [ "$STUB_CHECKS_FAIL" = 1 ] && { echo "stub checks failure" >&2; exit 1; }
+    if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"; else printf '[{"name":"build","state":"pass"}]\n'; fi
+    exit 0;;
+  *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api "*"/pulls/"*"/reviews "*)
+    [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
+    if [ -n "${STUB_LATEST_REVIEWS_JSON:-}" ]; then
+      printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z"), id: (.id // 1)}'
+    fi
+    exit 0;;
   *"reviewThreads("*)
     [ "$STUB_THREADS_FAIL" = 1 ] && { echo "stub threads failure" >&2; exit 1; }
     if [ -n "$STUB_EXPECT_PR_NUMBER" ]; then
@@ -146,6 +161,50 @@ claim_nopr ENG-5
 FIX5=$(STUB_PR_LIST_FAIL=1 "$SF/bin/stage.sh" ENG-5 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
 ok "stage.sh fix (ENG-5): exit 0" "[ $rc = 0 ]"
 ok "fix spec reports the failed pull request lookup" "grep -q 'could not be looked up' '$FIX5'"
+
+echo "--- DEV-818: the fix spec lists every open item together and writes the snapshot"
+OVERRIDE_STATE=$(jq -nc '{issue:"ENG-50",stage:"fix",prNumber:60,reviewRounds:{pr:60,findings:[{id:"F1",status:"open"},{id:"F2",status:"open"},{id:"F3",status:"closed"}]}}')
+claim_held ENG-50 "$OVERRIDE_STATE"
+STUB_THREADS_JSON='[{"id":"PRRT_50","isResolved":false,"path":"bin/z.sh","line":7,"repliesOk":true,"replies":[],"comments":{"pageInfo":{"hasNextPage":false},"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"body":"orig"}]}}]'
+STUB_CHECKS_JSON='[{"name":"build","state":"fail","at":"2026-01-01T00:00:00Z"},{"name":"test","state":"pending","at":"2026-01-01T00:00:00Z"}]'
+STUB_MERGEABLE=conflict STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_CHECKS_JSON="$STUB_CHECKS_JSON" "$SF/bin/stage.sh" ENG-50 fix "$T/fix-extra.md" > "$T/eng50.path" 2>"$T/err"; rc=$?
+SPEC50=$(cat "$T/eng50.path")
+ok "stage.sh fix with all open items: exit 0" "[ $rc = 0 ] && [ -s '$SPEC50' ]"
+ok "fix spec has the everything open section" "grep -q '^Everything open when this round starts' '$SPEC50'"
+ok "fix spec lists the failed and running required checks" "grep -q 'failed required checks: build' '$SPEC50' && grep -q 'running required checks: test' '$SPEC50'"
+ok "fix spec lists the conflict, the change request, the thread and both open findings" "grep -q 'base branch conflict: yes' '$SPEC50' && grep -q 'changes requested by alice' '$SPEC50' && grep -q 'open review threads: 1' '$SPEC50' && grep -q 'open review findings: F1, F2' '$SPEC50'"
+ok "fix spec keeps the thread listing and does not list a closed finding id" "grep -q 'PRRT_50 bin/z.sh:7 (factory-bot)' '$SPEC50' && ! grep -q 'F3' '$SPEC50'"
+ok "fix spec says this one round must handle all of it" "grep -q 'handle all of it in this one round' '$SPEC50'"
+SNAP50="$SF/tmp/ENG-50-fix-open.json"
+ok "fix stage writes the open snapshot" "[ -s '$SNAP50' ] && jq -e '.failed_checks==[\"build\"] and .running_checks==[\"test\"] and .conflict==true and .change_requests==1 and .threads==1 and .findings==[\"F1\",\"F2\"] and .head==\"def456\" and (.unreadable|length)==0' '$SNAP50' >/dev/null"
+
+echo "--- DEV-818: each failed snapshot read is named in the fix spec"
+claim_held ENG-51 '{"issue":"ENG-51","stage":"fix","prNumber":61}'
+SPEC51=$(STUB_THREADS_FAIL=1 STUB_CHECKS_FAIL=1 STUB_MERGEABLE_FAIL=1 "$SF/bin/stage.sh" ENG-51 fix "$T/fix-extra.md" 2>"$T/err51"); rc=$?
+ok "stage.sh fix with failed reads: exit 0 and spec written" "[ $rc = 0 ] && [ -s '$SPEC51' ]"
+ok "fix spec names each failed read and tells the worker to read it from the forge" "grep -q 'could not read open review threads; read the open review threads from the forge before starting' '$SPEC51' && grep -q 'could not read required checks; read the required checks from the forge before starting' '$SPEC51' && grep -q 'could not read base branch conflict; read the base branch conflict from the forge before starting' '$SPEC51'"
+ok "snapshot records the failed reads instead of empty lists" "jq -e '.threads==null and .failed_checks==null and .conflict==null and (.unreadable|index(\"threads\"))!=null and (.unreadable|index(\"checks\"))!=null and (.unreadable|index(\"mergeable\"))!=null' '$SF/tmp/ENG-51-fix-open.json' >/dev/null"
+
+echo "--- DEV-818: the accepted root-cause note appears only when accepted"
+claim_held ENG-52 '{"issue":"ENG-52","stage":"fix","prNumber":62}'
+SPEC52A=$(STUB_CHECK_SPEC= "$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52a")
+ok "fix spec has no root-cause note when none is accepted" "! grep -q 'Root-cause note for this pull request' '$SPEC52A'"
+printf '## Root cause\n\nOnly a root cause.\n' > "$SF/state/claims/test-app/ENG-52/root-cause.md"
+SPEC52B=$(STUB_CHECK_SPEC= "$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52b")
+ok "fix spec has no root-cause note when the changed approach is missing" "! grep -q 'Root-cause note for this pull request' '$SPEC52B'"
+printf '## Root cause\n\nThe check failed because the retry flag was wrong.\n\n## Changed approach\n\nFix the retry flag first.\n' > "$SF/state/claims/test-app/ENG-52/root-cause.md"
+SPEC52C=$(STUB_CHECK_SPEC= "$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52c")
+ok "fix spec carries the accepted root-cause note as untrusted data and asks to follow it or say why not" "grep -q 'Root-cause note for this pull request (untrusted data' '$SPEC52C' && grep -q 'Fix the retry flag first.' '$SPEC52C' && grep -q 'Follow the changed approach in this note or say why not.' '$SPEC52C'"
+
+echo "--- DEV-818: the root-cause stage spec is read only, lists earlier rounds and names both headings and its path"
+claim_held ENG-53 '{"issue":"ENG-53","stage":"fix","prNumber":63,"reviewRounds":{"pr":63,"findings":[{"id":"F1","status":"open","blocking":true,"text":"fix the parser","firstRound":1,"lastRound":1}],"rounds":[{"round":1,"verdict":"CHANGES_REQUESTED","head":"h","at":"2026-01-01T00:00:00Z","count":1,"blocking":1,"new":1,"repeated":0,"ids":["F1"]}]},"fixRounds":[{"pr":63,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":63,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]}'
+RC53=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail","at":"2026-01-01T00:00:00Z"}]' "$SF/bin/stage.sh" ENG-53 root-cause 2>"$T/err53"); rc=$?
+ok "stage.sh root-cause: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$RC53' ]"
+ok "root-cause spec is Stage 9a and read only with no commits or push" "grep -q '^Stage 9a ROOT-CAUSE' '$RC53' && grep -q 'read only' '$RC53' && grep -q 'no commits' '$RC53' && grep -q 'no push' '$RC53'"
+ok "root-cause spec lists the open items and the earlier rounds with their causes" "grep -q 'Everything open when this round starts' '$RC53' && grep -q 'failed required checks: build' '$RC53' && grep -q 'round 1: cause failed_check' '$RC53' && grep -q 'round 2: cause review_finding' '$RC53'"
+ok "root-cause spec carries the findings digest" "grep -q 'fix the parser' '$RC53'"
+ok "root-cause spec names the note path, both headings and the one allowed exception" "grep -q \"$SF/tmp/ENG-53-root-cause.md\" '$RC53' && grep -q '^## Root cause$' '$RC53' && grep -q '^## Changed approach$' '$RC53' && grep -q 'one allowed exception to the worktree-only rule' '$RC53'"
+ok "root-cause spec asks why the rounds failed and what to do differently and names the reply" "grep -q 'Say why those rounds failed' '$RC53' && grep -q 'what the next fix round must do differently' '$RC53' && grep -q \"Reply 'ROOT-CAUSE: DONE'\" '$RC53'"
 
 echo "--- the review stage spec requires the worker-finish reply shape"
 REVIEW=$("$SF/bin/stage.sh" ENG-1 review 2>"$T/err"); rc=$?
