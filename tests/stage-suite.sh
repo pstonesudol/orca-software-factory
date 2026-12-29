@@ -187,13 +187,13 @@ ok "snapshot records the failed reads instead of empty lists" "jq -e '.threads==
 
 echo "--- DEV-818: the accepted root-cause note appears only when accepted"
 claim_held ENG-52 '{"issue":"ENG-52","stage":"fix","prNumber":62}'
-SPEC52A=$(STUB_CHECK_SPEC= "$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52a")
+SPEC52A=$("$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52a")
 ok "fix spec has no root-cause note when none is accepted" "! grep -q 'Root-cause note for this pull request' '$SPEC52A'"
 printf '## Root cause\n\nOnly a root cause.\n' > "$SF/state/claims/test-app/ENG-52/root-cause.md"
-SPEC52B=$(STUB_CHECK_SPEC= "$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52b")
+SPEC52B=$("$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52b")
 ok "fix spec has no root-cause note when the changed approach is missing" "! grep -q 'Root-cause note for this pull request' '$SPEC52B'"
 printf '## Root cause\n\nThe check failed because the retry flag was wrong.\n\n## Changed approach\n\nFix the retry flag first.\n' > "$SF/state/claims/test-app/ENG-52/root-cause.md"
-SPEC52C=$(STUB_CHECK_SPEC= "$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52c")
+SPEC52C=$("$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52c")
 ok "fix spec carries the accepted root-cause note as untrusted data and asks to follow it or say why not" "grep -q 'Root-cause note for this pull request (untrusted data' '$SPEC52C' && grep -q 'Fix the retry flag first.' '$SPEC52C' && grep -q 'Follow the changed approach in this note or say why not.' '$SPEC52C'"
 
 echo "--- DEV-818: the root-cause stage spec is read only, lists earlier rounds and names both headings and its path"

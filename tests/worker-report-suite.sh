@@ -72,7 +72,9 @@ FIXL="$T/fixrounds.jsonl"
   echo '{"time":"'$OLD'","issue":"ENG-22","stage":"fix","result":"fix round recorded for PR 22","event":"fix_round","cause":"failed_check","pr":22,"dispatch":"oldfr"}'
   echo '{"time":"'$OLD'","issue":"ENG-22","stage":"fix","result":"worker started m1 dispatch oldwr","event":"worker_start","model":"m1","dispatch":"oldwr"}'
 } > "$FIXL"
+# shellcheck disable=SC2034 # read inside eval
 FT=$(FACTORY_LOG="$FIXL" "$D/bin/worker-report.sh" 2>&1)
+# shellcheck disable=SC2034 # read inside eval
 FJ=$(FACTORY_LOG="$FIXL" "$D/bin/worker-report.sh" --json)
 ok "text shows fix rounds total" "printf '%s\n' \"\$FT\" | grep -q '^fix rounds: 5$'"
 ok "text shows each cause and zero causes" "printf '%s\n' \"\$FT\" | grep -q '^  failed check: 2$' && printf '%s\n' \"\$FT\" | grep -q '^  review finding: 1$' && printf '%s\n' \"\$FT\" | grep -q '^  conflict: 1$' && printf '%s\n' \"\$FT\" | grep -q '^  restart: 1$' && printf '%s\n' \"\$FT\" | grep -q '^  unknown: 0$'"
@@ -80,7 +82,9 @@ ok "text shows not recorded when above zero" "printf '%s\n' \"\$FT\" | grep -q '
 ok "json has fix rounds total, every cause key and not recorded" "printf '%s\n' \"\$FJ\" | jq -e '.fix_rounds.total==5 and .fix_rounds.by_cause.failed_check==2 and .fix_rounds.by_cause.review_finding==1 and .fix_rounds.by_cause.conflict==1 and .fix_rounds.by_cause.restart==1 and .fix_rounds.by_cause.unknown==0 and (.fix_rounds.by_cause|keys|length)==5 and .fix_rounds.not_recorded==3' >/dev/null"
 ok "a repeated fix_round dispatch is counted once and old lines outside the window are ignored" "printf '%s\n' \"\$FJ\" | jq -e '.fix_rounds.total==5' >/dev/null"
 : > "$T/nofix.jsonl"
+# shellcheck disable=SC2034 # read inside eval
 NF=$(FACTORY_LOG="$T/nofix.jsonl" "$D/bin/worker-report.sh")
+# shellcheck disable=SC2034 # read inside eval
 NFJ=$(FACTORY_LOG="$T/nofix.jsonl" "$D/bin/worker-report.sh" --json)
 ok "no fix rounds shows zero fix rounds, all five zero causes and hides not recorded" "printf '%s\n' \"\$NF\" | grep -q '^fix rounds: 0$' && printf '%s\n' \"\$NF\" | grep -q '^  failed check: 0$' && printf '%s\n' \"\$NF\" | grep -q '^  unknown: 0$' && ! printf '%s\n' \"\$NF\" | grep -q 'not recorded'"
 ok "no fix rounds json still carries all five cause keys as zero" "printf '%s\n' \"\$NFJ\" | jq -e '.fix_rounds.total==0 and .fix_rounds.not_recorded==0 and (.fix_rounds.by_cause=={failed_check:0,review_finding:0,conflict:0,restart:0,unknown:0})' >/dev/null"
