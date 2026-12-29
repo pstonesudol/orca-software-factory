@@ -97,7 +97,7 @@ elif [ ! -r "$CLAUDE_DIR" ]; then
   CLAUDE_STATUS=unreadable
   CLAUDE_MSG="Claude folder unreadable"
 else
-  find "$CLAUDE_DIR" -name '*.jsonl' -mtime -"$((DAYS + 1))" -print0 > "$TMP/claude-files" 2>/dev/null
+  find "$CLAUDE_DIR/" -name '*.jsonl' -mtime -"$((DAYS + 1))" -print0 > "$TMP/claude-files" 2>/dev/null
   find_rc=$?
   if [ "$find_rc" != 0 ]; then
     CLAUDE_STATUS=partial
@@ -122,7 +122,10 @@ else
   fi
 
   if [ -s "$TMP/claude-readable" ]; then
-    xargs -0 cat < "$TMP/claude-readable" | jq -R -c --argjson extra_ms "$EXTRA_MS" "$TS_JQ"'
+    while IFS= read -r -d '' f; do
+      cat "$f"
+      printf '\n'
+    done < "$TMP/claude-readable" | jq -R -c --argjson extra_ms "$EXTRA_MS" "$TS_JQ"'
       select(type == "string")
       | select(contains("\"type\"") and (contains("\"assistant\"") or contains("\"user\"")))
       | (fromjson? // empty)
