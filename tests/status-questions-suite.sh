@@ -19,6 +19,20 @@ okj() { if jq -e "$2" "$3" >/dev/null 2>&1; then echo "PASS  $1"; pass=$((pass+1
 cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
+stub_pair() { # SELF_TAG OTHER_TAG
+  if [ -z "${STUB_PAIR_DIR:-}" ]; then return 0; fi
+  mkdir -p "$STUB_PAIR_DIR" 2>/dev/null || true
+  : > "$STUB_PAIR_DIR/$1.start"
+  pair_deadline=$((SECONDS + ${STUB_PAIR_GUARD:-20}))
+  while [ ! -f "$STUB_PAIR_DIR/$2.start" ]; do
+    if [ "$SECONDS" -ge "$pair_deadline" ]; then
+      : > "$STUB_PAIR_DIR/$1.waited-out"
+      return 0
+    fi
+    sleep 0.05
+  done
+  : > "$STUB_PAIR_DIR/$1.saw-$2"
+}
 case "$*" in
   "automations list --json")
     if [ -n "${STUB_ORCA_AUTOMATIONS:-}" ]; then
@@ -30,6 +44,7 @@ case "$*" in
   "automations runs --id "*" --limit 1 --json")
     id=$4
     if [ -n "${STUB_Q_RUNS_SLEEP:-}" ]; then sleep "$STUB_Q_RUNS_SLEEP"; fi
+    if [ -n "${STUB_Q_RUNS_PAIR:-}" ]; then stub_pair runs "$STUB_Q_RUNS_PAIR"; fi
     if [ -n "${STUB_ORCA_RUNS_MAP:-}" ]; then
       resp=$(printf '%s' "$STUB_ORCA_RUNS_MAP" | jq -c --arg id "$id" '.[$id] // empty' 2>/dev/null)
       if [ -n "$resp" ]; then printf '{"ok":true,"result":{"runs":%s}}\n' "$resp"; exit 0; fi
@@ -39,6 +54,7 @@ case "$*" in
   "orchestration worker-show --dispatch "*" --json --full")
     disp=$4
     if [ -n "${STUB_Q_WORKER_SLEEP:-}" ]; then sleep "$STUB_Q_WORKER_SLEEP"; fi
+    if [ -n "${STUB_Q_WORKER_PAIR:-}" ]; then stub_pair worker "$STUB_Q_WORKER_PAIR"; fi
     if [ -n "${STUB_ORCA_WORKER_MAP:-}" ]; then
       resp=$(printf '%s' "$STUB_ORCA_WORKER_MAP" | jq -c --arg d "$disp" '.[$d] // empty' 2>/dev/null)
       if [ -n "$resp" ]; then
@@ -58,12 +74,14 @@ case "$*" in
     [ "${STUB_Q_LIST_FAIL:-0}" = "1" ] && exit 1
     if [ -n "$cursor" ]; then file="$STUB_Q_DIR/cursor-$cursor"; else file="$STUB_Q_DIR/page1"; fi
     if [ -f "$file.sleep" ]; then sleep "$(cat "$file.sleep")"; fi
+    if [ -z "$cursor" ] && [ -n "${STUB_Q_LIST_PAIR:-}" ]; then stub_pair page1 "$STUB_Q_LIST_PAIR"; fi
     if [ -f "$file.fail" ]; then exit 1; fi
     if [ -f "$file" ]; then cat "$file"; exit 0; fi
     printf '{"ok":true,"result":{"botId":"%s","items":[]}}\n' "${STUB_Q_BOT_ID:-qtest-bot}"
     ;;
   "linear list-issues --team "*" --label needs-human --state open --limit 50 --json")
     if [ -n "${STUB_Q_NEEDS_SLEEP:-}" ]; then sleep "$STUB_Q_NEEDS_SLEEP"; fi
+    if [ -n "${STUB_Q_NEEDS_PAIR:-}" ]; then stub_pair needs "$STUB_Q_NEEDS_PAIR"; fi
     printf '%s\n' '{"ok":true,"result":{"issues":[]}}'
     ;;
   "bot item show "*" --json")
@@ -71,6 +89,7 @@ case "$*" in
     [ "${STUB_Q_SHOW_FAIL:-0}" = "1" ] && exit 1
     file="$STUB_Q_DIR/show-$uid"
     if [ -f "$file.sleep" ]; then sleep "$(cat "$file.sleep")"; fi
+    if [ -n "${STUB_Q_SHOW_PAIR:-}" ]; then stub_pair "show-$uid" "$STUB_Q_SHOW_PAIR"; fi
     if [ -f "$file.fail" ]; then exit 1; fi
     if [ -f "$file" ]; then cat "$file"; exit 0; fi
     printf '%s\n' '{"ok":true,"result":{"item":{},"events":[]}}'
@@ -81,7 +100,8 @@ EOF
 chmod +x "$T/stub/orca"
 export STUB_LOG="$T/log/calls"
 export STUB_Q_DIR="$T/qresp"
-unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID STUB_Q_WORKER_SLEEP STUB_Q_RUNS_SLEEP STUB_Q_NEEDS_SLEEP
+export STUB_PAIR_DIR="$T/pair"
+unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID STUB_Q_WORKER_SLEEP STUB_Q_RUNS_SLEEP STUB_Q_NEEDS_SLEEP STUB_Q_SHOW_PAIR STUB_Q_NEEDS_PAIR STUB_Q_RUNS_PAIR STUB_Q_WORKER_PAIR STUB_Q_LIST_PAIR STUB_PAIR_GUARD
 
 NOW_EPOCH=$(date -u +%s)
 iso_ago() { epoch_to_iso $((NOW_EPOCH - $1 * 60)); }
@@ -109,6 +129,8 @@ new_fx() {
   write_policy "$FX"
   rm -rf "$T/qresp"
   mkdir -p "$T/qresp"
+  rm -rf "$T/pair"
+  mkdir -p "$T/pair"
   : > "$STUB_LOG"
 }
 put() { # RELPATH CONTENT
@@ -121,6 +143,14 @@ put_cursor() { put "cursor-$1" "$2"; }
 put_show() { put "show-$1" "$2"; }
 mark_fail() { : > "$STUB_Q_DIR/$1.fail"; }
 mark_sleep() { printf '%s\n' "$2" > "$STUB_Q_DIR/$1.sleep"; }
+paired() { [ -f "$STUB_PAIR_DIR/$1.saw-$2" ] && [ -f "$STUB_PAIR_DIR/$2.saw-$1" ]; }
+no_wait_out() {
+  local f
+  for f in "$STUB_PAIR_DIR"/*.waited-out; do
+    if [ -f "$f" ]; then return 1; fi
+  done
+  return 0
+}
 reset_responses() { rm -rf "$STUB_Q_DIR"; mkdir -p "$STUB_Q_DIR"; }
 
 page_json() { # BOTID ITEMS_JSON [CURSOR]
@@ -684,15 +714,17 @@ C14=$(card_json ov1 1 "Overlap card" "$Q14" '[]')
 put_page1 "$(page_json qtest-bot "[$C14]" c2)"
 put_cursor c2 "$(page_json qtest-bot '[]')"
 mark_sleep cursor-c2 1
-mark_sleep show-ov1 10
+mark_fail show-ov1
 start_s=$(date +%s)
-STUB_Q_WORKER_SLEEP=10 STUB_Q_RUNS_SLEEP=10 STUB_ORCA_AUTOMATIONS="$AUTOS_F2" FACTORY_STATUS_ORCA_TIMEOUT=2 FACTORY_STATUS_QUESTIONS_TIMEOUT=2 run_sf "$FX"
+STUB_Q_LIST_PAIR=worker STUB_Q_WORKER_PAIR=page1 STUB_Q_SHOW_PAIR=runs STUB_Q_RUNS_PAIR=show-ov1 STUB_ORCA_AUTOMATIONS="$AUTOS_F2" FACTORY_STATUS_ORCA_TIMEOUT=30 FACTORY_STATUS_QUESTIONS_TIMEOUT=30 run_sf "$FX"
 end_s=$(date +%s); elapsed=$((end_s - start_s))
 ok "overlap: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "overlap: worker-show, cursor page, show and automations runs were all called" "grep -q '^orca orchestration worker-show --dispatch disp-940 --json --full$' '$STUB_LOG' && grep -q '^orca bot item list --bot Factory Lead --status needs-you --limit 50 --json --cursor c2$' '$STUB_LOG' && grep -q '^orca bot item show ov1 --json$' '$STUB_LOG' && grep -q '^orca automations runs --id q-intake --limit 1 --json$' '$STUB_LOG'"
-ok "overlap: hanging first round, card rounds and runs finish in under 6 seconds" "[ $elapsed -lt 6 ]"
-okj "overlap: the card is kept with null since because its show timed out" '.questions | length == 1 and .[0].number == 1 and .[0].since == null' "$T/log/out"
-okj "overlap: orca-questions stays ok after a timed-out show" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
+ok "overlap: the card page read and the per-claim worker read each recorded the other in flight" "paired page1 worker && no_wait_out"
+ok "overlap: the card show read and the automations runs read each recorded the other in flight" "paired show-ov1 runs && no_wait_out"
+ok "overlap: the command finishes under the 45 second hang guard" "[ $elapsed -lt 45 ]"
+okj "overlap: the card is kept with null since because its show failed" '.questions | length == 1 and .[0].number == 1 and .[0].since == null' "$T/log/out"
+okj "overlap: orca-questions stays ok after a failed show" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
 
 echo "--- 15. card reads overlap the --remote Linear round"
 new_fx
@@ -700,14 +732,15 @@ jq '.linear.teams = ["Test Team"]' "$FX/intake-policy.json" > "$FX/policy.tmp" &
 Q15=$(jq -nc '{eventId:"e15", gist:"Remote overlap question"}')
 C15=$(card_json ov2 1 "Remote overlap card" "$Q15" '[]')
 put_page1 "$(page_json qtest-bot "[$C15]")"
-mark_sleep show-ov2 10
+mark_fail show-ov2
 : > "$STUB_LOG"
 start_s=$(date +%s)
-STUB_Q_NEEDS_SLEEP=4 FACTORY_STATUS_QUESTIONS_TIMEOUT=2 FACTORY_STATUS_REMOTE_TIMEOUT=6 run_sf "$FX" --remote
+STUB_Q_SHOW_PAIR=needs STUB_Q_NEEDS_PAIR=show-ov2 FACTORY_STATUS_QUESTIONS_TIMEOUT=30 FACTORY_STATUS_REMOTE_TIMEOUT=30 run_sf "$FX" --remote
 end_s=$(date +%s); elapsed=$((end_s - start_s))
 ok "remote overlap: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "remote overlap: Linear list-issues and card show were both called" "grep -q '^orca linear list-issues --team Test Team --label needs-human --state open --limit 50 --json$' '$STUB_LOG' && grep -q '^orca bot item show ov2 --json$' '$STUB_LOG'"
-ok "remote overlap: the remote Linear round overlaps the card worker and finishes under 5 seconds" "[ $elapsed -lt 5 ]"
+ok "remote overlap: the remote Linear read and the card show each recorded the other in flight" "paired needs show-ov2 && no_wait_out"
+ok "remote overlap: the command finishes under the 45 second hang guard" "[ $elapsed -lt 45 ]"
 okj "remote overlap: the card is kept with null since and orca-questions stays ok" '(.questions | length == 1 and .[0].number == 1 and .[0].since == null) and ((.sources | map(select(.name == "orca-questions")) | .[0].state) == "ok")' "$T/log/out"
 
 echo
