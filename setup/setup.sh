@@ -194,10 +194,27 @@ backup_soul() { # FILE FOLDER -> copy to backups/setup-<stamp>/<folder>/SOUL.md,
 # ---- shared state, policy and agent/model helpers ----
 bare_sf_default() { [ "${SF%/}" = "${HOME%/}/.orca/software-factory" ]; }
 STATE_FILE="$SF/state/setup.json"
-STATE_BAD=0; STATE_REASON=""
+STATE_BAD=0; STATE_REASON=""; STATE_NEXT=""
 state_timestamp() { date -u +%FT%TZ; }
-check_state_file() { # sets STATE_BAD and STATE_REASON; a missing file counts as empty
+check_state_file() { # sets STATE_BAD, STATE_REASON and STATE_NEXT; a missing file counts as empty
+  local bad_type
   STATE_BAD=0; STATE_REASON=""
+  STATE_NEXT="make ${STATE_FILE} a readable JSON object (or move it aside), then run setup again."
+  if [ -L "$SF/state" ]; then
+    STATE_BAD=1; STATE_REASON="its folder ${SF}/state is a symlink, so setup will not read or write through it"
+    STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
+    return 0
+  fi
+  if [ -e "$SF/state" ] && [ ! -d "$SF/state" ]; then
+    STATE_BAD=1; STATE_REASON="its folder ${SF}/state is not a directory"
+    STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
+    return 0
+  fi
+  if [ -d "$SF/state" ] && { [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ] || [ ! -w "$SF/state" ]; }; then
+    STATE_BAD=1; STATE_REASON="setup cannot read or write inside its folder ${SF}/state"
+    STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
+    return 0
+  fi
   if [ -L "$STATE_FILE" ]; then
     STATE_BAD=1; STATE_REASON="it is a symlink, so setup will not read or write through it"
     return 0
@@ -215,6 +232,15 @@ check_state_file() { # sets STATE_BAD and STATE_REASON; a missing file counts as
     else
       STATE_BAD=1; STATE_REASON="it is not valid JSON"
     fi
+    return 0
+  fi
+  if ! bad_type=$(jq -r '. as $o | ["models","automations","dryRun"] | map(select(($o[.] != null) and (($o[.] | type) != "object"))) | first // empty' "$STATE_FILE" 2>/dev/null); then
+    STATE_BAD=1; STATE_REASON="it is not valid JSON"
+    return 0
+  fi
+  if [ -n "$bad_type" ]; then
+    STATE_BAD=1; STATE_REASON="its ${bad_type} field is not a JSON object"
+    STATE_NEXT="make the models, automations and dryRun fields in ${STATE_FILE} JSON objects (or move it aside), then run setup again."
     return 0
   fi
   return 0
@@ -1022,19 +1048,18 @@ print_models_detail() {
   echo "   Installer: manual choice: the Installer has no models entry in the policy; set its agent and model by hand, see docs/guide/bot-setup.md"
 }
 run_step_models() {
-  local role key agent model bot_id out rc val do_set=0 n_set
+  local role key agent model bot_id out rc val do_set=0 n_set pre_status pre_next
   MODELS_FAILED=""
   eval_models
+  pre_status="$MODELS_STATUS"; pre_next="$MODELS_NEXT"
+  echo "4. Models: ${MODELS_STATUS}"
+  echo "   next: ${MODELS_NEXT}"
   if ! bare_sf_default; then
     echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so setup would change the real bots in Orca; nothing was set"
-    echo "4. Models: ${MODELS_STATUS}"
-    echo "   next: ${MODELS_NEXT}"
     return 0
   fi
   if [ "$STATE_BAD" = 1 ]; then
     echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was set"
-    echo "4. Models: ${MODELS_STATUS}"
-    echo "   next: ${MODELS_NEXT}"
     return 0
   fi
   print_models_detail
@@ -1074,8 +1099,10 @@ run_step_models() {
       eval_models
     fi
   fi
-  echo "4. Models: ${MODELS_STATUS}"
-  echo "   next: ${MODELS_NEXT}"
+  if [ "$MODELS_STATUS" != "$pre_status" ] || [ "$MODELS_NEXT" != "$pre_next" ]; then
+    echo "   models are now ${MODELS_STATUS}"
+    echo "   next: ${MODELS_NEXT}"
+  fi
 }
 
 # ---- step 5: automations ----
@@ -1131,7 +1158,13 @@ eval_automations() {
     AUT_STATUS="done"; AUT_NEXT="none"
   elif printf '%s\n' "$AUT_MISSING" | grep -qxF -- "Factory approval sweep"; then
     AUT_STATUS="not done"
-    if printf '%s\n' "$AUT_MISSING" | grep -vxF -- "Factory approval sweep" | grep -q .; then
+    if [ "$YES" = 1 ]; then
+      if printf '%s\n' "$AUT_MISSING" | grep -vxF -- "Factory approval sweep" | grep -q .; then
+        AUT_NEXT="run setup again without --yes at a terminal and answer the question to create the Factory approval sweep; the other missing scheduled sweeps need a terminal yes or --yes"
+      else
+        AUT_NEXT="run setup again without --yes at a terminal and answer the question to create the Factory approval sweep"
+      fi
+    elif printf '%s\n' "$AUT_MISSING" | grep -vxF -- "Factory approval sweep" | grep -q .; then
       AUT_NEXT="run setup at a terminal and answer the question to create the Factory approval sweep; the other missing scheduled sweeps need a terminal yes or --yes"
     else
       AUT_NEXT="run setup at a terminal and answer the question to create the Factory approval sweep"
@@ -1157,23 +1190,22 @@ print_automations_detail() {
   echo "   manual: the four event automations (Factory event: github.ci_failed, github.review_comment, linear.issue_created, linear.issue_moved), the github.pr_merged event and the GitLab webhook are created in the Orca UI; see automations/README.md; setup never creates event automations or reads or writes a webhook URL"
 }
 run_step_automations() {
-  local name trigger pre prompt_rel prompt_path pre_path prompt_text out rc val names_list do_general=0 do_approval=0 refused=0 attempted=0 lead_count general_count=0 approval_missing=0
+  local name trigger pre prompt_rel prompt_path pre_path prompt_text out rc val names_list do_general=0 do_approval=0 refused="" attempted=0 lead_count general_count=0 approval_missing=0 pre_status pre_next
+  if bare_sf_default && [ "$STATE_BAD" != 1 ]; then
+    read_automations || true
+  fi
+  eval_automations
+  pre_status="$AUT_STATUS"; pre_next="$AUT_NEXT"
+  echo "5. Automations: ${AUT_STATUS}"
+  echo "   next: ${AUT_NEXT}"
   if ! bare_sf_default; then
-    eval_automations
     echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so setup would create live sweeps in Orca; nothing was created"
-    echo "5. Automations: ${AUT_STATUS}"
-    echo "   next: ${AUT_NEXT}"
     return 0
   fi
   if [ "$STATE_BAD" = 1 ]; then
-    eval_automations
     echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was created"
-    echo "5. Automations: ${AUT_STATUS}"
-    echo "   next: ${AUT_NEXT}"
     return 0
   fi
-  read_automations || true
-  eval_automations
   print_automations_detail
   if [ "$AUT_OK" = 1 ]; then
     if printf '%s\n' "$AUT_MISSING" | grep -qxF -- "Factory approval sweep"; then approval_missing=1; fi
@@ -1202,7 +1234,7 @@ run_step_automations() {
       fi
       if [ "$approval_missing" = 1 ]; then
         if [ "$YES" = 1 ]; then
-          echo "   not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved, so run setup at a terminal and answer its own question"
+          echo "   not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved, so run setup again without --yes at a terminal and answer its own question"
         elif can_prompt; then
           if ask_yes_no "   Create the Factory approval sweep? It runs every minute and carries out merges the owner has approved."; then do_approval=1; fi
         else
@@ -1214,9 +1246,12 @@ run_step_automations() {
         if [ "$BOTS_OK" = 1 ]; then
           lead_count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { c++ } END { print c + 0 }') || lead_count="0"
         fi
-        if [ "$lead_count" != 1 ]; then
+        if [ "$BOTS_OK" != 1 ]; then
+          echo "   not creating scheduled sweeps: the bot list could not be read, so the number of Factory Lead bots is unknown; fix step 2 (Bots) first"
+          refused=unreadable
+        elif [ "$lead_count" != 1 ]; then
           echo "   not creating scheduled sweeps: exactly one Factory Lead bot is required; fix step 2 (Bots) first"
-          refused=1
+          refused=count
         else
           attempted=1
           while IFS='|' read -r name trigger pre prompt_rel; do
@@ -1269,12 +1304,17 @@ run_step_automations() {
     if read_automations; then :; fi
     eval_automations
   fi
-  if [ "$refused" = 1 ]; then
+  if [ "$refused" = unreadable ]; then
+    AUT_STATUS="unknown"
+    AUT_NEXT="check the Orca CLI and bot list so setup can confirm one Factory Lead bot, then run setup again"
+  elif [ "$refused" = count ]; then
     AUT_STATUS="not done"
     AUT_NEXT="fix step 2 (Bots) so exactly one Factory Lead bot exists, then run setup again"
   fi
-  echo "5. Automations: ${AUT_STATUS}"
-  echo "   next: ${AUT_NEXT}"
+  if [ "$AUT_STATUS" != "$pre_status" ] || [ "$AUT_NEXT" != "$pre_next" ]; then
+    echo "   automations are now ${AUT_STATUS}"
+    echo "   next: ${AUT_NEXT}"
+  fi
 }
 
 # ---- step 6: first dry run ----
@@ -1314,8 +1354,11 @@ eval_first_dry_run() {
   fi
 }
 run_step_first_dry_run() {
-  local label reason path cmd_out cmd_rc w_rc="" r_rc="" p_rc="" w_ok=0 r_ok=0 p_ok=0 do_run=0 val
+  local label reason path cmd_out cmd_rc w_rc="" r_rc="" p_rc="" w_ok=0 r_ok=0 p_ok=0 do_run=0 val pre_status pre_next
   eval_first_dry_run
+  pre_status="$DRY_STATUS"; pre_next="$DRY_NEXT"
+  echo "6. First dry run: ${DRY_STATUS}"
+  echo "   next: ${DRY_NEXT}"
   if ! bare_sf_default; then
     echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so the installed dry-run scripts would read the wrong install; nothing was run"
   elif [ "$STATE_BAD" = 1 ]; then
@@ -1327,7 +1370,7 @@ run_step_first_dry_run() {
     done <<< "$DRY_BAD_SCRIPTS"
   fi
   if [ "$DRY" = 1 ]; then
-    if bare_sf_default && [ "$STATE_BAD" != 1 ]; then
+    if bare_sf_default && [ "$STATE_BAD" != 1 ] && [ "$DRY_STATUS" != "done" ]; then
       echo "   dry run: would run: bash bin/watchdog.sh --dry, bash bin/recover.sh --dry, bash precheck-intake.sh"
     fi
   elif bare_sf_default && [ "$STATE_BAD" != 1 ] && [ "$DRY_STATUS" != "done" ]; then
@@ -1391,8 +1434,10 @@ run_step_first_dry_run() {
       eval_first_dry_run
     fi
   fi
-  echo "6. First dry run: ${DRY_STATUS}"
-  echo "   next: ${DRY_NEXT}"
+  if [ "$DRY_STATUS" != "$pre_status" ] || [ "$DRY_NEXT" != "$pre_next" ]; then
+    echo "   the first dry run is now ${DRY_STATUS}"
+    echo "   next: ${DRY_NEXT}"
+  fi
 }
 
 # ---- step 7: optional dashboard plugin ----
@@ -1492,7 +1537,7 @@ check_state_file
 if [ "$STATE_BAD" = 1 ]; then
   echo "setup: cannot use state file ${STATE_FILE}: ${STATE_REASON}."
   echo "   setup will not rewrite that file and will not set bot models, create scheduled sweeps or run the first dry run while it is unusable."
-  echo "   next: make ${STATE_FILE} a readable JSON object (or move it aside), then run setup again."
+  echo "   next: ${STATE_NEXT}"
 fi
 if TEAMS=$(jq -r '[.repositories[]? | .team | select(type == "string" and length > 0)] | unique[]' "$P" 2>/dev/null); then
   TEAMS_OK=1
