@@ -175,6 +175,7 @@ reset_run() {
   printf '[]\n' > "$STUB_LABELS_FILE"
   : > "$SFT/logs/factory.jsonl"
   rm -rf "$SFT/state/claims/test-app"
+  rm -f "$SFT/state/replacing.json" "$SFT/state/running"/*.json 2>/dev/null || true
   write_claim ENG-1
   export STUB_STATE=open STUB_VIEW_FAIL=0 STUB_VIEW_NONJSON=0 \
     STUB_SECOND_VIEW_FAIL=0 STUB_SECOND_VIEW_NONJSON=0 \
@@ -248,6 +249,36 @@ run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 ok "already approved exits 0 with code already-approved" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.ok==true and .approved==true and .changed==false and .code==\"already-approved\" and .labelLeftBehind==false' >/dev/null"
 ok "already approved calls neither add nor remove" "[ -z \"\$(label_writes)\" ] && labels_has_approved"
 ok "already approved leaves the claim lock released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+
+echo "--- replacement marker returns update-running without changing anything"
+reset_run
+jq -nc --arg owner "orca-factory-update:999" --arg setAt "$(date -u +%FT%TZ)" --arg target "$SFT" \
+  '{owner:$owner,setAt:$setAt,target:$target}' > "$SFT/state/replacing.json"
+cp -p "$SFT/state/replacing.json" "$T/marker-before.json"
+cp -p "$SFT/state/claims/test-app/ENG-1/state.json" "$T/claim-marker-before.json"
+cp -p "$STUB_LABELS_FILE" "$T/labels-marker-before.json"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "approval during a live replacement exits 4 with update-running" "[ $rc = 4 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .approved==false and .changed==false and .code==\"update-running\" and (.message|test(\"update is running\";\"i\")) and (.message|test(\"minute\";\"i\"))' >/dev/null"
+ok "approval during a live replacement makes no forge call, keeps the marker, claim and labels unchanged" "[ \"\$(gh_calls)\" = 0 ] && cmp -s '$T/marker-before.json' '$SFT/state/replacing.json' && cmp -s '$T/claim-marker-before.json' '$SFT/state/claims/test-app/ENG-1/state.json' && cmp -s '$T/labels-marker-before.json' '$STUB_LABELS_FILE' && [ ! -s '$SFT/logs/factory.jsonl' ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+ok "approval during a live replacement removes its own running record" "[ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+rm -f "$SFT/state/replacing.json"
+
+echo "--- a child of owner-approve never inherits record-only"
+reset_run
+cp -p "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl.real"
+cat > "$SFT/bin/claimctl.sh" <<'EOF'
+#!/bin/bash
+if [ "${1:-}" = "lock" ]; then printf '%s' "${FACTORY_RUNNING_RECORD-unset}" > "$CHILD_REC_FILE"; fi
+exec bash "$CLAIMCTL_REAL" "$@"
+EOF
+chmod +x "$SFT/bin/claimctl.sh"
+export CHILD_REC_FILE="$T/child.rec" CLAIMCTL_REAL="$SFT/bin/claimctl.real"
+rm -f "$CHILD_REC_FILE"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+unset CHILD_REC_FILE CLAIMCTL_REAL
+mv "$SFT/bin/claimctl.real" "$SFT/bin/claimctl.sh"
+ok "approval reaches its claimctl child with a value other than record-only" "[ $rc = 0 ] && [ -f '$T/child.rec' ] && [ \"\$(cat '$T/child.rec')\" != record-only ]"
+ok "OWNER-APPROVE-JSON.md documents the update-running error and try again in a minute" "grep -q 'update-running' '$D/docs/OWNER-APPROVE-JSON.md' && grep -qi 'try again in a minute' '$D/docs/OWNER-APPROVE-JSON.md'"
 
 echo "--- refusals before any forge call"
 reset_run
