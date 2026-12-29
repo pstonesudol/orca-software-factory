@@ -129,6 +129,7 @@ emit_answer() { # EXIT CODE MESSAGE APPROVED CHANGED LABEL_LEFT_BEHIND
 signal_exit() { # SIGNAL CODE
   local sig=$1 code=$2
   trap '' TERM INT HUP
+  if declare -F _factory_running_cleanup >/dev/null 2>&1; then _factory_running_cleanup; fi
   if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
     LABEL_MAYBE_ADDED=0
     if ! gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1; then
@@ -165,10 +166,18 @@ if [ -n "$SF_ARG" ]; then
   export FACTORY_SF
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
+# Record this running script for installs and check the replacement marker once. Children must never
+# inherit record-only: they need their own normal marker check and record. Keep this variable unexported
+# even when the parent environment exported it.
+FACTORY_RUNNING_RECORD=record-only
+export -n FACTORY_RUNNING_RECORD 2>/dev/null || true
 # shellcheck source=bin/lib.sh
 . "$HERE/lib.sh"
 # shellcheck source=bin/approval-diff.sh
 . "$HERE/approval-diff.sh"
+if [ "${_FACTORY_UPDATE_RUNNING:-0}" = 1 ]; then
+  emit_answer 4 update-running "An update is running. Try again in a minute."
+fi
 
 R=""
 PR=$PR_ARG
@@ -177,6 +186,7 @@ LABEL_MAYBE_ADDED=0
 
 cleanup() {
   trap '' TERM INT HUP
+  if declare -F _factory_running_cleanup >/dev/null 2>&1; then _factory_running_cleanup; fi
   if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
     LABEL_MAYBE_ADDED=0
     gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1 || true
