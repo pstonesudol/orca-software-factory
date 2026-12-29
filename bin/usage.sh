@@ -58,7 +58,10 @@ def tsms:
 def model_id_of:
   if type == "object" then (.id // .modelID // null)
   elif type == "string" then
-    (if . == "" then null else (try (fromjson | if type == "object" then (.id // .modelID // null) else . end) catch .) end)
+    . as $raw
+    | if $raw == "" then null
+      else (try ($raw | fromjson | if type == "object" then (.id // .modelID // null) else . end) catch $raw)
+      end
   else null end;
 def provider_of:
   if type == "object" then (.providerID // .provider // null)
