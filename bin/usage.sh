@@ -294,6 +294,14 @@ jq -n -c "$TS_JQ"'
     elif $r.dispatch == null then {dispatch:$c.dispatch, dispatch_ambiguous:false}
     elif $c.dispatch == $r.dispatch then {dispatch:$c.dispatch, dispatch_ambiguous:false}
     else {dispatch:null, dispatch_ambiguous:true} end;
+  def model_leaf: if . == null then "" else (tostring | split("/") | last) end;
+  def model_compatible($a; $b):
+    ($a | model_leaf) as $x
+    | ($b | model_leaf) as $y
+    | ($x == "" or $y == "" or $x == "unknown" or $y == "unknown"
+       or $x == $y or ($x | contains($y)) or ($y | contains($x)));
+  def ts_gap($a; $b):
+    (($a // 0) - ($b // 0)) | if . < 0 then -. else . end;
   ($claude // []) as $claude_in
   | ($DB // []) as $db_in
   | ($log[0] // {starts:[], merged:[]}) as $logdoc
@@ -319,11 +327,24 @@ jq -n -c "$TS_JQ"'
        {claude:$claude0, idx:$index0, unpaired:[]};
        ((($row.input | tostring) + ":" + ($row.cache_write | tostring) + ":" + ($row.cache_read | tostring))) as $key
        | . as $st
-       | (($st.idx[$key] // []) | .[0] // null) as $idx
+       | ([ ($st.idx[$key] // [])[] as $i
+            | $st.claude[$i] as $c
+            | (ts_gap($c.ts; $row.ts)) as $gap
+            | (($c.dispatch != null) and ($row.dispatch != null) and ($c.dispatch == $row.dispatch)) as $same_dispatch
+            | select(
+                (($c.dispatch == null) or ($row.dispatch == null) or ($c.dispatch == $row.dispatch))
+                and model_compatible($c.model; $row.model)
+                and ($same_dispatch or ($gap <= 300000))
+              )
+            | {i:$i, same_dispatch:$same_dispatch, gap:$gap}
+          ]
+          | sort_by([(if .same_dispatch then 0 else 1 end), .gap, .i])
+          | .[0] // null) as $best
+       | ($best.i // null) as $idx
        | if $idx == null then
            .unpaired = (.unpaired + [$row])
          else
-           .idx = ($st.idx | .[$key] = (($st.idx[$key] // [])[1:]))
+           .idx = ($st.idx | .[$key] = (($st.idx[$key] // []) - [$idx]))
            | (merge_pair($st.claude[$idx]; $row)) as $p
            | .claude = ($st.claude | .[$idx] = ($st.claude[$idx] + $p + {used:true}))
          end
