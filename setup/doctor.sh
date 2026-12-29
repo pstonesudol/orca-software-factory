@@ -379,6 +379,25 @@ else wrn "could not read 'orca automations list'"; fi
 fi
 echo "== 8. Bot folders"
 ls "$HOME"/.orca/bots/*/SOUL.md >/dev/null 2>&1 && { grep -ln '<factory-lead-bot-id>' "$HOME"/.orca/bots/*/SOUL.md >/dev/null 2>&1 && wrn "an installed SOUL.md still holds <factory-lead-bot-id>: $(grep -l '<factory-lead-bot-id>' "$HOME"/.orca/bots/*/SOUL.md | tr '\n' ' ')" || ok "no <factory-lead-bot-id> left in installed bot files"; } || wrn "no SOUL.md found under ~/.orca/bots yet (create the bots first)"
+MSZ="$SF/bin/memory-size.sh"; [ -x "$MSZ" ] || MSZ="$HERE/../bin/memory-size.sh"
+if [ -x "$MSZ" ]; then
+  MS_OUT=$("$MSZ" 2>&1); mrc=$?
+  case "$mrc" in
+    0)
+      while IFS= read -r line; do [ -n "$line" ] && ok "$line"; done <<< "$MS_OUT"
+      ;;
+    1)
+      while IFS= read -r line; do
+        case "$line" in
+          *"is over the 20 KB limit"*) wrn "$line";;
+        esac
+      done <<< "$MS_OUT"
+      ;;
+    *)
+      wrn "memory size check could not run: $(printf '%s' "$MS_OUT" | tr '\n' ' ')"
+      ;;
+  esac
+else wrn "memory-size.sh helper not found; cannot check Factory Lead memory size"; fi
 
 echo; echo "RESULT: $pass passed, $warn warnings, $fail failed"
 [ $fail = 0 ]
