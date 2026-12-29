@@ -742,7 +742,7 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
 SF_CLAIM_WORKER_CHAIN_UNREADABLE=0
 SF_CLAIM_WORKER_CHAIN_DISPATCH=""
 claim_worker_running() { # KEY
-  local F STOPPED IDS D RC
+  local F STOPPED IDS D RC STOPPED_ID
   SF_CLAIM_WORKER_CHAIN_UNREADABLE=0
   SF_CLAIM_WORKER_CHAIN_DISPATCH=""
   F="$(claim_dir "$1")/state.json"
@@ -757,8 +757,17 @@ claim_worker_running() { # KEY
     | map(select(type == "string" and . != "")) | unique | .[]' "$F" 2>/dev/null) || return 2
   while IFS= read -r D; do
     [ -n "$D" ] || continue
-    [ "$STOPPED" != "$D" ] || continue
+    STOPPED_ID=0
+    if [ "$STOPPED" = "$D" ]; then STOPPED_ID=1; fi
     worker_live_chain "$D"; RC=$?
+    if [ "$STOPPED_ID" = 1 ]; then
+      # An id equal to stoppedDispatchId is already stopped unless it handed on to a later
+      # dispatch: claim release records the old settled dispatch as stopped right before
+      # finish and cleanup run this gate, and the latest dispatch may still be live.
+      if [ "${SF_CHAIN_HOPS:-0}" -eq 0 ] && [ "${SF_CHAIN_DISPATCH:-}" = "$D" ]; then
+        continue
+      fi
+    fi
     if [ "$RC" -eq 0 ]; then return 0; fi
     if [ "$RC" -eq 2 ] || [ "${WORKER_GONE:-0}" = 1 ]; then
       if [ "${SF_CHAIN_HOPS:-0}" -gt 0 ] || [ "${SF_CHAIN_DISPATCH:-}" != "$D" ]; then

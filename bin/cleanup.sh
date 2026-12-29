@@ -1054,7 +1054,11 @@ idle_dispatch_due() { # KEY DISPATCH
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
   NOW=$(now_epoch)
   if [[ "$RWU" =~ ^[0-9]+$ ]] && [ "$RWU" -gt "$NOW" ]; then return 1; fi
-  worker_show_fields "$D" || return 1
+  # Judge the latest dispatch in D's handedOnTo chain so a settled dispatch that handed on
+  # to a live worker is not closed as idle, and an unreadable chain is left alone.
+  worker_chain_fields "$D"; RC=$?
+  [ "$RC" = 0 ] || return 1
+  [ "${WORKER_GONE:-0}" = 1 ] && return 1
   if ! worker_state_settled; then
     worker_activity_idle || return 1
     IDLE_LIVE_D=$D

@@ -1338,9 +1338,9 @@ for kind in released "done"; do
   num=$((KN + 8)); key="DEV-$num"; name="dev-$num-nohandover"
   dev646_make "$kind" "$name" "$key" || exit 2
   set_claim_worker "$key" "$kind" disp-X
-  set_worker_show disp-X "$(worker_show_json settled 2026-01-01T00:01:00Z)"
+  set_worker_show disp-X "$(worker_show_json settled 2999-01-01T00:01:00Z)"
   run_cleanup
-  ok "$kind single dispatch with no handover is read exactly once" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-show --dispatch disp-X' '$STUB_LOG')\" = 1 ]"
+  ok "$kind single dispatch with no handover is read once by each gate and adds no chain hop" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-show --dispatch disp-X' '$STUB_LOG')\" = 2 ] && ! grep -q '^orca orchestration worker-release ' '$STUB_LOG'"
 done
 
 reset_fixtures
