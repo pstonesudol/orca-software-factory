@@ -519,7 +519,7 @@ if [ "$1" = "active" ] && [ "$2" = "all" ]; then
   n=$((n + 1))
   printf '%s\n' "$n" > "$RACE_COUNT"
   if [ "$n" = 2 ]; then
-    sleep 30 &
+    sleep 30 >/dev/null 2>&1 </dev/null &
     rp=$!
     rs=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$rp" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     printf '%s\n' "$rp" > "$RACE_PID"
