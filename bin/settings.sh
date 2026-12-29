@@ -7,6 +7,11 @@
 # shellcheck disable=SC2034 # read by bin/lib.sh when sourced
 FACTORY_DEFER_PROJECT=1
 export FACTORY_DEFER_PROJECT
+# Record this running script for installs and check the replacement marker once. A live replacement is
+# reported as the documented busy JSON error after the command and --json are checked. Children must
+# never inherit record-only: keep this variable unexported even when the parent exported it.
+FACTORY_RUNNING_RECORD=record-only
+export -n FACTORY_RUNNING_RECORD 2>/dev/null || true
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 CHECK="$HERE/validate-policy.sh"
@@ -69,6 +74,32 @@ resolve_repo() { # SLUG -> prints the repository policy key, or nothing
   jq -r --arg slug "$1" "$filter" "$POL" 2>/dev/null
 }
 
+replacement_busy_error() { # COMMAND ARGS...
+  local cmd=$1 key="" repo_arg="" repo_name="" repo_out="null" have_key=0 have_repo=0
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --key)
+        if [ $# -ge 2 ] && [ "$have_key" = 0 ]; then key=$2; have_key=1; fi
+        [ $# -gt 0 ] && shift; [ $# -gt 0 ] && shift;;
+      --repo)
+        if [ $# -ge 2 ] && [ "$have_repo" = 0 ]; then repo_arg=$2; have_repo=1; fi
+        [ $# -gt 0 ] && shift; [ $# -gt 0 ] && shift;;
+      *) shift;;
+    esac
+  done
+  if [ "$cmd" = set ] && [ "$have_key" = 1 ] && [ -n "$key" ]; then
+    if [ "$have_repo" = 1 ] && [ -n "$repo_arg" ] && policy_readable; then
+      repo_name=$(resolve_repo "$repo_arg")
+      if [ -n "$repo_name" ]; then
+        repo_out=$(jq -cn --arg slug "$repo_arg" --arg name "$repo_name" '{slug:$slug,name:$name}')
+      fi
+    fi
+    emit_error 3 busy "An install is running. Try again in a minute." "$key" "$repo_out"
+  fi
+  emit_error 3 busy "An install is running. Try again in a minute."
+}
+
 LOCK_SH=""
 if [ -x "$SF/bin/lock.sh" ]; then LOCK_SH="$SF/bin/lock.sh"; fi
 if [ -z "$LOCK_SH" ] && [ -x "$HERE/lock.sh" ]; then LOCK_SH="$HERE/lock.sh"; fi
@@ -78,6 +109,7 @@ lock_run() {
 }
 
 cleanup() {
+  _factory_running_cleanup
   if [ -n "$TMPFILE" ]; then rm -f "$TMPFILE" 2>/dev/null || true; fi
   if [ "$LOCK_HELD" = 1 ]; then lock_run release settings "$LOCK_OWNER" >/dev/null 2>&1 || true; fi
 }
@@ -448,9 +480,11 @@ done
 case "$CMD" in
   show)
     if [ "$JSON_MODE" != 1 ]; then usage; exit 2; fi
+    if [ "${_FACTORY_UPDATE_RUNNING:-0}" = 1 ]; then replacement_busy_error show; fi
     run_show "$@";;
   set)
     if [ "$JSON_MODE" != 1 ]; then usage; exit 2; fi
+    if [ "${_FACTORY_UPDATE_RUNNING:-0}" = 1 ]; then replacement_busy_error set "$@"; fi
     run_set "$@";;
   -h|--help)
     usage
