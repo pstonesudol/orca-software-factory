@@ -483,17 +483,20 @@ worker_live() { # DISPATCH -> 0 if worker is still running
 SF_HANDOVER_MAX_STEPS=${SF_HANDOVER_MAX_STEPS:-5}
 # Follow result.handedOnTo from DISPATCH to the latest dispatch, using worker_show_fields for each
 # hop and keeping a space-separated list of ids already visited. Sets SF_CHAIN_DISPATCH to the
-# last id read and leaves the WORKER_* variables describing it. Returns 0 when the latest dispatch
+# last id read, SF_CHAIN_IDS to the space-separated ids walked (ending at SF_CHAIN_DISPATCH) and
+# leaves the WORKER_* variables describing the latest dispatch. Returns 0 when the latest dispatch
 # was read (a confirmed-gone dispatch ends the walk as a terminal one), 1 when a read failed, and
 # 2 when an id repeats or the hop cap is passed. Never exits.
 worker_chain_fields() { # DISPATCH
   local D=$1 VISITED="" HOPS=0
   SF_CHAIN_DISPATCH=$1
   SF_CHAIN_HOPS=0
+  SF_CHAIN_IDS=""
   while [ -n "$D" ]; do
     case " $VISITED " in *" $D "*) return 2;; esac
     VISITED="$VISITED $D"
     SF_CHAIN_DISPATCH=$D
+    SF_CHAIN_IDS=$VISITED
     if ! worker_show_fields "$D"; then
       if [ "$WORKER_GONE" = 1 ]; then return 0; fi
       return 1
