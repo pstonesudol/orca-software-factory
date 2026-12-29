@@ -23,7 +23,8 @@
 # Exit 0 worker started; exit 5 the per-ticket claim lock is busy, or a start-in-progress mark already names a
 # live or unreadable worker (no worker was started, retry next sweep);
 # exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
-# was started, owner question at tmp/<KEY>-review-rounds-question.md);
+# was started, owner question at tmp/<KEY>-review-rounds-question.md), or when a direct eligible extra review
+# round has used up limits.autoExtraReviewRounds (the same stop is recorded and question written, no worker started);
 # exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
 # dispatch is kept at the stage so it counts as an active claim); an exit of 128 or higher (killed by a signal) is
 # read by its callers as the same unknown start result, because run.sh died before it could report or record
@@ -72,8 +73,14 @@ if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true
     "$SF/bin/claimctl.sh" set-field "$K" onHold true
   fi
   QF="$TMP/$K-review-rounds-question.md"
-  echo "STOP: $K is at the review round limit, no $S worker started (question: $QF)"
-  log "$K" "$S" "STOP: $K is at the review round limit, no $S worker started (question: $QF)"
+  RS_FILE="$(claim_dir "$K")/state.json"
+  if early_owner_choice_stop "$RS_FILE"; then
+    RS_LINE="STOP: $K stopped for an owner decision, no $S worker started (question: $QF)"
+  else
+    RS_LINE="STOP: $K is at the review round limit, no $S worker started (question: $QF)"
+  fi
+  echo "$RS_LINE"
+  log "$K" "$S" "$RS_LINE"
   exit 6
 fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
@@ -123,6 +130,45 @@ esac
 # finished fix never reads a kind left from an earlier start and a fix started by hand without
 # bin/remediate.sh's pending bookkeeping counts as a real-problem round; the confirmed or adopted
 # start writes this start's own record through apply_fix_start_update or the journal file.
+# Judge whether a direct bin/run.sh fix start is an eligible extra review round before touching
+# the claim, using the same shared eligibility test as bin/remediate.sh; a claim already carrying
+# bin/remediate.sh's pending bookkeeping is charged by that pending record instead.
+RUN_DIRECT_FIX_KIND=real
+RUN_DIRECT_FIX_COUNT_ROUND=0
+RUN_DIRECT_FIX_PRIOR=""
+if [ "$S" = fix ]; then
+  J_F="$(claim_dir "$K")/state.json"
+  if [ -f "$J_F" ] && ! jq -e '(.fixStartPending | type) == "object"' "$J_F" >/dev/null 2>&1; then
+    J_AUTO=$(max_auto_extra_review_rounds 2>/dev/null) || J_AUTO=0
+    [[ "$J_AUTO" =~ ^[0-9]+$ ]] || J_AUTO=0
+    if [ "$J_AUTO" -gt 0 ]; then
+      J_PR=$(claim_pr_number "$J_F")
+      if [[ "$J_PR" =~ ^[0-9]+$ ]]; then
+        if review_extra_round_eligible "$J_F" "$J_PR"; then
+          if ! round_budget_ok "$J_F" review 0; then
+            # limits.autoExtraReviewRounds is used up: record the same stop and owner question as
+            # the other review round stops before any claim write or worker start, then exit 6.
+            if ! "$SF/bin/findings.sh" stop "$K" "$J_PR" budget "$ROUND_USED"; then
+              echo "could not record the review stop for $K, starting no worker" >&2
+              log "$K" fix "could not record the review stop, starting no worker"
+              exit 1
+            fi
+            exit 6
+          fi
+          RUN_DIRECT_FIX_KIND=review
+          RUN_DIRECT_FIX_COUNT_ROUND=1
+          RUN_DIRECT_FIX_PRIOR=$(jq -r '.dispatchId // empty' "$J_F" 2>/dev/null) || RUN_DIRECT_FIX_PRIOR=""
+        elif review_extra_round_record_ok "$J_F" "$J_PR"; then
+          # The review record is past its limit, but another blocker (a failing or unreadable
+          # check, a conflict, a stale review or approval, an open thread) makes this a normal
+          # real-problem round, matching bin/remediate.sh.
+          RUN_DIRECT_FIX_COUNT_ROUND=1
+          RUN_DIRECT_FIX_PRIOR=$(jq -r '.dispatchId // empty' "$J_F" 2>/dev/null) || RUN_DIRECT_FIX_PRIOR=""
+        fi
+      fi
+    fi
+  fi
+fi
 if [ "$S" = fix ]; then
   CLR_F="$(claim_dir "$K")/state.json"
   if [ -f "$CLR_F" ] && jq -e 'has("lastFixRoundKind") or has("lastFixRoundDispatch")' "$CLR_F" >/dev/null 2>&1; then
@@ -134,6 +180,28 @@ if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" 
   log "$K" "$S" "could not record a start mark, starting no worker"
   exit 1
 fi
+# For a counted direct round (an eligible extra review round, or a normal real-problem round
+# whose review record is past its limit with another blocker) write the same pending fix start
+# record bin/remediate.sh writes, before the worker starts: a confirmed start applies it once,
+# an unknown start (with or without a dispatch id, or run.sh killed before it records one)
+# leaves it for the later adoption to apply once, and a proven failed start clears it and
+# charges nothing.
+RUN_DIRECT_FIX_PENDING=0
+if [ "$S" = fix ] && [ "$RUN_DIRECT_FIX_COUNT_ROUND" = 1 ]; then
+  RUN_DIRECT_FIX_PENDING_JSON=$(jq -nc --arg k "$RUN_DIRECT_FIX_KIND" --arg pd "$RUN_DIRECT_FIX_PRIOR" '{roundKind:$k, attemptsDelta:1, priorDispatchId:$pd, staleReviewPending:false}')
+  if ! "$SF/bin/claimctl.sh" set-json "$K" fixStartPending "$RUN_DIRECT_FIX_PENDING_JSON"; then
+    echo "could not record the fix start bookkeeping for $K, starting no worker" >&2
+    log "$K" fix "could not record the fix start bookkeeping, starting no worker"
+    "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+    exit 1
+  fi
+  RUN_DIRECT_FIX_PENDING=1
+fi
+clear_direct_fix_pending() {
+  [ "$RUN_DIRECT_FIX_PENDING" = 1 ] || return 0
+  clear_fix_start_update "$K"
+  RUN_DIRECT_FIX_PENDING=0
+}
 # A new review worker is a fresh review of the current head even when that head was already
 # reviewed (for example after a fix round that changed no code), so clear the posted-review
 # marker the bot start route also clears. Cleared only here, after the mark probe and the mark
@@ -153,7 +221,7 @@ for CAND in "${CANDIDATES[@]}"; do
   while IFS= read -r ARG; do
     AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
   done < <(worker_agent_args "$CAND")
-  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
+  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { clear_direct_fix_pending; [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
   OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
   STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
   D=$(start_dispatch_id "$OUT")
@@ -186,6 +254,7 @@ for CAND in "${CANDIDATES[@]}"; do
 done
 if [ "$STARTED" != 1 ]; then
   log "$K" "$S" "worker start FAILED"
+  clear_direct_fix_pending
   "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
   if [ "$RP_CLEARED" = 1 ]; then
     jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
@@ -195,6 +264,16 @@ fi
 # A new review request on the worker route clears any earlier approval until this review records its own verdict.
 [ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
+if [ "$RUN_DIRECT_FIX_PENDING" = 1 ]; then
+  if apply_fix_start_update "$K" fix "$D"; then
+    RUN_DIRECT_FIX_PENDING=0
+    if [ "$RUN_DIRECT_FIX_KIND" = review ]; then
+      log "$K" fix "started an eligible extra review round through bin/run.sh fix, charging extraReviewRounds and not attempts"
+    else
+      log "$K" fix "started a real-problem round through bin/run.sh fix, charging attempts and not extraReviewRounds"
+    fi
+  fi
+fi
 MF=$(stage_model_field "$S")
 [ -z "$MF" ] || "$SF/bin/claimctl.sh" set-field "$K" "$MF" "$M"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)

@@ -1,12 +1,14 @@
 #!/bin/bash
-# scripts/refresh-suite-weights.sh: rebuild tests/suite-weights.tsv from one finished CI run.
+# scripts/refresh-suite-weights.sh: rebuild a suite weights file from one finished CI run.
 # Usage:
 #   scripts/refresh-suite-weights.sh --run RUN_ID [--repo OWNER/REPO] [--branch NAME]
-#                                    [--dir DIR] [--out FILE] [--logs DIR] [--shards N] [--dry-run]
-# Reads one completed successful CI run on --branch (default main), requires every "suites <n>"
-# job to have succeeded, times each tests/<name>-suite.sh marker in the extracted logs, and
-# writes the weights file atomically. --logs DIR times an already extracted log directory
-# instead of downloading it. --dry-run prints the unified diff and writes nothing.
+#                                    [--workflow linux|macos] [--dir DIR] [--out FILE]
+#                                    [--logs DIR] [--shards N] [--dry-run]
+# Reads one completed successful CI run on --branch (default main for linux, required for macos),
+# requires every "suites <n>" or "macOS suites <n>" job to have succeeded, times each
+# tests/<name>-suite.sh from the runner completion lines or the extracted log markers, and writes
+# the weights file atomically. --logs DIR times an already extracted log directory instead of
+# downloading it. --dry-run prints the unified diff and writes nothing.
 # Exit 0 written (or dry run), 1 usage error, 2 the named run is not usable,
 # 3 the run's data is incomplete (nothing written).
 # Bash 3.2 safe (macOS /bin/bash).
@@ -16,18 +18,21 @@ export LC_ALL=C
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEFAULT_WEIGHT=60
 SHARDS=5
+SHARDS_SET=0
+WORKFLOW=linux
 DIR="$ROOT/tests"
 OUT=""
 LOGS=""
 REPO=""
 BRANCH="main"
+BRANCH_SET=0
 RUN_ID=""
 DRY_RUN=0
 TAB=$'\t'
 WORK=""
 
 usage() {
-  sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -73,10 +78,21 @@ while [ $# -gt 0 ]; do
     --branch)
       [ $# -ge 2 ] || die "--branch needs a value"
       BRANCH="$2"
+      BRANCH_SET=1
       shift 2
       ;;
     --branch=*)
       BRANCH="${1#*=}"
+      BRANCH_SET=1
+      shift
+      ;;
+    --workflow)
+      [ $# -ge 2 ] || die "--workflow needs a value"
+      WORKFLOW="$2"
+      shift 2
+      ;;
+    --workflow=*)
+      WORKFLOW="${1#*=}"
       shift
       ;;
     --dir)
@@ -109,10 +125,12 @@ while [ $# -gt 0 ]; do
     --shards)
       [ $# -ge 2 ] || die "--shards needs a value"
       SHARDS="$2"
+      SHARDS_SET=1
       shift 2
       ;;
     --shards=*)
       SHARDS="${1#*=}"
+      SHARDS_SET=1
       shift
       ;;
     --dry-run)
@@ -141,14 +159,30 @@ done
 case "$RUN_ID" in
   *[!0-9]*) die "--run must be a numeric run id: $RUN_ID" ;;
 esac
+case "$WORKFLOW" in
+  linux|macos) ;;
+  *) die "--workflow must be linux or macos: $WORKFLOW" ;;
+esac
+if [ "$WORKFLOW" = macos ] && [ "$SHARDS_SET" -eq 0 ]; then
+  SHARDS=4
+fi
 case "$SHARDS" in
   ''|*[!0-9]*) die "--shards must be a positive integer: $SHARDS" ;;
 esac
 [ "$SHARDS" -ge 1 ] || die "--shards must be at least 1"
 [ -n "$BRANCH" ] || die "--branch needs a non-empty value"
+if [ "$WORKFLOW" = macos ] && [ "$BRANCH_SET" -eq 0 ]; then
+  die "--workflow macos needs an explicit --branch NAME"
+fi
 [ -d "$DIR" ] || die "suite directory not found: $DIR"
 DIR_ABS="$(cd "$DIR" && pwd)"
-[ -n "$OUT" ] || OUT="$DIR_ABS/suite-weights.tsv"
+if [ -z "$OUT" ]; then
+  if [ "$WORKFLOW" = macos ]; then
+    OUT="$DIR_ABS/suite-weights-macos.tsv"
+  else
+    OUT="$DIR_ABS/suite-weights.tsv"
+  fi
+fi
 OUT_DIR="$(dirname "$OUT")"
 [ -d "$OUT_DIR" ] || die "output directory not found: $OUT_DIR"
 if [ -n "$REPO" ]; then
@@ -189,12 +223,27 @@ RUN_URL="$(run_field '.html_url')"
 RUN_UPDATED="$(run_field '.updated_at')"
 RUN_CREATED="$(run_field '.created_at')"
 
+if [ "$WORKFLOW" = macos ]; then
+  JOB_PREFIX="macOS suites "
+  EXPECTED_PATH=".github/workflows/ci-macos.yml"
+else
+  JOB_PREFIX="suites "
+  EXPECTED_PATH=".github/workflows/ci.yml"
+fi
+
 [ "$RUN_STATUS" = "completed" ] || fail_run "run $RUN_ID status is '${RUN_STATUS:-unknown}', expected completed"
 [ "$RUN_CONCLUSION" = "success" ] || fail_run "run $RUN_ID conclusion is '${RUN_CONCLUSION:-unknown}', expected success"
 [ "$RUN_BRANCH" = "$BRANCH" ] || fail_run "run $RUN_ID ran on branch '${RUN_BRANCH:-unknown}', expected $BRANCH"
-[ "$RUN_EVENT" = "push" ] || fail_run "run $RUN_ID event is '${RUN_EVENT:-unknown}', expected push"
+if [ "$WORKFLOW" = macos ]; then
+  case "$RUN_EVENT" in
+    pull_request|push) ;;
+    *) fail_run "run $RUN_ID event is '${RUN_EVENT:-unknown}', expected pull_request or push" ;;
+  esac
+else
+  [ "$RUN_EVENT" = "push" ] || fail_run "run $RUN_ID event is '${RUN_EVENT:-unknown}', expected push"
+fi
 [ "$RUN_HEAD_REPO" = "$REPO" ] || fail_run "run $RUN_ID head repository is '${RUN_HEAD_REPO:-unknown}', expected $REPO"
-[ "$RUN_PATH" = ".github/workflows/ci.yml" ] || fail_run "run $RUN_ID workflow path is '${RUN_PATH:-unknown}', expected .github/workflows/ci.yml"
+[ "$RUN_PATH" = "$EXPECTED_PATH" ] || fail_run "run $RUN_ID workflow path is '${RUN_PATH:-unknown}', expected $EXPECTED_PATH"
 [ -n "$RUN_URL" ] || RUN_URL="https://github.com/$REPO/actions/runs/$RUN_ID"
 [ -n "$RUN_UPDATED" ] || RUN_UPDATED="$RUN_CREATED"
 COMPLETED_DATE="${RUN_UPDATED%%T*}"
@@ -212,11 +261,11 @@ printf '%s' "$JOBS_JSON" | jq -e '.jobs | type == "array"' >/dev/null 2>&1 \
 printf '%s' "$JOBS_JSON" | jq -r '.jobs[] | [.name, (.conclusion // "null")] | @tsv' > "$WORK/jobs" 2>/dev/null \
   || fail_data "could not parse the jobs of run $RUN_ID"
 
-# Refuse a run with a "suites <n>" job above --shards, so no group's timings are silently dropped.
+# Refuse a run with a group job above --shards, so no group's timings are silently dropped.
 while IFS="$TAB" read -r jname jconcl; do
   case "$jname" in
-    "suites "*)
-      extra_num="${jname#suites }"
+    "$JOB_PREFIX"*)
+      extra_num="${jname#$JOB_PREFIX}"
       case "$extra_num" in
         ''|*[!0-9]*) ;;
         *)
@@ -232,19 +281,20 @@ done < "$WORK/jobs"
 
 n=1
 while [ "$n" -le "$SHARDS" ]; do
+  job_name="${JOB_PREFIX}$n"
   found=0
   conclusion=""
   while IFS="$TAB" read -r jname jconcl; do
-    if [ "$jname" = "suites $n" ]; then
+    if [ "$jname" = "$job_name" ]; then
       found=1
       conclusion="$jconcl"
     fi
   done < "$WORK/jobs"
   if [ "$found" -eq 0 ]; then
-    fail_data "run $RUN_ID is missing the job 'suites $n'"
+    fail_data "run $RUN_ID is missing the job '$job_name'"
   fi
   if [ "$conclusion" != "success" ]; then
-    fail_data "run $RUN_ID job 'suites $n' concluded '$conclusion', expected success"
+    fail_data "run $RUN_ID job '$job_name' concluded '$conclusion', expected success"
   fi
   n=$((n + 1))
 done
@@ -298,34 +348,92 @@ ts_to_ms() { # ISO8601_UTC -> epoch milliseconds on stdout
   printf '%s\n' "$((epoch * 1000 + 10#$ms))"
 }
 
-# 4. Parse the top-level extracted log of each required "suites <n>" job for timestamped suite markers.
+# 4. Parse the top-level extracted log of each required group job for suite timings.
 : > "$WORK/suite-logs"
 n=1
 while [ "$n" -le "$SHARDS" ]; do
+  job_name="${JOB_PREFIX}$n"
   found=0
+  if [ "$WORKFLOW" = macos ]; then
+    log_glob="*macOS suites $n.txt"
+  else
+    log_glob="*suites $n.txt"
+  fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     base="${f##*/}"
-    case "$base" in
-      "suites $n.txt"|*"_suites $n.txt")
-        printf '%s\n' "$f" >> "$WORK/suite-logs"
-        found=$((found + 1))
-        ;;
-    esac
-  done < <(find "$LOGDIR" -maxdepth 1 -type f -name "*suites $n.txt" | sort)
+    if [ "$WORKFLOW" = macos ]; then
+      case "$base" in
+        "macOS suites $n.txt"|*"_macOS suites $n.txt")
+          printf '%s\n' "$f" >> "$WORK/suite-logs"
+          found=$((found + 1))
+          ;;
+      esac
+    else
+      case "$base" in
+        "suites $n.txt"|*"_suites $n.txt")
+          printf '%s\n' "$f" >> "$WORK/suite-logs"
+          found=$((found + 1))
+          ;;
+      esac
+    fi
+  done < <(find "$LOGDIR" -maxdepth 1 -type f -name "$log_glob" | sort)
   if [ "$found" -eq 0 ]; then
-    fail_data "run $RUN_ID is missing the extracted log for job 'suites $n'"
+    fail_data "run $RUN_ID is missing the extracted log for job '$job_name'"
   fi
   n=$((n + 1))
 done
 
 : > "$WORK/rows"
 seen_names=()
-logs_with_markers=0
-total_markers=0
+logs_with_timing=0
+total_timings=0
+
+close_re='^<==[[:space:]]+tests/([^/[:space:]]+)-suite\.sh[[:space:]]+exit=([0-9]+)[[:space:]]+seconds=([0-9]+)[[:space:]]*$'
+
+record_row() { # NAME SECS FILE
+  local name="$1" secs="$2" seen
+  for seen in "${seen_names[@]}"; do
+    if [ "$seen" = "$name" ]; then
+      fail_data "suite $name is timed more than once across the shard logs"
+    fi
+  done
+  seen_names+=("$name")
+  printf '%s\t%s\n' "$name" "$secs" >> "$WORK/rows"
+}
 
 while IFS= read -r f; do
   [ -n "$f" ] || continue
+  close_names=()
+  close_secs=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    body="$line"
+    if [[ "$line" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z)[[:space:]](.*)$ ]]; then
+      body="${BASH_REMATCH[3]}"
+    fi
+    if [[ "$body" =~ $close_re ]]; then
+      close_name="${BASH_REMATCH[1]}-suite"
+      close_sec=$((10#${BASH_REMATCH[3]}))
+      [ "$close_sec" -lt 1 ] && close_sec=1
+      close_names+=("$close_name")
+      close_secs+=("$close_sec")
+    elif [[ "$body" == "<== tests/"* ]]; then
+      fail_data "malformed suite completion line in $f: $line"
+    fi
+  done < "$f"
+
+  if [ "${#close_names[@]}" -gt 0 ]; then
+    logs_with_timing=$((logs_with_timing + 1))
+    i=0
+    while [ "$i" -lt "${#close_names[@]}" ]; do
+      record_row "${close_names[$i]}" "${close_secs[$i]}" "$f"
+      total_timings=$((total_timings + 1))
+      i=$((i + 1))
+    done
+    continue
+  fi
+
   marker_names=()
   marker_starts=()
   last_ts=""
@@ -346,7 +454,6 @@ while IFS= read -r f; do
       start_ms="$(ts_to_ms "$ts")" || fail_data "marker line with no parseable timestamp in $f: $line"
       marker_names+=("$marker_name")
       marker_starts+=("$start_ms")
-      total_markers=$((total_markers + 1))
     elif [[ "$body" == "==> tests/"* ]]; then
       fail_data "malformed suite marker line in $f: $line"
     elif [[ "$line" == *"==> tests/"*"-suite.sh"* ]]; then
@@ -356,7 +463,7 @@ while IFS= read -r f; do
 
   count="${#marker_names[@]}"
   [ "$count" -gt 0 ] || continue
-  logs_with_markers=$((logs_with_markers + 1))
+  logs_with_timing=$((logs_with_timing + 1))
   [ -n "$last_ts" ] || fail_data "log $f has a suite marker but no timestamped end line"
   last_ms="$(ts_to_ms "$last_ts")" || fail_data "log $f ends with an unparseable timestamp: $last_ts"
 
@@ -372,25 +479,20 @@ while IFS= read -r f; do
     if [ "$end_ms" -le "$start_ms" ]; then
       fail_data "suite $name in $f has no end timestamp after its start"
     fi
-    for seen in "${seen_names[@]}"; do
-      if [ "$seen" = "$name" ]; then
-        fail_data "suite $name is timed more than once across the shard logs"
-      fi
-    done
-    seen_names+=("$name")
     dur_ms=$((end_ms - start_ms))
     secs=$(((dur_ms + 500) / 1000))
     [ "$secs" -lt 1 ] && secs=1
-    printf '%s\t%s\n' "$name" "$secs" >> "$WORK/rows"
+    record_row "$name" "$secs" "$f"
+    total_timings=$((total_timings + 1))
     i=$((i + 1))
   done
 done < "$WORK/suite-logs"
 
-if [ "$total_markers" -eq 0 ]; then
-  fail_data "no suite marker lines found in the logs of run $RUN_ID"
+if [ "$total_timings" -eq 0 ]; then
+  fail_data "no suite marker lines or completion lines found in the logs of run $RUN_ID"
 fi
-if [ "$logs_with_markers" -lt "$SHARDS" ]; then
-  fail_data "expected $SHARDS shard logs with suite markers, found $logs_with_markers"
+if [ "$logs_with_timing" -lt "$SHARDS" ]; then
+  fail_data "expected $SHARDS shard logs with suite markers or timings, found $logs_with_timing"
 fi
 
 # 5. A suite in DIR without timing in this run keeps the default weight.
@@ -413,15 +515,27 @@ shopt -u nullglob
 # 6. Build the generated file in the work directory, then diff it or stage it beside the target and rename it into place.
 sort -t "$TAB" -k1,1 "$WORK/rows" > "$WORK/rows.sorted"
 NEW="$WORK/suite-weights.tsv"
-{
-  printf '# Suite weights in seconds, used by scripts/shard-suites.sh to balance CI shards.\n'
-  printf '# Generated by scripts/refresh-suite-weights.sh from CI run %s on %s.\n' "$RUN_ID" "$BRANCH"
-  printf '# Run URL: %s\n' "$RUN_URL"
-  printf '# Run completed (UTC): %s\n' "$COMPLETED_DATE"
-  printf '# Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of %s.\n' "$DEFAULT_WEIGHT"
-  printf '# Regenerate: scripts/refresh-suite-weights.sh --run %s --shards %s\n' "$RUN_ID" "$SHARDS"
-  cat "$WORK/rows.sorted" || true
-} > "$NEW"
+if [ "$WORKFLOW" = macos ]; then
+  {
+    printf '# Suite weights in seconds, used by scripts/shard-suites.sh to balance CI shards.\n'
+    printf '# Generated by scripts/refresh-suite-weights.sh from macOS workflow run %s on %s.\n' "$RUN_ID" "$BRANCH"
+    printf '# Run URL: %s\n' "$RUN_URL"
+    printf '# Run completed (UTC): %s\n' "$COMPLETED_DATE"
+    printf '# Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of %s.\n' "$DEFAULT_WEIGHT"
+    printf '# Regenerate: scripts/refresh-suite-weights.sh --workflow macos --run %s --branch %s --shards %s\n' "$RUN_ID" "$BRANCH" "$SHARDS"
+    cat "$WORK/rows.sorted" || true
+  } > "$NEW"
+else
+  {
+    printf '# Suite weights in seconds, used by scripts/shard-suites.sh to balance CI shards.\n'
+    printf '# Generated by scripts/refresh-suite-weights.sh from CI run %s on %s.\n' "$RUN_ID" "$BRANCH"
+    printf '# Run URL: %s\n' "$RUN_URL"
+    printf '# Run completed (UTC): %s\n' "$COMPLETED_DATE"
+    printf '# Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of %s.\n' "$DEFAULT_WEIGHT"
+    printf '# Regenerate: scripts/refresh-suite-weights.sh --run %s --shards %s\n' "$RUN_ID" "$SHARDS"
+    cat "$WORK/rows.sorted" || true
+  } > "$NEW"
+fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
   rc=0
