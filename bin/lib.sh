@@ -435,7 +435,7 @@ handback_check() { # KEY FILE DRY
     return 1
   fi
   if jq '.attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0
-      | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .factoryReleaseReason)
+      | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .factoryReleaseReason, .fixRounds, .rootCause)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
       rm -rf "$(dirname "$file")/pending-updates"
@@ -1311,6 +1311,208 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
+# fix_open_snapshot KEY PR: read only. Print one JSON object with everything open on PR when a fix
+# round starts: open finding ids, open thread count, unhandled change requests, base branch conflict,
+# failed and still running required checks, the current head, and unreadable, the list of reads that
+# failed (never reported as an empty list). A failed read is null for that field.
+fix_open_snapshot() { # KEY PR
+  local key=$1 pr=$2 file findings="[]" unread="" threads="null" change_requests="null"
+  local mergeable="" conflict="null" head="" failed="null" running="null" pr_json="null"
+  local raw rc lines cr_by=""
+  file="$(claim_dir "$key")/state.json"
+  if [ -f "$file" ]; then
+    if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+      findings=$(jq -c '[.reviewRounds.findings[]? | select(type=="object" and .status=="open" and ((.id // "") | tostring | length) > 0) | (.id | tostring)]' "$file" 2>/dev/null) || { findings="null"; unread="$unread findings"; }
+    else
+      findings="null"
+      unread="$unread findings"
+    fi
+  fi
+  if [ -z "$pr" ]; then
+    unread="$unread pull_request"
+  else
+    if [[ "$pr" =~ ^[0-9]+$ ]]; then pr_json=$pr; fi
+    review_blockers_read "$file" "$pr"; rc=$?
+    if [ "$rc" -eq 2 ]; then
+      unread="$unread threads change_requests"
+    else
+      threads="$REVIEW_THREADS"
+      cr_by="$CR_BLOCKED_BY"
+      if [ "$rc" -ne 0 ]; then
+        change_requests="null"
+        unread="$unread change_requests"
+      else
+        change_requests="$CR_UNHANDLED"
+      fi
+    fi
+    raw=$(retry cr_view "$REPO_GH" "$pr" mergeable 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      mergeable=$(printf '%s' "$raw" | jq -r 'if (.mergeable|type)=="string" and (.mergeable|length)>0 then .mergeable else empty end' 2>/dev/null) || mergeable=""
+    else
+      mergeable=""
+    fi
+    if [ -n "$mergeable" ]; then
+      if [ "$mergeable" = conflict ]; then conflict=true; else conflict=false; fi
+    else
+      conflict="null"
+      unread="$unread mergeable"
+    fi
+    raw=$(retry cr_view "$REPO_GH" "$pr" headSha 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      head=$(printf '%s' "$raw" | jq -r 'if (.headSha|type)=="string" and (.headSha|length)>0 then .headSha else empty end' 2>/dev/null) || head=""
+    else
+      head=""
+    fi
+    [ -n "$head" ] || unread="$unread head"
+    if [ -z "$CHECKS_RE" ] || [[ ! "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+      unread="$unread checks"
+    else
+      raw=$(retry cr_checks "$REPO_GH" "$pr" 2>/dev/null); rc=$?
+      if [ "$rc" -eq 3 ]; then
+        failed='["the pipeline ended with no required check able to make progress"]'
+        running="[]"
+      elif [ "$rc" -ne 0 ] || ! printf '%s' "$raw" | jq -e 'type=="array"' >/dev/null 2>&1; then
+        unread="$unread checks"
+      elif ! lines=$(printf '%s' "$raw" | checks_by_name 2>/dev/null); then
+        unread="$unread checks"
+      else
+        failed=$(printf '%s\n' "$lines" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | select(.[0] == "fail") | (.[1:] | join("\t")))' 2>/dev/null) || failed=""
+        running=$(printf '%s\n' "$lines" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | select(.[0] == "pending" or .[0] == "queued") | (.[1:] | join("\t")))' 2>/dev/null) || running=""
+        if [ -z "$failed" ] || [ -z "$running" ]; then
+          failed="null"; running="null"; unread="$unread checks"
+        fi
+      fi
+    fi
+  fi
+  jq -nc --argjson pr "$pr_json" --argjson findings "$findings" --argjson threads "$threads" \
+    --argjson change_requests "$change_requests" --arg cr_by "$cr_by" --arg mergeable "$mergeable" --argjson conflict "$conflict" \
+    --argjson failed_checks "$failed" --argjson running_checks "$running" --arg head "$head" --arg unread "$unread" '
+    {pr:$pr, findings:$findings, threads:$threads, change_requests:$change_requests,
+     change_requests_blocked_by:(if $cr_by == "" then null else $cr_by end),
+     mergeable:(if $mergeable == "" then null else $mergeable end),
+     conflict:$conflict,
+     failed_checks:$failed_checks, running_checks:$running_checks,
+     head:(if $head == "" then null else $head end),
+     unreadable:($unread | split(" ") | map(select(length > 0)))}
+  ' 2>/dev/null
+}
+# fix_round_cause FILE PR SNAPSHOT_FILE: print the one cause of this fix round, first match wins:
+# conflict when fixStartPending.roundKind is clash; restart when the last recorded round for this PR
+# has the same head and its dispatch is gone or settled without success; failed_check; review_finding;
+# conflict; unknown when a snapshot read failed; restart otherwise.
+fix_round_cause() { # FILE PR SNAPSHOT_FILE
+  local file=$1 pr=$2 snap=$3 rk last lhead ldisp head rc chain_unread=0
+  rk=$(jq -r 'if (.fixStartPending|type)=="object" then (.fixStartPending.roundKind // "") else "" end' "$file" 2>/dev/null) || rk=""
+  if [ "$rk" = clash ]; then echo conflict; return 0; fi
+  head=$(jq -r 'if (.head|type)=="string" then .head else empty end' "$snap" 2>/dev/null) || head=""
+  last=$(jq -c --arg pr "$pr" '[.fixRounds[]? | select(type=="object" and (((.pr // "")|tostring) == $pr))] | last // empty' "$file" 2>/dev/null) || last=""
+  if [ -n "$last" ] && [ -n "$head" ]; then
+    lhead=$(printf '%s' "$last" | jq -r '.head // empty' 2>/dev/null) || lhead=""
+    ldisp=$(printf '%s' "$last" | jq -r '.dispatch // empty' 2>/dev/null) || ldisp=""
+    if [ -n "$ldisp" ] && [ "$lhead" = "$head" ]; then
+      worker_chain_fields "$ldisp"; rc=$?
+      if [ "$rc" -eq 0 ]; then
+        if [ "${WORKER_GONE:-0}" = 1 ]; then echo restart; return 0; fi
+        if worker_state_settled && [ "$WORKER_STATE" != succeeded ]; then echo restart; return 0; fi
+      else
+        chain_unread=1
+      fi
+    fi
+  fi
+  if ! jq -e 'type == "object"' "$snap" >/dev/null 2>&1; then echo unknown; return 0; fi
+  if jq -e '((.failed_checks // []) | length) > 0' "$snap" >/dev/null 2>&1; then echo failed_check; return 0; fi
+  if jq -e '((.findings // []) | length) > 0 or ((.threads // 0) > 0) or ((.change_requests // 0) > 0)' "$snap" >/dev/null 2>&1; then echo review_finding; return 0; fi
+  if jq -e '.conflict == true' "$snap" >/dev/null 2>&1; then echo conflict; return 0; fi
+  if [ "$chain_unread" = 1 ] || jq -e '((.unreadable // []) | length) > 0' "$snap" >/dev/null 2>&1; then echo unknown; return 0; fi
+  echo restart
+}
+# record_round_start KEY STAGE DISPATCH: the caller holds the claim lock. It reads the values carried
+# on startInProgress and does nothing when the dispatch is already recorded. Stage fix appends the
+# round to fixRounds and logs one fix_round line; stage root-cause sets rootCause and logs one
+# root_cause line.
+record_round_start() { # KEY STAGE DISPATCH
+  local key=$1 stage=$2 disp=${3:-} f pr cause head at
+  [ -n "$disp" ] || return 0
+  case "$stage" in fix|root-cause) ;; *) return 0;; esac
+  f="$(claim_dir "$key")/state.json"
+  [ -f "$f" ] || return 0
+  jq -e '(.startInProgress | type) == "object"' "$f" >/dev/null 2>&1 || return 0
+  pr=$(jq -r 'if (.startInProgress.pr // null) == null then "" else (.startInProgress.pr | tostring) end' "$f" 2>/dev/null) || pr=""
+  cause=$(jq -r 'if (.startInProgress.cause | type) == "string" then .startInProgress.cause else "" end' "$f" 2>/dev/null) || cause=""
+  head=$(jq -r 'if (.startInProgress.head | type) == "string" then .startInProgress.head else "" end' "$f" 2>/dev/null) || head=""
+  at=$(date -u +%FT%TZ)
+  if [ "$stage" = fix ]; then
+    [ -n "$cause" ] || cause=unknown
+    if jq -e --arg d "$disp" '(.fixRounds | type) == "array" and any(.fixRounds[]?; type=="object" and (.dispatch // "") == $d)' "$f" >/dev/null 2>&1; then
+      return 0
+    fi
+    if jq --arg d "$disp" --arg c "$cause" --arg h "$head" --arg p "$pr" --arg at "$at" '
+      (if (.fixRounds|type)=="array" then .fixRounds else [] end) as $rounds
+      | (if ($p|test("^[0-9]+$")) then ($p|tonumber) else null end) as $prn
+      | .fixRounds = ($rounds + [{pr:$prn, cause:$c, head:$h, dispatch:$d, at:$at}])
+      | .updatedAt = $at' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"; then
+      log "$key" fix "fix round recorded for PR ${pr:-unknown}" "$(jq -nc --arg cause "$cause" --arg pr "$pr" --arg dispatch "$disp" '{event:"fix_round",cause:$cause,pr:(if ($pr|test("^[0-9]+$")) then ($pr|tonumber) else null end),dispatch:$dispatch}')"
+    else
+      rm -f "$f.tmp.$$"
+      return 1
+    fi
+    return 0
+  fi
+  if jq -e --arg d "$disp" '(.rootCause | type) == "object" and (.rootCause.dispatch // "") == $d' "$f" >/dev/null 2>&1; then
+    return 0
+  fi
+  if jq --arg d "$disp" --arg p "$pr" --arg at "$at" '
+    (if (.rootCause|type)=="object" then ((.rootCause.tries // 0) + 1) else 1 end) as $tries
+    | (if ($p|test("^[0-9]+$")) then ($p|tonumber) else null end) as $prn
+    | .rootCause = {pr:$prn, tries:$tries, dispatch:$d, startedAt:$at}
+    | .updatedAt = $at' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"; then
+    log "$key" root-cause "root-cause step recorded for PR ${pr:-unknown}" "$(jq -nc --arg pr "$pr" --arg dispatch "$disp" '{event:"root_cause",pr:(if ($pr|test("^[0-9]+$")) then ($pr|tonumber) else null end),dispatch:$dispatch}')"
+  else
+    rm -f "$f.tmp.$$"
+    return 1
+  fi
+}
+# root_cause_note_valid FILE: 0 when FILE is readable and has non-blank text under both
+# "## Root cause" and "## Changed approach".
+root_cause_note_valid() { # FILE
+  local f=$1
+  [ -f "$f" ] && [ -r "$f" ] || return 1
+  awk '
+    function trim(s) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", s); return s }
+    /^##[ \t]+Root cause[ \t]*\r?$/ { sec="root"; next }
+    /^##[ \t]+Changed approach[ \t]*\r?$/ { sec="approach"; next }
+    /^##[ \t]+/ { sec=""; next }
+    { if (sec=="root" && trim($0) != "") root=1
+      if (sec=="approach" && trim($0) != "") appr=1 }
+    END { exit !(root && appr) }
+  ' "$f"
+}
+# root_cause_state FILE PR CAUSE: print one word for the root-cause step on PR.
+root_cause_state() { # FILE PR CAUSE
+  local file=$1 pr=$2 cause=$3 dir key accepted candidate count disp rc tries
+  if [ "$cause" = conflict ]; then echo not-due; return 0; fi
+  count=$(jq -r --arg pr "$pr" '[.fixRounds[]? | select(type=="object" and (((.pr // "")|tostring) == $pr) and ((.cause // "") != "conflict"))] | length' "$file" 2>/dev/null) || count=0
+  case "$count" in ''|*[!0-9]*) count=0;; esac
+  if [ "$count" -lt 2 ]; then echo not-due; return 0; fi
+  dir=$(dirname "$file"); key=$(basename "$dir")
+  accepted="$dir/root-cause.md"
+  if root_cause_note_valid "$accepted" && jq -e --arg pr "$pr" '(.rootCause|type)=="object" and (((.rootCause.pr // "")|tostring)==$pr)' "$file" >/dev/null 2>&1; then
+    echo ready; return 0
+  fi
+  if ! jq -e --arg pr "$pr" '(.rootCause|type)=="object" and (((.rootCause.pr // "")|tostring)==$pr) and ((.rootCause.dispatch // "") != "")' "$file" >/dev/null 2>&1; then
+    echo due; return 0
+  fi
+  disp=$(jq -r '.rootCause.dispatch' "$file" 2>/dev/null) || disp=""
+  worker_chain_fields "$disp"; rc=$?
+  if [ "$rc" -ne 0 ]; then echo busy; return 0; fi
+  if [ "${WORKER_GONE:-0}" != 1 ] && ! worker_state_settled; then echo busy; return 0; fi
+  candidate="$TMP/$key-root-cause.md"
+  if root_cause_note_valid "$candidate"; then echo ready; return 0; fi
+  tries=$(jq -r '.rootCause.tries // 0' "$file" 2>/dev/null) || tries=0
+  case "$tries" in ''|*[!0-9]*) tries=0;; esac
+  if [ "$tries" -ge 2 ]; then echo failed; return 0; fi
+  echo due
+}
 # apply_fix_start_update KEY STAGE [DISPATCH]: apply, once, the round and review bookkeeping a confirmed fix
 # start would have recorded (one clashRounds round for a clash start, one extraReviewRounds round for
 # a review start, one attempts round for a real one, and the stale-review and changes-requested
@@ -1337,6 +1539,7 @@ apply_fix_start_update() { # KEY STAGE [DISPATCH]
   local key=$1 stage=$2 disp=${3:-} f
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || return 0
+  record_round_start "$key" "$stage" "$disp" || true
   jq -e '(.fixStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
   if [ "$stage" != fix ]; then
     jq 'del(.fixStartPending)' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
@@ -1459,6 +1662,7 @@ stage_role() {
     qa) echo qa-validator;;
     review) echo code-reviewer;;
     fix) echo pr-maintenance;;
+    root-cause) echo escalation;;
   esac
 }
 # stage_model_field STAGE: claim field that records the model a stage worker started with (empty for other stages).

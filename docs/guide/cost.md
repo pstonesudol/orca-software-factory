@@ -4,7 +4,7 @@
 
 Each worker start writes one `logs/factory.jsonl` line with `event:"worker_start"`, `issue`, `stage`, `model` and `dispatch`, plus a numeric `cost` only when the provider reports one (never estimated).
 The merged line from `bin/finish.sh` carries `event:"merged"` and `pr`.
-`bin/worker-report.sh [--days N] [--json]` reads the log without writing anything and prints workers per merged pull request, per ticket and per stage, and the summed cost over lines that report one (or "cost: not reported").
+`bin/worker-report.sh [--days N] [--json]` reads the log without writing anything and prints workers per merged pull request, per ticket, per stage and fix rounds by cause (failed check, review finding, conflict, restart, unknown and not recorded fix worker starts), and the summed cost over lines that report one (or "cost: not reported").
 
 `bin/status.sh --json` prints the version 1 status document defined in `docs/STATUS-JSON.md`.
 It is read only: it reads the policy, claim state under `state/claims` and the tail of `logs/factory.jsonl` under `~/.orca/software-factory`, plus local Orca workspace directories and read-only Orca automation and worker listings to fill `claims[].worker.live`, `claims[].workspace.name` and `sweeps[]`.

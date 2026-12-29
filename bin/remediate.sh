@@ -1244,6 +1244,23 @@ while [ "$i" -lt "$COUNT" ]; do
     ask_owner "$K" "$PR" "$BLOCKER_DESC" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "$ROUND_KIND"
     unlock_claim; continue
   fi
+  # Root-cause step (DEV-818): after the round budget check, so an exhausted limit still asks the
+  # owner first. State failed asks the owner once with the existing real-round limit values; --dry
+  # with state due prints the WOULD line and writes nothing.
+  SNAP_FILE=$(mktemp "$TMP/remediate-snap.XXXXXX" 2>/dev/null) || SNAP_FILE="$TMP/remediate-snap-$$.json"
+  fix_open_snapshot "$K" "$PR" > "$SNAP_FILE" 2>/dev/null || true
+  RC_CAUSE=$(fix_round_cause "$F" "$PR" "$SNAP_FILE")
+  RC_STATE=$(root_cause_state "$F" "$PR" "$RC_CAUSE")
+  rm -f "$SNAP_FILE"
+  if [ "$RC_STATE" = failed ]; then
+    round_budget_ok "$F" real "$PENDING_ATTEMPTS" || true
+    ask_owner "$K" "$PR" "the root-cause step ended twice without a written note" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "real"
+    unlock_claim; continue
+  fi
+  if [ "$DRY" = 1 ] && [ "$RC_STATE" = due ]; then
+    echo "WOULD start the root-cause step for $K"
+    unlock_claim; continue
+  fi
   ROUND=$((ROUND_USED+1))
   # Reviving a released claim needs a free global implementation slot (release-holds.sh reserves one under the capacity
   # lock); an active claim is already counted, so allow it at the cap but never above it (as recover.sh does).
@@ -1415,6 +1432,27 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
+    continue
+  fi
+  if [ "$RC" = 8 ]; then
+    # The root-cause step started: no fix worker runs, no fix round is charged, and the labels stay
+    # for the later fix start after the note is written.
+    "$SF/bin/lock.sh" release "pr-$PR"
+    [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
+    log "$K" remediate "started the root-cause step for PR $PR: blocker $BLOCKER_DESC; no fix round charged"
+    echo "started the root-cause step for $K PR $PR: blocker $BLOCKER_DESC"
+    continue
+  fi
+  if [ "$RC" = 9 ]; then
+    # The root-cause step ended twice without a written note: release the lock, clear pending
+    # bookkeeping and restore a released claim, as for a clear failure; the next sweep asks the owner.
+    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
+    lock_claim "$K" || true
+    [ "$CLAIM_LOCKED" = 1 ] && clear_fix_start_update "$K"
+    [ "$CLAIM_LOCKED" = 1 ] && "$SF/bin/claimctl.sh" unlock "$K"
+    "$SF/bin/lock.sh" release "pr-$PR"
+    echo "root-cause step ended twice without a written note for $K PR $PR"
+    log "$K" remediate "root-cause step ended twice without a written note for PR $PR: blocker $BLOCKER_DESC"
     continue
   fi
   if start_rc_unknown "$RC"; then
