@@ -3,6 +3,8 @@
 # Tests bin/worker-report.sh against sample factory.jsonl data (read only, no network).
 D="$(cd "$(dirname "$0")/.." && pwd)"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-worker-report.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
+export FACTORY_USAGE_CLAUDE_DIR="$T/no-claude"
+export FACTORY_USAGE_OPENCODE_DB="$T/no-opencode.db"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 NOW=$(date -u +%FT%TZ)
@@ -54,4 +56,38 @@ if [ "$(id -u)" != 0 ]; then
   ok "an unreadable log exits 2" "[ $rc = 2 ]"
   chmod 600 "$T/unreadable.jsonl"
 fi
+ok "missing sources are named" "echo \"\$OUT\" | grep -q 'token source claude: missing' && echo \"\$OUT\" | grep -q 'token source opencode: missing'"
+ok "no readable source prints tokens not reported" "echo \"\$OUT\" | grep -q 'tokens: not reported' && ! echo \"\$OUT\" | grep -q 'tokens per merged pull request'"
+
+# Token fixtures for the report checks.
+UC="$T/usage-claude"; UDB="$T/usage.db"; UL="$T/usage-log.jsonl"
+mkdir -p "$UC"
+NOW_ISO=$(date -u +%FT%TZ)
+jq -cn --arg t "$NOW_ISO" '{type:"user",sessionId:"s1",timestamp:$t,cwd:"/Users/test/orca/workspaces/repo/dev-1",message:{role:"user",content:[{type:"text",text:"You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\n--dispatch-id ctx_ui --type worker_done"}]}}' > "$UC/s1.jsonl"
+jq -cn --arg t "$NOW_ISO" '{type:"assistant",sessionId:"s1",timestamp:$t,cwd:"/Users/test/orca/workspaces/repo/dev-1",message:{id:"m1",model:"claude-sonnet-5",usage:{input_tokens:1,cache_creation_input_tokens:2,cache_read_input_tokens:3,output_tokens:100}}}' >> "$UC/s1.jsonl"
+sqlite3 "$UDB" "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, model TEXT); CREATE TABLE session_message (session_id TEXT, type TEXT, time_created INTEGER, data TEXT);"
+{
+  echo '{"time":"'$NOW_ISO'","issue":"ENG-1","stage":"dev","event":"worker_start","model":"m1","dispatch":"ctx_ui"}'
+  echo '{"time":"'$NOW_ISO'","issue":"ENG-1","stage":"finish","event":"merged","pr":7}'
+} > "$UL"
+UJ=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$UDB" "$D/bin/worker-report.sh" --json)
+ok "json includes usage document" "echo '$UJ' | jq -e '.usage.complete == true and .usage.totals.total == 106 and .merged_prs == 1' >/dev/null"
+# shellcheck disable=SC2034 # UT is read inside eval
+UT=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$UDB" "$D/bin/worker-report.sh")
+ok "text report prints token lines per merged pull request" "echo \"\$UT\" | grep -q 'tokens per merged pull request: 1 fresh input, 2 cache write, 3 cache read, 100 output, 106 total' && echo \"\$UT\" | grep -q 'dev claude-sonnet-5: 1 fresh input, 2 cache write, 3 cache read, 100 output, 106 total'"
+NOU=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$UDB" "$D/bin/worker-report.sh" --no-usage --json)
+ok "--no-usage leaves usage null" "echo '$NOU' | jq -e '.usage == null' >/dev/null"
+# shellcheck disable=SC2034 # onemiss is read inside eval
+onemiss=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$T/no-db" "$D/bin/worker-report.sh")
+ok "a missing source is named and totals marked incomplete" "echo \"\$onemiss\" | grep -q 'token source opencode: missing' && echo \"\$onemiss\" | grep -q 'incomplete' && echo \"\$onemiss\" | grep -q 'tokens per merged pull request:'"
+echo '{"time":"'$NOW_ISO'","issue":"ENG-2","stage":"dev","event":"worker_start","dispatch":"ctx_none"}' > "$T/nomerge.jsonl"
+# shellcheck disable=SC2034 # NOMERGE is read inside eval
+NOMERGE=$(FACTORY_LOG="$T/nomerge.jsonl" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$UDB" "$D/bin/worker-report.sh" 2>&1)
+ok "token lines print n/a when nothing merged" "echo \"\$NOMERGE\" | grep -q 'tokens per merged pull request: n/a'"
+mkdir -p "$T/failbin"
+cp "$D/bin/worker-report.sh" "$T/failbin/worker-report.sh"; chmod +x "$T/failbin/worker-report.sh"
+printf '#!/bin/bash\nexit 1\n' > "$T/failbin/usage.sh"; chmod +x "$T/failbin/usage.sh"
+rc=0; FAILOUT=$(FACTORY_LOG="$UL" "$T/failbin/worker-report.sh" 2>&1) || rc=$?
+ok "a failing usage.sh keeps the report" "[ $rc = 0 ] && echo \"\$FAILOUT\" | grep -q 'tokens: not reported (usage.sh failed)' && echo \"\$FAILOUT\" | grep -q 'workers per merged pull request: 1'"
+: "$FAILOUT"
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

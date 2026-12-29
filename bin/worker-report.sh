@@ -1,14 +1,18 @@
 #!/bin/bash
-# worker-report.sh [--days N] [--json]
+# worker-report.sh [--days N] [--json] [--no-usage]
 # Reads logs/factory.jsonl and prints workers per merged pull request for the last N days (default 7).
 # Counts event "worker_start" lines per ticket and joins tickets that have an event "merged" line in the window.
 # Cost is summed only over lines that carry a cost field; with none it prints "cost: not reported".
-# Read-only: no files written, no network calls. FACTORY_LOG overrides the log path.
+# Also reads token usage through usage.sh unless --no-usage is given, adding it as .usage in --json.
+# Temporary files are used for the usage document. FACTORY_LOG overrides the log path.
+# Read-only for the log and token records: no network calls and no other files written.
 set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 LOG="${FACTORY_LOG:-$SF/logs/factory.jsonl}"
 DAYS=7
 JSON=0
+NO_USAGE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --days)
@@ -16,7 +20,8 @@ while [ $# -gt 0 ]; do
       DAYS="$2"; shift 2;;
     --days=*) DAYS="${1#--days=}"; shift;;
     --json) JSON=1; shift;;
-    -h|--help) echo "usage: worker-report.sh [--days N] [--json]"; exit 0;;
+    --no-usage) NO_USAGE=1; shift;;
+    -h|--help) echo "usage: worker-report.sh [--days N] [--json] [--no-usage]"; exit 0;;
     *) echo "worker-report: unknown argument: $1" >&2; exit 2;;
   esac
 done
@@ -25,7 +30,26 @@ case "$DAYS" in
 esac
 CUTOFF=$(date -u -v-"${DAYS}"d +%FT%TZ 2>/dev/null || date -u -d "$DAYS days ago" +%FT%TZ)
 
-DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOFF" --argjson days "$DAYS" '
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ofs-worker-report.XXXXXX") || { echo "worker-report: mktemp failed" >&2; exit 2; }
+trap 'rm -rf "$TMP"' EXIT
+USAGE_FILE="$TMP/usage.json"
+USAGE_STATUS=skipped
+if [ "$NO_USAGE" = 0 ]; then
+  if [ -t 2 ]; then echo "reading token records, this can take a minute or two" >&2; fi
+  usage_out=$("$DIR/usage.sh" --days "$DAYS" 2>/dev/null)
+  usage_rc=$?
+  if [ "$usage_rc" = 0 ] && printf '%s\n' "$usage_out" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    printf '%s\n' "$usage_out" > "$USAGE_FILE"
+    USAGE_STATUS=ok
+  else
+    printf 'null\n' > "$USAGE_FILE"
+    USAGE_STATUS=failed
+  fi
+else
+  printf 'null\n' > "$USAGE_FILE"
+fi
+
+DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOFF" --argjson days "$DAYS" --slurpfile usagefile "$USAGE_FILE" '
   [inputs | (fromjson? // empty) | select(type == "object")
    | select((.time | type) == "string" and .time >= $cutoff)] as $all
   | ($all | map(select(.event == "worker_start" and .issue != null))) as $w
@@ -43,10 +67,38 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
      tickets:$per,
      unmerged_workers:(($w | length) - $mw),
      by_stage:($w | group_by(.stage) | map({stage:.[0].stage, workers:length})),
-     cost:{reported_lines:($c | length), total:(if ($c | length) == 0 then null else ($c | map(.cost) | add) end)}}') || { echo "worker-report: jq failed" >&2; exit 2; }
+     cost:{reported_lines:($c | length), total:(if ($c | length) == 0 then null else ($c | map(.cost) | add) end)},
+     usage:($usagefile[0] // null)}') || { echo "worker-report: jq failed" >&2; exit 2; }
 
 if [ "$JSON" = 1 ]; then echo "$DATA"; exit 0; fi
-echo "$DATA" | jq -r '
+echo "$DATA" | jq -r --arg usage_status "$USAGE_STATUS" '
+  def tok: "\(.fresh_input) fresh input, \(.cache_write) cache write, \(.cache_read) cache read, \(.output) output, \(.total) total";
+  def sources_not_ok($u):
+    $u.sources[]? | select(.status != "ok")
+    | "token source \(.name): \(.status)\(if .message != null then " - " + .message else "" end)";
+  def usage_lines($u):
+    if $u == null or $u.totals == null then
+      (sources_not_ok($u)), "tokens: not reported"
+    else
+      (sources_not_ok($u)),
+      (if $u.complete then empty else "token totals: incomplete" end),
+      (if $u.per_merged_pr == null then
+         "tokens per merged pull request: n/a (no merged changes)",
+         "tokens per merged pull request by stage and model: n/a (no merged changes)",
+         "tokens per merged pull request not merged: n/a (no merged changes)",
+         "tokens per merged pull request Factory Lead: n/a (no merged changes)",
+         "tokens per merged pull request unmatched: n/a (no merged changes)"
+       else
+         "tokens per merged pull request: \($u.per_merged_pr.all | tok)",
+         "tokens per merged pull request by stage and model:",
+         ($u.rows[] | select(.group == "merged") | "  \(.stage) \(.model): \(. | tok)"),
+         "tokens per merged pull request not merged: \($u.per_merged_pr.not_merged | tok)",
+         "tokens per merged pull request Factory Lead: \($u.per_merged_pr.coordination | tok)",
+         "tokens per merged pull request unmatched: \($u.per_merged_pr.unmatched | tok)"
+       end),
+      (if ($u.unmatched | length) > 0 then "unmatched usage:" else empty end),
+      ($u.unmatched[]? | "  \(.reason) \(.place): \(.total) tokens")
+    end;
   "Worker report, last \(.days) days",
   "workers started: \(.workers_total)",
   "merged tickets: \(.merged_tickets) (pull requests: \(.merged_prs))",
@@ -57,4 +109,7 @@ echo "$DATA" | jq -r '
   (.tickets[] | "  \(.issue): \(.workers) workers, PR \(.prs | map(tostring) | join(","))"),
   (if (.by_stage | length) > 0 then "by stage:" else empty end),
   (.by_stage[] | "  \(.stage): \(.workers)"),
-  (if .cost.total == null then "cost: not reported" else "cost: \(.cost.total) over \(.cost.reported_lines) lines" end)' || { echo "worker-report: jq failed" >&2; exit 2; }
+  (if .cost.total == null then "cost: not reported" else "cost: \(.cost.total) over \(.cost.reported_lines) lines" end),
+  (if $usage_status == "failed" then "tokens: not reported (usage.sh failed)"
+   elif $usage_status == "skipped" then empty
+   else usage_lines(.usage) end)' || { echo "worker-report: jq failed" >&2; exit 2; }
