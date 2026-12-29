@@ -28,8 +28,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$DAYS" in
-  ''|*[!0-9]*|0) echo "usage: --days must be a positive integer" >&2; exit 2;;
+  ''|*[!0-9]*) echo "usage: --days must be a positive integer" >&2; exit 2;;
 esac
+DAYS=$((10#$DAYS))
+if [ "$DAYS" -le 0 ]; then
+  echo "usage: --days must be a positive integer" >&2
+  exit 2
+fi
 
 command -v jq >/dev/null 2>&1 || { echo "usage: jq not found" >&2; exit 2; }
 
