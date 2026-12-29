@@ -3551,6 +3551,7 @@ ok "A1 the later rerun after the direct merge counts in attempts and does not co
 
 echo "--- DEV-757 review fix F14: a direct merge run folds a journaled clash record before spending it"
 hand_clash_claim
+jq '.attempts=2' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
 cp "$SFT/bin/run.sh" "$T/run.sh.real-f14"
 cat > "$SFT/bin/run.sh" <<'EOS'
@@ -3564,12 +3565,12 @@ chmod +x "$SFT/bin/run.sh"
 rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 "$SFT/bin/lock.sh" release "claim-test-app-ENG-1" >/dev/null 2>&1 || true
 mv "$SFT/bin/run.sh.real-f14" "$T/run.sh.real-f14"; cp "$T/run.sh.real-f14" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
-ok "F14 setup: busy claim lock after the clash review start journals the clash record" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && [ \$(grep -rl '\"lastFixRoundKind\":\"clash\"' '$SFT/state/claims/test-app/ENG-1/pending-updates' 2>/dev/null | wc -l | tr -d ' ') -ge 1 ] && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+ok "F14 setup: busy claim lock after the clash review start journals the clash record" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && [ \$(grep -rl '\"lastFixRoundKind\":\"clash\"' '$SFT/state/claims/test-app/ENG-1/pending-updates' 2>/dev/null | wc -l | tr -d ' ') -ge 1 ] && jq -e '.stage==\"review\" and .attempts==2 and .clashRounds==1' '$F' >/dev/null"
 post_review_verdict worker
 ok "F14 setup: the real verdict approves the head while the journal still waits" "jq -e '.reviewApproved==true and .reviewPostedHead==\"def456\"' '$F' >/dev/null"
 reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 DRY_MERGE=1 "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/direct-merge-f14" 2>&1 || true
-ok "F14 direct merge folds the journal, counts the clash round once and spends the record" "jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null && ! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+ok "F14 direct merge folds the journal, counts the clash round once and spends the record" "jq -e '.attempts==2 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null && ! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
 cp "$SFT/bin/merge.sh" "$T/merge.sh.real-f14"
 cat > "$SFT/bin/merge.sh" <<'EOS'
 #!/bin/bash
@@ -3581,7 +3582,7 @@ reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-f14" 2>&1; rrc=$?
 for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
 cp "$T/merge.sh.real-f14" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
-ok "F14 after the direct merge the next rerun counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-f14' && ! grep -q 'released ENG-1' '$T/log/recover-f14' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+ok "F14 after the direct merge the next rerun counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-f14' && ! grep -q 'released ENG-1' '$T/log/recover-f14' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 
 echo "--- DEV-757 round 3 F10: a new owner approval after a busy start is accepted; an old approval is not"
 cp "$SFT/bin/run.sh" "$T/run.sh.real-f10"
