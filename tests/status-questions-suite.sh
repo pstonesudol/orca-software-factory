@@ -144,9 +144,9 @@ put_show() { put "show-$1" "$2"; }
 mark_fail() { : > "$STUB_Q_DIR/$1.fail"; }
 mark_sleep() { printf '%s\n' "$2" > "$STUB_Q_DIR/$1.sleep"; }
 paired() { [ -f "$STUB_PAIR_DIR/$1.saw-$2" ] && [ -f "$STUB_PAIR_DIR/$2.saw-$1" ]; }
-no_wait_out() {
+no_wait_out() { # TAG_A TAG_B: neither read of this pair waited out
   local f
-  for f in "$STUB_PAIR_DIR"/*.waited-out; do
+  for f in "$STUB_PAIR_DIR/$1.waited-out" "$STUB_PAIR_DIR/$2.waited-out"; do
     if [ -f "$f" ]; then return 1; fi
   done
   return 0
@@ -720,8 +720,8 @@ STUB_Q_LIST_PAIR=worker STUB_Q_WORKER_PAIR=page1 STUB_Q_SHOW_PAIR=runs STUB_Q_RU
 end_s=$(date +%s); elapsed=$((end_s - start_s))
 ok "overlap: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "overlap: worker-show, cursor page, show and automations runs were all called" "grep -q '^orca orchestration worker-show --dispatch disp-940 --json --full$' '$STUB_LOG' && grep -q '^orca bot item list --bot Factory Lead --status needs-you --limit 50 --json --cursor c2$' '$STUB_LOG' && grep -q '^orca bot item show ov1 --json$' '$STUB_LOG' && grep -q '^orca automations runs --id q-intake --limit 1 --json$' '$STUB_LOG'"
-ok "overlap: the card page read and the per-claim worker read each recorded the other in flight" "paired page1 worker && no_wait_out"
-ok "overlap: the card show read and the automations runs read each recorded the other in flight" "paired show-ov1 runs && no_wait_out"
+ok "overlap: the card page read and the per-claim worker read each recorded the other in flight" "paired page1 worker && no_wait_out page1 worker"
+ok "overlap: the card show read and the automations runs read each recorded the other in flight" "paired show-ov1 runs && no_wait_out show-ov1 runs"
 ok "overlap: the command finishes under the 45 second hang guard" "[ $elapsed -lt 45 ]"
 okj "overlap: the card is kept with null since because its show failed" '.questions | length == 1 and .[0].number == 1 and .[0].since == null' "$T/log/out"
 okj "overlap: orca-questions stays ok after a failed show" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
@@ -739,7 +739,7 @@ STUB_Q_SHOW_PAIR=needs STUB_Q_NEEDS_PAIR=show-ov2 FACTORY_STATUS_QUESTIONS_TIMEO
 end_s=$(date +%s); elapsed=$((end_s - start_s))
 ok "remote overlap: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "remote overlap: Linear list-issues and card show were both called" "grep -q '^orca linear list-issues --team Test Team --label needs-human --state open --limit 50 --json$' '$STUB_LOG' && grep -q '^orca bot item show ov2 --json$' '$STUB_LOG'"
-ok "remote overlap: the remote Linear read and the card show each recorded the other in flight" "paired needs show-ov2 && no_wait_out"
+ok "remote overlap: the remote Linear read and the card show each recorded the other in flight" "paired needs show-ov2 && no_wait_out needs show-ov2"
 ok "remote overlap: the command finishes under the 45 second hang guard" "[ $elapsed -lt 45 ]"
 okj "remote overlap: the card is kept with null since and orca-questions stays ok" '(.questions | length == 1 and .[0].number == 1 and .[0].since == null) and ((.sources | map(select(.name == "orca-questions")) | .[0].state) == "ok")' "$T/log/out"
 
