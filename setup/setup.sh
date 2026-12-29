@@ -205,6 +205,11 @@ check_state_file() { # sets STATE_BAD, STATE_REASON and STATE_NEXT; a missing fi
     STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
     return 0
   fi
+  if [ -e "$SF/state" ] && [ ! -d "$SF/state" ]; then
+    STATE_BAD=1; STATE_REASON="its folder ${SF}/state is not a directory"
+    STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
+    return 0
+  fi
   if [ -d "$SF/state" ] && { [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ] || [ ! -w "$SF/state" ]; }; then
     STATE_BAD=1; STATE_REASON="setup cannot read or write inside its folder ${SF}/state"
     STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."

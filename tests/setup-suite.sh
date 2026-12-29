@@ -1328,6 +1328,13 @@ if [ "$(id -u)" != 0 ]; then
   ok "a state folder without access is unusable before any action and names the folder" '[ "$rc" = 1 ] && grep -qF "setup cannot read or write inside its folder $SFT/state" "$T/statefoldernoperm.out" && grep -qF "next: make $SFT/state a real directory that setup can read and write" "$T/statefoldernoperm.out" && grep -q "^4\. Models: unknown" "$T/statefoldernoperm.out" && grep -q "^5\. Automations: unknown" "$T/statefoldernoperm.out" && grep -q "^6\. First dry run: unknown" "$T/statefoldernoperm.out" && no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && allowed_calls && policy_same'
 fi
 
+new_home statepathfile; steps123_done; set_policy_models
+rm -rf "$SFT/state"
+printf 'not a directory\n' > "$SFT/state"
+cp "$SFT/state" "$T/statepathfile.before"
+rc=$(run_setup "$T/statepathfile.out" --yes --offline)
+ok "a state path that is a regular file is unusable before any action in steps 4 to 6" '[ "$rc" = 1 ] && grep -qF "cannot use state file $SFT/state/setup.json" "$T/statepathfile.out" && grep -qF "its folder $SFT/state is not a directory" "$T/statepathfile.out" && grep -qF "next: make $SFT/state a real directory that setup can read and write" "$T/statepathfile.out" && grep -q "^4\. Models: unknown" "$T/statepathfile.out" && grep -q "^5\. Automations: unknown" "$T/statepathfile.out" && grep -q "^6\. First dry run: unknown" "$T/statepathfile.out" && no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && [ -f "$SFT/state" ] && [ ! -d "$SFT/state" ] && cmp -s "$T/statepathfile.before" "$SFT/state" && allowed_calls && policy_same'
+
 for field in models automations dryRun; do
   new_home "statebadtype-$field"; steps123_done; set_policy_models
   mkdir -p "$SFT/state"
