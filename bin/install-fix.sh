@@ -7,19 +7,22 @@
 # PR (the PR URL appears in the Linear issue's attachments). The approved head SHA is recorded under
 # state/install-approvals/<TICKET>.json and a different head is refused.
 # Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
-# idea claim is active, or while any merge-queue-<slug> (or legacy merge-queue), e2e, settings or per-PR lock is held. Also re-checks claims and locks
-# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, merge-queue-<slug>, e2e,
-# settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, and an acquire re-checks
-# the install lock after creating its directory so it yields if an install started in between.
+# idea claim is active, while any merge-queue-<slug> (or legacy merge-queue), e2e, settings or per-PR lock is held, or
+# while any recorded factory script in state/running is running. Also re-checks claims, locks and running scripts
+# immediately before setup/init.sh upgrade. A running script refusal before any file changes exits 1, names the script,
+# prints no failed upgrade or rollback, and leaves no install backup. claimctl.sh claim, the intake sweep and new
+# pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while
+# the install lock is held, and an acquire re-checks the install lock after creating its directory so it yields if an
+# install started in between.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
 # The fix may change only files the installer owns (template files that install into the live factory and ofs/ docs).
 # Every install backs up every changed live and snapshot file plus snapshot/manifest.json to backups/install-<UTC-stamp>/,
 # re-renders only the fix through setup/init.sh upgrade, runs the template test suites and the local checks, dry-runs the
 # sweeps and prechecks, and rolls back on any failure. The backup path and the one-line rollback command are printed.
 set -u
-HERE="$(cd "$(dirname "$0")/.." && pwd)"
+HERE="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)"
 TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
 ARG="${1:-}"
 case "$ARG" in
   -h|--help) usage; exit 0;;
@@ -39,6 +42,7 @@ for c in jq git gh orca sed; do command -v "$c" >/dev/null 2>&1 || die "missing 
 # shellcheck disable=SC2034 # read by bin/forge.sh
 FORGE_READONLY=1
 . "$HERE/bin/forge.sh" || die "cannot load bin/forge.sh"
+. "$HERE/setup/lib-running.sh" || die "cannot load setup/lib-running.sh"
 resolve_repo() {
   local url="" repo="${INSTALL_REPO:-}"
   if [ -z "$repo" ]; then
@@ -364,6 +368,16 @@ while IFS= read -r path; do
 done <<< "$CHANGED"
 [ "${#DST_LIST[@]}" -gt 0 ] || refuse "the fix changes no installable template files"
 
+# ---- Running script gate: refuse while any recorded factory script is running, before the first write ----
+scan_root="$TARGET/snapshot"
+for dst in "${DST_LIST[@]}"; do
+  if [ "$dst" = "bin/lib.sh" ]; then scan_root="$HERE"; break; fi
+done
+scan_running_work "$TARGET" "$scan_root" 0
+if [ -n "${RUNNING_NAMES:-}" ]; then
+  refuse "running work found: $RUNNING_NAMES; nothing was changed, run the install again when it has finished"
+fi
+
 # ---- Approval record: bind the approved ticket and PR/commit to one head SHA ----
 APPR_DIR="$TARGET/state/install-approvals"
 APPR_FILE="$APPR_DIR/$TICKET.json"
@@ -434,6 +448,10 @@ fail_install() { # REASON
   echo "Rollback: $ROLLBACK_CMD"
   exit 1
 }
+refuse_unchanged() { # REASON: delete only this run's backup and refuse with no rollback
+  if [ -n "${BK:-}" ]; then rm -rf "$BK" 2>/dev/null || true; fi
+  refuse "$1; no factory file was changed, run the install again when it has finished"
+}
 
 # ---- 5. Apply only the chosen files through the DEV-195 upgrade path ----
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sf-install-fix.XXXXXX") || fail_install "could not create a temp folder"
@@ -497,7 +515,7 @@ for i in "${!DST_LIST[@]}"; do
   if [ "${EXE_LIST[$i]}" = 1 ]; then chmod +x "$STAGE/$src_stage"; else chmod 644 "$STAGE/$src_stage"; fi
 done
 UPGRADE_ALLOW=$(printf '%s\n' "${DST_LIST[@]}")
-if PROBLEM=$(safety_problem); then fail_install "$PROBLEM"; fi
+if PROBLEM=$(safety_problem); then refuse_unchanged "$PROBLEM"; fi
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-before" || true
 UP_OUT=$(SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" SF_UPGRADE_INSTALL_LOCK_OWNER="$INSTALL_LOCK_OWNER" bash "$STAGE/setup/init.sh" upgrade 2>&1)
 UP_RC=$?
@@ -508,6 +526,10 @@ while IFS= read -r d; do
 done < "$WORK/up-after"
 if [ "$UP_RC" != 0 ]; then
   printf '%s\n' "$UP_OUT" >&2
+  if [ "$UP_RC" = 3 ] && printf '%s\n' "$UP_OUT" | grep -q 'refusing: running work found'; then
+    RUN_NAMES=$(printf '%s\n' "$UP_OUT" | sed -n 's/^refusing: running work found; upgrade will not run while work is running: //p' | tail -n 1)
+    refuse_unchanged "running work found: ${RUN_NAMES:-unknown}"
+  fi
   fail_install "upgrade failed (exit $UP_RC)"
 fi
 printf '%s\n' "$UP_OUT" | sed '/^$/d'
