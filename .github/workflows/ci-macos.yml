@@ -41,9 +41,9 @@ jobs:
     if: "github.event.label.name == 'ci: macos' || github.event_name == 'push'"
     needs: [pending]
     runs-on: macos-latest
-    # With the merge-batch suites, each of the four groups takes 27 to 36 minutes on macos-latest (group 4 took
-    # 35.4 minutes in run 52152559222). This job limit is the backstop; the shard step owns the test time limit
-    # (50 minutes) and the remaining 5 minutes stay as margin for checkout and syntax check.
+    # Each group runs two suites at a time through scripts/run-suites.sh, with a 25 minute limit per suite.
+    # This job limit is the backstop; the shard step owns the test time limit (50 minutes) and the remaining
+    # 5 minutes stay as margin for checkout and syntax check.
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -65,18 +65,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -eo pipefail
-          plan="$(bash scripts/shard-suites.sh --shards 4 "$SHARD")"
-          if [ -z "$plan" ]; then
-            echo "no test suites planned for shard $SHARD" >&2
-            exit 1
-          fi
-          failed=0
-          while IFS= read -r s; do
-            [ -n "$s" ] || continue
-            echo "==> $s"
-            bash "$s" || { echo "FAILED: $s"; failed=1; }
-          done <<< "$plan"
-          exit "$failed"
+          bash scripts/run-suites.sh --shards 4 --jobs 2 \
+            --weights tests/suite-weights-macos.tsv "$SHARD"
   report:
     name: macOS report
     # Never report for a cancelled run: a relabel on the same head cancels the earlier run through the concurrency

@@ -528,6 +528,61 @@ make_detached_ws score-test-app-105-1050 || exit 2
 run_cleanup --pending
 ok "pending exits 1 when the scoring leftover is young" "[ $rc = 1 ] && [ ! -s '$STUB_LOG' ]"
 
+echo "--- F7: cleanup --dry and --pending check the replacement marker and leave no record behind"
+for arg in --dry --pending; do
+  reset_fixtures
+  jq -nc --arg owner "orca-factory-update:999" --arg setAt "$(date -u +%FT%TZ)" --arg target "$SF" \
+    '{owner:$owner,setAt:$setAt,target:$target}' > "$SF/state/replacing.json"
+  rm -f "$SF/state/running"/*.json
+  out=$(FACTORY_RESTART_COUNT=2 "$CLEANUP" "$arg" 2>&1); rc=$?
+  ok "cleanup $arg is stopped with exit 75 while the replacement marker is live" "[ $rc = 75 ] && printf '%s\n' '$out' | grep -q 'files at .* are still being replaced'"
+  ok "cleanup $arg removes its running record before exiting 75 on the live marker" "[ -z \"\$(find '$SF/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+  ok "cleanup $arg leaves the replacement marker alone" "[ -f '$SF/state/replacing.json' ]"
+  rm -f "$SF/state/replacing.json"
+done
+reset_fixtures
+jq -nc --arg owner "orca-factory-update:999" --arg setAt "$(date -u +%FT%TZ)" --arg target "$SF" \
+  '{owner:$owner,setAt:$setAt,target:$target}' > "$SF/state/replacing.json"
+( sleep 0.5; rm -f "$SF/state/replacing.json" ) &
+remover=$!
+"$CLEANUP" --dry >"$T/cleanup-marker-wait.out" 2>&1 &
+pid=$!
+sleep 0.2
+ok "cleanup --dry waits for the marker and restarts after it clears" "kill -0 '$pid' 2>/dev/null && [ ! -s '$T/cleanup-marker-wait.out' ]"
+wait "$pid"; rc=$?
+wait "$remover" 2>/dev/null || true
+ok "cleanup --dry finishes with exit 0 after the marker clears and leaves no running record" "[ $rc = 0 ] && [ -z \"\$(find '$SF/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+
+echo "--- F7b: cleanup --dry and --pending write a running record like every other script"
+REAL_JQ=$(command -v jq)
+mkdir -p "$T/hookjq"
+cat > "$T/hookjq/jq" <<EOF
+#!/bin/bash
+n=0
+[ -f "$T/jqcount" ] && n=\$(cat "$T/jqcount")
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/jqcount"
+if [ "\$n" = 2 ]; then
+  : > "$T/jqhooked"
+  i=0
+  while [ ! -f "$T/jqrelease" ] && [ "\$i" -lt 200 ]; do sleep 0.05; i=\$((i+1)); done
+fi
+exec "$REAL_JQ" "\$@"
+EOF
+chmod +x "$T/hookjq/jq"
+for arg in --dry --pending; do
+  reset_fixtures
+  rm -f "$SF/state/running"/*.json "$T/jqcount" "$T/jqhooked" "$T/jqrelease"
+  PATH="$T/hookjq:$PATH" "$CLEANUP" "$arg" >"$T/cleanup-record-$arg.out" 2>&1 &
+  rpid=$!
+  i=0; while [ ! -f "$T/jqhooked" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+  rec="$SF/state/running/$rpid.json"
+  ok "cleanup $arg writes its running record while it runs" "[ -f '$rec' ] && jq -e --argjson pid '$rpid' '.pid==\$pid and .script==\"cleanup.sh\" and (.startedAt|length)>0' '$rec' >/dev/null"
+  : > "$T/jqrelease"
+  wait "$rpid"; rc=$?
+  ok "cleanup $arg finishes and removes its running record" "[ $rc != 2 ] && [ ! -e '$rec' ] && [ -z \"\$(find '$SF/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+done
+
 echo "--- AC11: precheck-health wakes on pending cleanup"
 reset_fixtures
 jq '.enabled=true' "$SF/intake-policy.json" > "$SF/intake-policy.json.tmp" && mv "$SF/intake-policy.json.tmp" "$SF/intake-policy.json"

@@ -1,10 +1,13 @@
 #!/bin/bash
 # setup/setup.sh [--dry-run] [--yes] [--sf DIR] [--offline] [-h|--help]
 # Guided first-time setup after orca-factory install: checks Linear labels, Orca bots and bot instructions,
-# offers the optional dashboard plugin without approving or updating it, does the parts it can after a yes and reports what is left.
-# It never sets enabled or turns on merging, never calls orca bot create or orca bot set, and never reads a token or Orca's private database.
+# sets bot models from the policy, creates missing scheduled sweeps and runs the first dry run, each only after a yes
+# (the approval sweep is created only after its own question at a terminal, never by --yes),
+# offers the optional dashboard plugin without approving or updating it, and reports what is left.
+# It never calls orca bot create, never sets enabled or turns on merging, and never reads a token or Orca's private database.
+# It calls orca bot set, orca automations create and the installed dry-run scripts only after a yes.
 #   --dry-run   print the steps and what it would do, prompt for nothing and write nothing
-#   --yes       accept the yes/no prompts (never replaces changed bot instructions)
+#   --yes       accept the yes/no prompts (never replaces changed bot instructions and never creates the Factory approval sweep)
 #   --sf DIR    use another install folder (default ~/.orca/software-factory)
 #   --offline   pass --offline to setup/doctor.sh at the end
 # Exit 0 = every step is done and setup/doctor.sh passes, 1 = anything is left (including unknown or a doctor FAIL), 2 = usage error or unreadable install.
@@ -20,7 +23,7 @@ CAN_PROMPT=0
 if [ -t 0 ]; then CAN_PROMPT=1; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DRY=0; YES=0; OFFLINE=0; SF="$HOME/.orca/software-factory"
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift;;
@@ -49,8 +52,25 @@ ro_orca() {
     "bot list"|"bot list --json") orca "$@";;
     "linear team labels --team "*" --json") orca "$@";;
     "plugin list --json") orca "$@";;
+    "automations list --json") orca "$@";;
     *) echo "setup: blocked orca call: $*" >&2; return 99;;
   esac
+}
+
+# ---- write allow-list: only the two exact shapes setup may call after a yes ----
+rw_orca() {
+  local argc=$#
+  if [ "${1:-}" = bot ] && [ "${2:-}" = set ] && [ "$argc" = 8 ] && [ "${3:-}" = --bot ] && [ "${5:-}" = --agent ] && [ "${7:-}" = --model ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ]; then
+    orca "$@"; return $?
+  fi
+  if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 16 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ]; then
+    orca "$@"; return $?
+  fi
+  if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 18 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --precheck ] && [ "${17:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ] && [ -n "${18:-}" ]; then
+    orca "$@"; return $?
+  fi
+  echo "setup: blocked orca call: $*" >&2
+  return 99
 }
 
 TEAMS=""; TEAMS_OK=0
@@ -64,6 +84,10 @@ INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; INSTR_SYMLINK=""
 INSTR_PLACEHOLDER_FILL=""; INSTR_PLACEHOLDER_KEEP=""; INSTR_PLACEHOLDER_NEXT=""
 MATCHED=""; FOLDER_NOTES=""; FOLDER_STRAY=""; AMBIG_ROLES=""
 DASH_STATUS=""; DASH_VERSION=""; DASH_OUT=""; DASH_RC=""
+MODELS_STATUS=""; MODELS_NEXT=""; MODELS_ROWS=""; MODELS_SETTABLE=""
+MODELS_UNKNOWN_ROLES=""; MODELS_UNFILLED_KEYS=""; MODELS_STALE_ROLES=""; MODELS_MISSING_RECORDS=""; MODELS_FAILED=""
+AUT_STATUS=""; AUT_NEXT=""; AUT_NAMES=""; AUT_OK=0; AUT_ERR=""; AUT_MISSING=""
+DRY_STATUS=""; DRY_NEXT=""; DRY_BAD_SCRIPTS=""
 
 # Pick the stat form once: GNU stat reads -f as file system status, so -f cannot be tried first.
 if stat -c '%a' / >/dev/null 2>&1; then STAT_MODE=gnu; else STAT_MODE=bsd; fi
@@ -167,6 +191,111 @@ backup_soul() { # FILE FOLDER -> copy to backups/setup-<stamp>/<folder>/SOUL.md,
   return 0
 }
 
+# ---- shared state, policy and agent/model helpers ----
+bare_sf_default() { [ "${SF%/}" = "${HOME%/}/.orca/software-factory" ]; }
+STATE_FILE="$SF/state/setup.json"
+STATE_BAD=0; STATE_REASON=""; STATE_NEXT=""
+state_timestamp() { date -u +%FT%TZ; }
+check_state_file() { # sets STATE_BAD, STATE_REASON and STATE_NEXT; a missing file counts as empty
+  local bad_type
+  STATE_BAD=0; STATE_REASON=""
+  STATE_NEXT="make ${STATE_FILE} a readable JSON object (or move it aside), then run setup again."
+  if [ -L "$SF/state" ]; then
+    STATE_BAD=1; STATE_REASON="its folder ${SF}/state is a symlink, so setup will not read or write through it"
+    STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
+    return 0
+  fi
+  if [ -e "$SF/state" ] && [ ! -d "$SF/state" ]; then
+    STATE_BAD=1; STATE_REASON="its folder ${SF}/state is not a directory"
+    STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
+    return 0
+  fi
+  if [ -d "$SF/state" ] && { [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ] || [ ! -w "$SF/state" ]; }; then
+    STATE_BAD=1; STATE_REASON="setup cannot read or write inside its folder ${SF}/state"
+    STATE_NEXT="make ${SF}/state a real directory that setup can read and write (or move it aside), then run setup again."
+    return 0
+  fi
+  if [ -L "$STATE_FILE" ]; then
+    STATE_BAD=1; STATE_REASON="it is a symlink, so setup will not read or write through it"
+    return 0
+  fi
+  if [ ! -e "$STATE_FILE" ]; then
+    return 0
+  fi
+  if [ ! -f "$STATE_FILE" ] || [ ! -r "$STATE_FILE" ]; then
+    STATE_BAD=1; STATE_REASON="it is not a readable regular file"
+    return 0
+  fi
+  if ! jq -e 'type == "object"' "$STATE_FILE" >/dev/null 2>&1; then
+    if jq -e . "$STATE_FILE" >/dev/null 2>&1; then
+      STATE_BAD=1; STATE_REASON="it is valid JSON but not a JSON object"
+    else
+      STATE_BAD=1; STATE_REASON="it is not valid JSON"
+    fi
+    return 0
+  fi
+  if ! bad_type=$(jq -r '. as $o | ["models","automations","dryRun"] | map(select(($o[.] != null) and (($o[.] | type) != "object"))) | first // empty' "$STATE_FILE" 2>/dev/null); then
+    STATE_BAD=1; STATE_REASON="it is not valid JSON"
+    return 0
+  fi
+  if [ -n "$bad_type" ]; then
+    STATE_BAD=1; STATE_REASON="its ${bad_type} field is not a JSON object"
+    STATE_NEXT="make the models, automations and dryRun fields in ${STATE_FILE} JSON objects (or move it aside), then run setup again."
+    return 0
+  fi
+  return 0
+}
+read_state() { # print the recorded state object; {} when missing; never rewrites or repairs the file
+  local out
+  if [ "$STATE_BAD" = 1 ] || [ -L "$STATE_FILE" ] || [ ! -f "$STATE_FILE" ] || [ ! -r "$STATE_FILE" ]; then
+    printf '{}\n'
+    return 0
+  fi
+  if out=$(jq -c 'if type == "object" then . else empty end' "$STATE_FILE" 2>/dev/null) && [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  else
+    printf '{}\n'
+  fi
+  return 0
+}
+write_state_key() { # JQ_PATH JSON_VALUE
+  local path=$1 val=$2 base merged tmp newmode
+  [ "$DRY" = 1 ] && return 1
+  check_state_file
+  [ "$STATE_BAD" = 1 ] && return 1
+  if [ -L "$STATE_FILE" ] || [ -L "$SF/state" ]; then return 1; fi
+  mkdir -p "$SF/state" || return 1
+  base=$(read_state) || base='{}'
+  if ! merged=$(printf '%s' "$base" | jq --argjson v "$val" ".version = 1 | .${path} = \$v" 2>/dev/null); then return 1; fi
+  newmode=$(new_file_mode) || return 1
+  tmp=$(mktemp "${SF}/state/.setup.json.XXXXXX") || return 1
+  TMP_FILE="$tmp"
+  if ! printf '%s\n' "$merged" > "$tmp"; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
+  if ! chmod "$newmode" "$tmp" 2>/dev/null; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
+  if ! mv -f "$tmp" "$STATE_FILE"; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
+  TMP_FILE=""
+  return 0
+}
+policy_model() { # POLICY_KEY -> first filled model id; 1 when missing, empty or a placeholder
+  local key=$1 val
+  val=$(jq -r --arg k "$key" '
+    (.models // {}) as $m
+    | ($m[$k] // null)
+    | if type == "array" and length > 0 and (.[0] | type) == "string" and ((.[0] | length) > 0) then .[0] else empty end
+  ' "$P" 2>/dev/null) || return 1
+  [ -n "$val" ] || return 1
+  case "$val" in
+    *'<'*'>'*) return 1;;
+  esac
+  printf '%s\n' "$val"
+  return 0
+}
+agent_for_model() { # POLICY_ENTRY -> sets AFM_AGENT and AFM_MODEL
+  case "$1" in
+    claude/*) AFM_AGENT="claude"; AFM_MODEL="${1#claude/}";;
+    *) AFM_AGENT="opencode"; AFM_MODEL="$1";;
+  esac
+}
 role_slug() {
   case "$1" in
     "Factory Lead") echo factory-lead;;
@@ -793,6 +922,524 @@ run_step_instructions() {
   eval_instructions
 }
 
+# ---- step 4: models ----
+policy_key_for_role() {
+  case "$1" in
+    "Factory Lead") printf '%s\n' factory-lead;;
+    "Architect") printf '%s\n' architect;;
+    "Spec Validator") printf '%s\n' spec-validator;;
+    "Developer") printf '%s\n' developer;;
+    "QA Validator") printf '%s\n' qa-validator;;
+    "PR Maintenance") printf '%s\n' pr-maintenance;;
+    "Code Reviewer") printf '%s\n' code-reviewer;;
+    "Lightweight Triage") printf '%s\n' triage;;
+    "Complex Escalation") printf '%s\n' escalation;;
+    *) return 1;;
+  esac
+}
+eval_models() {
+  local role key count bot_id entry agent model rec has agent_rec model_rec rec_bot state
+  MODELS_ROWS=""; MODELS_SETTABLE=""
+  MODELS_UNKNOWN_ROLES=""; MODELS_UNFILLED_KEYS=""; MODELS_STALE_ROLES=""; MODELS_MISSING_RECORDS=""
+  if ! bare_sf_default; then
+    MODELS_STATUS="unknown"
+    MODELS_NEXT="run setup against ~/.orca/software-factory to set the bot models"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    MODELS_STATUS="unknown"
+    MODELS_NEXT="fix or move ${STATE_FILE}, then run setup again"
+    return 0
+  fi
+  for role in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation"; do
+    key=$(policy_key_for_role "$role") || continue
+    count="0"; bot_id=""
+    if [ "$BOTS_OK" = 1 ]; then
+      count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v n="$role" '$2 == n { c++ } END { print c + 0 }') || count="err"
+      if [ "$count" = 1 ]; then
+        bot_id=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v n="$role" '$2 == n { print $1; exit }') || bot_id=""
+      fi
+    fi
+    if [ "$BOTS_OK" != 1 ] || [ "$count" != 1 ] || [ -z "$bot_id" ]; then
+      MODELS_UNKNOWN_ROLES="${MODELS_UNKNOWN_ROLES}${role}"$'\n'
+      MODELS_ROWS="${MODELS_ROWS}bot_unknown|${role}|${key}|||||"$'\n'
+      continue
+    fi
+    if ! entry=$(policy_model "$key"); then
+      MODELS_UNFILLED_KEYS="${MODELS_UNFILLED_KEYS}${key}"$'\n'
+      MODELS_ROWS="${MODELS_ROWS}unfilled|${role}|${key}|||||"$'\n'
+      continue
+    fi
+    agent_for_model "$entry"; agent="$AFM_AGENT"; model="$AFM_MODEL"
+    rec=$(read_state | jq -c --arg k "$key" '.models[$k] // null' 2>/dev/null) || rec="null"
+    has=$(printf '%s' "$rec" | jq -r 'if type == "object" and (.agent | type) == "string" and (.model | type) == "string" and ((.agent | length) > 0) and ((.model | length) > 0) then "yes" else "no" end' 2>/dev/null) || has="no"
+    rec_bot=$(printf '%s' "$rec" | jq -r 'if type == "object" and (.botId | type) == "string" then .botId else empty end' 2>/dev/null) || rec_bot=""
+    agent_rec=""; model_rec=""
+    if [ "$has" = yes ]; then
+      agent_rec=$(printf '%s' "$rec" | jq -r '.agent' 2>/dev/null) || agent_rec=""
+      model_rec=$(printf '%s' "$rec" | jq -r '.model' 2>/dev/null) || model_rec=""
+    fi
+    if [ "$has" != yes ] || [ -z "$rec_bot" ] || [ "$rec_bot" != "$bot_id" ]; then
+      if printf '%s\n' "$MODELS_FAILED" | grep -qxF -- "$role"; then
+        state="failed"
+        MODELS_STALE_ROLES="${MODELS_STALE_ROLES}${role}"$'\n'
+        MODELS_ROWS="${MODELS_ROWS}${state}|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
+      else
+        state="record_unknown"
+        MODELS_MISSING_RECORDS="${MODELS_MISSING_RECORDS}${role}"$'\n'
+        MODELS_SETTABLE="${MODELS_SETTABLE}${role}|${key}|${agent}|${model}|${bot_id}"$'\n'
+        MODELS_ROWS="${MODELS_ROWS}${state}|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
+      fi
+      continue
+    fi
+    if [ "$agent_rec" = "$agent" ] && [ "$model_rec" = "$model" ]; then
+      MODELS_ROWS="${MODELS_ROWS}done|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
+    else
+      MODELS_STALE_ROLES="${MODELS_STALE_ROLES}${role}"$'\n'
+      MODELS_SETTABLE="${MODELS_SETTABLE}${role}|${key}|${agent}|${model}|${bot_id}"$'\n'
+      MODELS_ROWS="${MODELS_ROWS}stale|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
+    fi
+  done
+  if [ -n "$MODELS_UNKNOWN_ROLES" ] || [ -n "$MODELS_MISSING_RECORDS" ]; then
+    MODELS_STATUS="unknown"
+    if [ -n "$MODELS_UNKNOWN_ROLES" ]; then
+      MODELS_NEXT="fix step 2 (Bots) so exactly one bot exists for each role, then run setup again"
+    else
+      MODELS_NEXT="run setup at a terminal or with --yes to set the bot models"
+    fi
+  elif [ -n "$MODELS_UNFILLED_KEYS" ] || [ -n "$MODELS_STALE_ROLES" ]; then
+    MODELS_STATUS="not done"
+    if [ -n "$MODELS_UNFILLED_KEYS" ]; then
+      first=$(printf '%s\n' "$MODELS_UNFILLED_KEYS" | sed -n '1p')
+      count=$(printf '%s\n' "$MODELS_UNFILLED_KEYS" | grep -c . || true)
+      if [ "$count" -gt 1 ]; then
+        count=$((count - 1))
+        MODELS_NEXT="fill models.${first} in intake-policy.json (and ${count} more unfilled models entries), then run setup again"
+      else
+        MODELS_NEXT="fill models.${first} in intake-policy.json, then run setup again"
+      fi
+    elif [ -n "$MODELS_FAILED" ]; then
+      MODELS_NEXT="fix the orca bot set failure, then run setup again"
+    else
+      MODELS_NEXT="run setup again at a terminal or with --yes to set the changed bot models"
+    fi
+  else
+    MODELS_STATUS="done"; MODELS_NEXT="none"
+  fi
+}
+print_models_detail() {
+  local state role key agent model rec_agent rec_model rec_bot bot_id
+  while IFS='|' read -r state role key agent model rec_agent rec_model rec_bot bot_id; do
+    [ -n "$role" ] || continue
+    case "$state" in
+      bot_unknown) echo "   ${role}: unknown (bot is missing or duplicated in orca bot list; fix step 2 first)";;
+      unfilled) echo "   ${role}: not done (models.${key} is not filled in intake-policy.json)";;
+      done) echo "   ${role}: done (agent ${agent}, model ${model})";;
+      record_unknown)
+        if [ -n "$rec_bot" ]; then
+          echo "   ${role}: unknown (record is for bot id ${rec_bot}; orca bot list has bot id ${bot_id}; policy asks for agent ${agent}, model ${model})"
+        else
+          echo "   ${role}: unknown (no record with a bot id in state/setup.json; policy asks for agent ${agent}, model ${model})"
+        fi;;
+      failed) echo "   ${role}: not done (orca bot set failed; policy asks for agent ${agent}, model ${model})";;
+      stale) echo "   ${role}: not done (record has agent ${rec_agent}, model ${rec_model}; policy asks for agent ${agent}, model ${model})";;
+    esac
+  done <<< "$MODELS_ROWS"
+  echo "   Installer: manual choice: the Installer has no models entry in the policy; set its agent and model by hand, see docs/guide/bot-setup.md"
+}
+run_step_models() {
+  local role key agent model bot_id out rc val do_set=0 n_set pre_status pre_next
+  MODELS_FAILED=""
+  eval_models
+  pre_status="$MODELS_STATUS"; pre_next="$MODELS_NEXT"
+  echo "4. Models: ${MODELS_STATUS}"
+  echo "   next: ${MODELS_NEXT}"
+  if ! bare_sf_default; then
+    echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so setup would change the real bots in Orca; nothing was set"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was set"
+    return 0
+  fi
+  print_models_detail
+  n_set=$(printf '%s\n' "$MODELS_SETTABLE" | grep -c . || true)
+  if [ "$DRY" = 1 ]; then
+    echo "   dry run: would run orca bot set for ${n_set} bot(s)"
+    while IFS='|' read -r role key agent model bot_id; do
+      [ -n "$role" ] || continue
+      echo "   dry run: would run: orca bot set --bot \"${role}\" --agent ${agent} --model ${model}"
+    done <<< "$MODELS_SETTABLE"
+  elif [ "$n_set" -gt 0 ]; then
+    if [ "$YES" = 1 ]; then
+      do_set=1
+    elif can_prompt; then
+      if ask_yes_no "   Set the agent and model of ${n_set} bot(s) from the policy with orca bot set?"; then do_set=1; fi
+    else
+      echo "   not setting bot models without a terminal or --yes"
+    fi
+    if [ "$do_set" = 1 ]; then
+      while IFS='|' read -r role key agent model bot_id; do
+        [ -n "$role" ] || continue
+        out=$(rw_orca bot set --bot "$role" --agent "$agent" --model "$model" 2>&1 </dev/null); rc=$?
+        if [ "$rc" = 0 ]; then
+          [ -z "$out" ] || printf '%s\n' "$out"
+          val=$(jq -nc --arg b "$bot_id" --arg a "$agent" --arg m "$model" --arg t "$(state_timestamp)" '{botId:$b, agent:$a, model:$m, at:$t}') || val=""
+          if [ -n "$val" ] && write_state_key "models[\"${key}\"]" "$val"; then
+            echo "   set ${role}: agent ${agent}, model ${model}"
+          else
+            echo "   set ${role}: agent ${agent}, model ${model} (could not record state in ${STATE_FILE})"
+          fi
+        else
+          [ -z "$out" ] || printf '%s\n' "$out"
+          echo "   orca bot set failed for ${role}: exited ${rc}; setup continues"
+          MODELS_FAILED="${MODELS_FAILED}${role}"$'\n'
+        fi
+      done <<< "$MODELS_SETTABLE"
+      eval_models
+    fi
+  fi
+  if [ "$MODELS_STATUS" != "$pre_status" ] || [ "$MODELS_NEXT" != "$pre_next" ]; then
+    echo "   models are now ${MODELS_STATUS}"
+    echo "   next: ${MODELS_NEXT}"
+  fi
+}
+
+# ---- step 5: automations ----
+AUTOMATION_ROWS='Factory intake sweep|*/10 * * * *|precheck-intake.sh|prompts/intake-sweep.txt
+Factory health sweep|*/30 * * * *|precheck-health.sh|prompts/health-sweep.txt
+Factory idea sweep|*/30 * * * *|precheck-ideas.sh|prompts/idea-sweep.txt
+Factory approval sweep|* * * * *|precheck-approvals.sh|prompts/approval-sweep.txt
+Factory score summary|0 9 * * 1||prompts/score-summary-sweep.txt'
+read_automations() {
+  local out rc names
+  AUT_NAMES=""; AUT_OK=0; AUT_ERR=""
+  out=$(ro_orca automations list --json 2>/dev/null); rc=$?
+  if [ "$rc" != 0 ] || [ -z "$out" ]; then
+    AUT_ERR="could not read automations from orca automations list --json"
+    return 1
+  fi
+  if ! names=$(printf '%s' "$out" | jq -r '
+    if type != "object" then error("bad") else
+      (if ((.result.automations? // null) | type) == "array" then .result.automations else (.result // null) end)
+      | if type == "array" then .[]? | select(type == "object" and (.name | type) == "string") | .name else error("bad") end
+    end
+  ' 2>/dev/null); then
+    AUT_ERR="could not read automations from orca automations list --json"
+    return 1
+  fi
+  AUT_NAMES="$names"; AUT_OK=1
+  return 0
+}
+eval_automations() {
+  local name trigger pre prompt_rel
+  AUT_MISSING=""
+  if ! bare_sf_default; then
+    AUT_STATUS="unknown"
+    AUT_NEXT="run setup against ~/.orca/software-factory to create the scheduled sweeps"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    AUT_STATUS="unknown"
+    AUT_NEXT="fix or move ${STATE_FILE}, then run setup again"
+    return 0
+  fi
+  if [ "$AUT_OK" != 1 ]; then
+    AUT_STATUS="unknown"; AUT_NEXT="check the Orca CLI and automations list, then run setup again"
+    return 0
+  fi
+  while IFS='|' read -r name trigger pre prompt_rel; do
+    [ -n "$name" ] || continue
+    if ! printf '%s\n' "$AUT_NAMES" | grep -qxF -- "$name"; then
+      AUT_MISSING="${AUT_MISSING}${name}"$'\n'
+    fi
+  done <<< "$AUTOMATION_ROWS"
+  if [ -z "$AUT_MISSING" ]; then
+    AUT_STATUS="done"; AUT_NEXT="none"
+  elif printf '%s\n' "$AUT_MISSING" | grep -qxF -- "Factory approval sweep"; then
+    AUT_STATUS="not done"
+    if [ "$YES" = 1 ]; then
+      if printf '%s\n' "$AUT_MISSING" | grep -vxF -- "Factory approval sweep" | grep -q .; then
+        AUT_NEXT="run setup again without --yes at a terminal and answer the question to create the Factory approval sweep; the other missing scheduled sweeps need a terminal yes or --yes"
+      else
+        AUT_NEXT="run setup again without --yes at a terminal and answer the question to create the Factory approval sweep"
+      fi
+    elif printf '%s\n' "$AUT_MISSING" | grep -vxF -- "Factory approval sweep" | grep -q .; then
+      AUT_NEXT="run setup at a terminal and answer the question to create the Factory approval sweep; the other missing scheduled sweeps need a terminal yes or --yes"
+    else
+      AUT_NEXT="run setup at a terminal and answer the question to create the Factory approval sweep"
+    fi
+  else
+    AUT_STATUS="not done"; AUT_NEXT="create the missing scheduled sweeps with setup at a terminal or with --yes"
+  fi
+}
+print_automations_detail() {
+  local name trigger pre prompt_rel
+  if [ "$AUT_OK" != 1 ]; then
+    echo "   unknown: ${AUT_ERR}"
+  else
+    while IFS='|' read -r name trigger pre prompt_rel; do
+      [ -n "$name" ] || continue
+      if printf '%s\n' "$AUT_NAMES" | grep -qxF -- "$name"; then
+        echo "   ${name}: present"
+      else
+        echo "   ${name}: missing (trigger ${trigger})"
+      fi
+    done <<< "$AUTOMATION_ROWS"
+  fi
+  echo "   manual: the four event automations (Factory event: github.ci_failed, github.review_comment, linear.issue_created, linear.issue_moved), the github.pr_merged event and the GitLab webhook are created in the Orca UI; see automations/README.md; setup never creates event automations or reads or writes a webhook URL"
+}
+run_step_automations() {
+  local name trigger pre prompt_rel prompt_path pre_path prompt_text out rc val names_list do_general=0 do_approval=0 refused="" attempted=0 lead_count general_count=0 approval_missing=0 pre_status pre_next
+  if bare_sf_default && [ "$STATE_BAD" != 1 ]; then
+    read_automations || true
+  fi
+  eval_automations
+  pre_status="$AUT_STATUS"; pre_next="$AUT_NEXT"
+  echo "5. Automations: ${AUT_STATUS}"
+  echo "   next: ${AUT_NEXT}"
+  if ! bare_sf_default; then
+    echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so setup would create live sweeps in Orca; nothing was created"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was created"
+    return 0
+  fi
+  print_automations_detail
+  if [ "$AUT_OK" = 1 ]; then
+    if printf '%s\n' "$AUT_MISSING" | grep -qxF -- "Factory approval sweep"; then approval_missing=1; fi
+    names_list=""
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      [ "$name" = "Factory approval sweep" ] && continue
+      general_count=$((general_count + 1))
+      if [ -z "$names_list" ]; then names_list="$name"; else names_list="${names_list}, ${name}"; fi
+    done <<< "$AUT_MISSING"
+    if [ "$DRY" = 1 ]; then
+      [ -n "$names_list" ] || names_list="none"
+      echo "   dry run: would run orca automations create for: ${names_list}"
+      if [ "$approval_missing" = 1 ]; then
+        echo "   dry run: Factory approval sweep needs its own yes at a terminal; it runs every minute and carries out merges the owner has approved; --yes never creates it"
+      fi
+    else
+      if [ "$general_count" -gt 0 ]; then
+        if [ "$YES" = 1 ]; then
+          do_general=1
+        elif can_prompt; then
+          if ask_yes_no "   Create the ${general_count} missing scheduled sweep(s) with orca automations create?"; then do_general=1; fi
+        else
+          echo "   not creating scheduled sweeps without a terminal or --yes"
+        fi
+      fi
+      if [ "$approval_missing" = 1 ]; then
+        if [ "$YES" = 1 ]; then
+          echo "   not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved, so run setup again without --yes at a terminal and answer its own question"
+        elif can_prompt; then
+          if ask_yes_no "   Create the Factory approval sweep? It runs every minute and carries out merges the owner has approved."; then do_approval=1; fi
+        else
+          echo "   not creating the Factory approval sweep without a terminal: it runs every minute and carries out merges the owner has approved, so run setup at a terminal and answer its own question; --yes never creates it"
+        fi
+      fi
+      if [ "$do_general" = 1 ] || [ "$do_approval" = 1 ]; then
+        lead_count="0"
+        if [ "$BOTS_OK" = 1 ]; then
+          lead_count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { c++ } END { print c + 0 }') || lead_count="0"
+        fi
+        if [ "$BOTS_OK" != 1 ]; then
+          echo "   not creating scheduled sweeps: the bot list could not be read, so the number of Factory Lead bots is unknown; fix step 2 (Bots) first"
+          refused=unreadable
+        elif [ "$lead_count" != 1 ]; then
+          echo "   not creating scheduled sweeps: exactly one Factory Lead bot is required; fix step 2 (Bots) first"
+          refused=count
+        else
+          attempted=1
+          while IFS='|' read -r name trigger pre prompt_rel; do
+            [ -n "$name" ] || continue
+            if [ "$name" = "Factory approval sweep" ]; then
+              [ "$do_approval" = 1 ] || continue
+            else
+              [ "$do_general" = 1 ] || continue
+            fi
+            if ! printf '%s\n' "$AUT_MISSING" | grep -qxF -- "$name"; then continue; fi
+            prompt_path="${SF}/${prompt_rel}"
+            if [ ! -f "$prompt_path" ] || [ ! -r "$prompt_path" ]; then
+              echo "   skipped ${name}: prompt file is missing or unreadable: ${prompt_path}"
+              continue
+            fi
+            if [ -n "$pre" ]; then
+              pre_path="${SF}/${pre}"
+              if [ ! -e "$pre_path" ]; then
+                echo "   skipped ${name}: precheck file is missing: ${pre_path}"
+                continue
+              fi
+            fi
+            if ! prompt_text=$(cat "$prompt_path" 2>/dev/null); then
+              echo "   skipped ${name}: could not read prompt file: ${prompt_path}"
+              continue
+            fi
+            if [ -n "$pre" ]; then
+              out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --precheck "${SF}/${pre}" --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
+            else
+              out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
+            fi
+            if [ "$rc" = 0 ]; then
+              [ -z "$out" ] || printf '%s\n' "$out"
+              val=$(jq -nc --arg t "$(state_timestamp)" '{at:$t}') || val=""
+              if [ -n "$val" ] && write_state_key "automations[\"${name}\"]" "$val"; then
+                echo "   created scheduled sweep: ${name}"
+              else
+                echo "   created scheduled sweep: ${name} (could not record state in ${STATE_FILE})"
+              fi
+            else
+              [ -z "$out" ] || printf '%s\n' "$out"
+              echo "   orca automations create failed for ${name}: exited ${rc}; setup continues"
+            fi
+          done <<< "$AUTOMATION_ROWS"
+        fi
+      fi
+    fi
+  fi
+  if [ "$attempted" = 1 ]; then
+    if read_automations; then :; fi
+    eval_automations
+  fi
+  if [ "$refused" = unreadable ]; then
+    AUT_STATUS="unknown"
+    AUT_NEXT="check the Orca CLI and bot list so setup can confirm one Factory Lead bot, then run setup again"
+  elif [ "$refused" = count ]; then
+    AUT_STATUS="not done"
+    AUT_NEXT="fix step 2 (Bots) so exactly one Factory Lead bot exists, then run setup again"
+  fi
+  if [ "$AUT_STATUS" != "$pre_status" ] || [ "$AUT_NEXT" != "$pre_next" ]; then
+    echo "   automations are now ${AUT_STATUS}"
+    echo "   next: ${AUT_NEXT}"
+  fi
+}
+
+# ---- step 6: first dry run ----
+eval_first_dry_run() {
+  local result reason
+  DRY_BAD_SCRIPTS=""
+  if ! bare_sf_default; then
+    DRY_STATUS="unknown"
+    DRY_NEXT="run setup against ~/.orca/software-factory to run the first dry run"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    DRY_STATUS="unknown"
+    DRY_NEXT="fix or move ${STATE_FILE}, then run setup again"
+    return 0
+  fi
+  if [ ! -f "$SF/bin/watchdog.sh" ] || [ ! -x "$SF/bin/watchdog.sh" ]; then
+    if [ ! -f "$SF/bin/watchdog.sh" ]; then reason="missing"; else reason="not executable"; fi
+    DRY_BAD_SCRIPTS="${DRY_BAD_SCRIPTS}bin/watchdog.sh --dry|${reason}|${SF}/bin/watchdog.sh"$'\n'
+  fi
+  if [ ! -f "$SF/bin/recover.sh" ] || [ ! -x "$SF/bin/recover.sh" ]; then
+    if [ ! -f "$SF/bin/recover.sh" ]; then reason="missing"; else reason="not executable"; fi
+    DRY_BAD_SCRIPTS="${DRY_BAD_SCRIPTS}bin/recover.sh --dry|${reason}|${SF}/bin/recover.sh"$'\n'
+  fi
+  if [ ! -f "$SF/precheck-intake.sh" ] || [ ! -x "$SF/precheck-intake.sh" ]; then
+    if [ ! -f "$SF/precheck-intake.sh" ]; then reason="missing"; else reason="not executable"; fi
+    DRY_BAD_SCRIPTS="${DRY_BAD_SCRIPTS}precheck-intake.sh|${reason}|${SF}/precheck-intake.sh"$'\n'
+  fi
+  result=$(read_state | jq -r '.dryRun.result // empty' 2>/dev/null || true)
+  if [ -n "$DRY_BAD_SCRIPTS" ]; then
+    DRY_STATUS="not done"
+    DRY_NEXT="fix the dry-run scripts in ${SF}, then run setup again"
+  elif [ "$result" = "pass" ]; then
+    DRY_STATUS="done"; DRY_NEXT="none"
+  else
+    DRY_STATUS="not done"; DRY_NEXT="run the first dry run with setup at a terminal or with --yes"
+  fi
+}
+run_step_first_dry_run() {
+  local label reason path cmd_out cmd_rc w_rc="" r_rc="" p_rc="" w_ok=0 r_ok=0 p_ok=0 do_run=0 val pre_status pre_next
+  eval_first_dry_run
+  pre_status="$DRY_STATUS"; pre_next="$DRY_NEXT"
+  echo "6. First dry run: ${DRY_STATUS}"
+  echo "   next: ${DRY_NEXT}"
+  if ! bare_sf_default; then
+    echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so the installed dry-run scripts would read the wrong install; nothing was run"
+  elif [ "$STATE_BAD" = 1 ]; then
+    echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was run"
+  elif [ -n "$DRY_BAD_SCRIPTS" ]; then
+    while IFS='|' read -r label reason path; do
+      [ -n "$label" ] || continue
+      echo "   ${label}: fail (${reason}: ${path})"
+    done <<< "$DRY_BAD_SCRIPTS"
+  fi
+  if [ "$DRY" = 1 ]; then
+    if bare_sf_default && [ "$STATE_BAD" != 1 ] && [ "$DRY_STATUS" != "done" ]; then
+      echo "   dry run: would run: bash bin/watchdog.sh --dry, bash bin/recover.sh --dry, bash precheck-intake.sh"
+    fi
+  elif bare_sf_default && [ "$STATE_BAD" != 1 ] && [ "$DRY_STATUS" != "done" ]; then
+    if [ "$YES" = 1 ]; then
+      do_run=1
+    elif can_prompt; then
+      if ask_yes_no "   Run the first dry run now (bin/watchdog.sh --dry, bin/recover.sh --dry, precheck-intake.sh)?"; then do_run=1; fi
+    else
+      echo "   not running the first dry run without a terminal or --yes"
+    fi
+    if [ "$do_run" = 1 ]; then
+      if [ ! -f "$SF/bin/watchdog.sh" ] || [ ! -x "$SF/bin/watchdog.sh" ]; then
+        echo "   bin/watchdog.sh --dry: fail (missing or not executable: ${SF}/bin/watchdog.sh)"
+      else
+        cmd_out=$(cd "$SF" && bash "$SF/bin/watchdog.sh" --dry 2>&1 </dev/null); cmd_rc=$?
+        [ -z "$cmd_out" ] || printf '%s\n' "$cmd_out"
+        if [ "$cmd_rc" = 0 ]; then
+          w_ok=1; w_rc=0
+          echo "   bin/watchdog.sh --dry: exit ${cmd_rc}, pass"
+        else
+          w_rc=$cmd_rc
+          echo "   bin/watchdog.sh --dry: exit ${cmd_rc}, fail"
+        fi
+      fi
+      if [ ! -f "$SF/bin/recover.sh" ] || [ ! -x "$SF/bin/recover.sh" ]; then
+        echo "   bin/recover.sh --dry: fail (missing or not executable: ${SF}/bin/recover.sh)"
+      else
+        cmd_out=$(cd "$SF" && bash "$SF/bin/recover.sh" --dry 2>&1 </dev/null); cmd_rc=$?
+        [ -z "$cmd_out" ] || printf '%s\n' "$cmd_out"
+        if [ "$cmd_rc" = 0 ]; then
+          r_ok=1; r_rc=0
+          echo "   bin/recover.sh --dry: exit ${cmd_rc}, pass"
+        else
+          r_rc=$cmd_rc
+          echo "   bin/recover.sh --dry: exit ${cmd_rc}, fail"
+        fi
+      fi
+      if [ ! -f "$SF/precheck-intake.sh" ] || [ ! -x "$SF/precheck-intake.sh" ]; then
+        echo "   precheck-intake.sh: fail (missing or not executable: ${SF}/precheck-intake.sh)"
+      else
+        cmd_out=$(cd "$SF" && bash "$SF/precheck-intake.sh" 2>&1 </dev/null); cmd_rc=$?
+        [ -z "$cmd_out" ] || printf '%s\n' "$cmd_out"
+        if [ "$cmd_rc" = 0 ] || [ "$cmd_rc" = 1 ]; then
+          p_ok=1; p_rc=$cmd_rc
+          echo "   precheck-intake.sh: exit ${cmd_rc}, pass"
+        else
+          p_rc=$cmd_rc
+          echo "   precheck-intake.sh: exit ${cmd_rc}, fail"
+        fi
+      fi
+      if [ "$w_ok" = 1 ] && [ "$r_ok" = 1 ] && [ "$p_ok" = 1 ]; then
+        val=$(jq -nc --arg t "$(state_timestamp)" --argjson w "$w_rc" --argjson r "$r_rc" --argjson p "$p_rc" '{at:$t, result:"pass", watchdog:$w, recover:$r, precheckIntake:$p}') || val=""
+        if [ -n "$val" ] && write_state_key "dryRun" "$val"; then
+          echo "   first dry run: pass"
+        else
+          echo "   first dry run: pass (could not record state in ${STATE_FILE})"
+        fi
+      else
+        echo "   first dry run: fail; next: fix the reported error, then run setup again"
+      fi
+      eval_first_dry_run
+    fi
+  fi
+  if [ "$DRY_STATUS" != "$pre_status" ] || [ "$DRY_NEXT" != "$pre_next" ]; then
+    echo "   the first dry run is now ${DRY_STATUS}"
+    echo "   next: ${DRY_NEXT}"
+  fi
+}
+
 # ---- step 7: optional dashboard plugin ----
 read_dashboard_state() {
   local out rc matches ver
@@ -886,6 +1533,12 @@ run_step_dashboard() {
 }
 
 echo "orca-factory setup: $SF"
+check_state_file
+if [ "$STATE_BAD" = 1 ]; then
+  echo "setup: cannot use state file ${STATE_FILE}: ${STATE_REASON}."
+  echo "   setup will not rewrite that file and will not set bot models, create scheduled sweeps or run the first dry run while it is unusable."
+  echo "   next: ${STATE_NEXT}"
+fi
 if TEAMS=$(jq -r '[.repositories[]? | .team | select(type == "string" and length > 0)] | unique[]' "$P" 2>/dev/null); then
   TEAMS_OK=1
 else
@@ -897,9 +1550,9 @@ fi
 run_step_labels
 run_step_bots
 run_step_instructions
-echo "4. Models: not done, see docs/guide/bot-setup.md"
-echo "5. Automations: not done, see automations/README.md and docs/guide/how-it-runs.md"
-echo "6. First dry run: not done, see setup/INSTALL.md section 7"
+run_step_models
+run_step_automations
+run_step_first_dry_run
 run_step_dashboard
 
 if [ "$DRY" = 1 ]; then
@@ -912,8 +1565,10 @@ if [ "$DRY" = 1 ]; then
   [ "$LABEL_STATUS" = "done" ] || DRY_LEFT=1
   [ "$BOTS_STATUS" = "done" ] || DRY_LEFT=1
   [ "$INSTR_STATUS" = "done" ] || DRY_LEFT=1
-  [ "$DRY_LEFT" = 0 ] || exit 1
-  # Steps 4 to 6 are always not done in part 1, so a dry run exits 1 just like a real run.
+  [ "$MODELS_STATUS" = "done" ] || DRY_LEFT=1
+  [ "$AUT_STATUS" = "done" ] || DRY_LEFT=1
+  [ "$DRY_STATUS" = "done" ] || DRY_LEFT=1
+  [ "$DRY_LEFT" = 0 ] && exit 0
   exit 1
 fi
 
@@ -934,9 +1589,9 @@ LEFT=""
 [ "$LABEL_STATUS" = "done" ] || LEFT="${LEFT}- 1. Labels: ${LABEL_STATUS}; next: ${LABEL_NEXT}"$'\n'
 [ "$BOTS_STATUS" = "done" ] || LEFT="${LEFT}- 2. Bots: ${BOTS_STATUS}; next: ${BOTS_NEXT}"$'\n'
 [ "$INSTR_STATUS" = "done" ] || LEFT="${LEFT}- 3. Bot instructions: ${INSTR_STATUS}; next: ${INSTR_NEXT}"$'\n'
-LEFT="${LEFT}- 4. Models: not done, see docs/guide/bot-setup.md"$'\n'
-LEFT="${LEFT}- 5. Automations: not done, see automations/README.md and docs/guide/how-it-runs.md"$'\n'
-LEFT="${LEFT}- 6. First dry run: not done, see setup/INSTALL.md section 7"$'\n'
+[ "$MODELS_STATUS" = "done" ] || LEFT="${LEFT}- 4. Models: ${MODELS_STATUS}; next: ${MODELS_NEXT}"$'\n'
+[ "$AUT_STATUS" = "done" ] || LEFT="${LEFT}- 5. Automations: ${AUT_STATUS}; next: ${AUT_NEXT}"$'\n'
+[ "$DRY_STATUS" = "done" ] || LEFT="${LEFT}- 6. First dry run: ${DRY_STATUS}; next: ${DRY_NEXT}"$'\n'
 if [ -n "$FOLDER_NOTES" ]; then
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue

@@ -94,7 +94,7 @@ case $cmd in
   N=$(date -u +%FT%TZ)
   if mkdir_lock "$D"; then
     jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$N" \
-      '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,clashRounds:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json"
+      '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,clashRounds:0,extraReviewRounds:0,extraReviewRetries:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json"
   else
     # One per-ticket lock serialises re-claims and every path that acts on a claim
     # (lock/unlock below). Leaf state writes run only under it.
@@ -144,8 +144,8 @@ case $cmd in
                | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
                | del(.staleDispatchId, .dispatchStage)
                | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .startInProgress, .fixStartPending, .lastFixRoundKind, .lastFixRoundDispatch)
-               | (if $reset==1 then .attempts=0 | .clashRounds=0 | del(.clashCountedHead) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .startInProgress, .fixStartPending, .lastFixRoundKind, .lastFixRoundDispatch)
+               | (if $reset==1 then .attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0 | del(.clashCountedHead) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
               [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
               [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
               RC=0
