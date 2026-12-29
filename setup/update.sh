@@ -283,7 +283,7 @@ release_lock() {
 }
 refresh_update_marker() {
   [ "${MARKER_SET:-0}" = 1 ] || return 0
-  replacing_marker_set "$TARGET" "$MARKER_OWNER" >/dev/null 2>&1 || true
+  replacing_marker_refresh "$TARGET" "$MARKER_OWNER" >/dev/null 2>&1 || true
 }
 remove_update_marker() {
   [ "${MARKER_SET:-0}" = 1 ] || return 0

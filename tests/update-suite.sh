@@ -517,6 +517,48 @@ else
   wait "$pid" 2>/dev/null
 fi
 
+echo "--- a failed marker refresh during restore keeps the replacement marker"
+reset_template
+fresh hmarkerfail
+append_template bin/merge.sh '# UPDATE MARKER FAIL MARKER' "template marker fail change"
+cp "$T/template/setup/init.sh" "$T/template/setup/init.real.sh"
+cat > "$T/template/setup/init.sh" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
+  printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/bin/merge.sh"
+  for b in "$SFT"/backups/update-*; do [ -f "\$b/bin/merge.sh" ] && chmod 000 "\$b/bin/merge.sh"; done
+  : > "$T/markerfail.started"
+  exec sleep 30
+fi
+exec bash "$T/template/setup/init.real.sh" "\$@"
+EOF
+chmod +x "$T/template/setup/init.sh"
+mkdir -p "$T/mfbin"
+cat > "$T/mfbin/mktemp" <<EOF
+#!/bin/bash
+case "\${1:-}" in
+  */.replacing-generation.*)
+    if [ -f "$T/markerfail.started" ]; then exit 1; fi;;
+esac
+exec /usr/bin/mktemp "\$@"
+EOF
+chmod +x "$T/mfbin/mktemp"
+perl -e '$SIG{INT}="DEFAULT"; $SIG{TERM}="DEFAULT"; exec @ARGV' env PATH="$T/mfbin:$PATH" HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/markerfail.out" 2>&1 &
+pid=$!
+if wait_for_file "$T/markerfail.started" 600; then
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid"; r=$?
+  ok "a failed marker refresh during restore still reports the failed restore" "[ $r != 0 ] && grep -q 'automatic restore failed' '$T/markerfail.out'"
+  ok "a failed marker refresh during restore keeps the replacement marker" "[ -f '$SFT/state/replacing.json' ] && jq -e '.owner|startswith(\"orca-factory-update:\")' '$SFT/state/replacing.json' >/dev/null 2>&1"
+  for b in "$SFT"/backups/update-*; do [ -d "$b" ] && chmod -R u+rw "$b" 2>/dev/null || true; done
+else
+  echo "FAIL  a failed marker refresh during restore started the stub upgrade"
+  fail=$((fail+1))
+  kill -KILL "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+fi
+mv "$T/template/setup/init.real.sh" "$T/template/setup/init.sh"
+
 echo "--- a script started during restore waits for the marker and sees only restored files"
 reset_template
 fresh hrestorescript
