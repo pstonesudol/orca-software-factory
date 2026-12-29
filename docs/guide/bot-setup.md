@@ -9,6 +9,9 @@ When a role's list is mixed, set the bot's agent to match the first entry: when 
 `orca agent installed` lists the agent ids and `orca bot set --agent` changes one; [guide/models.md](models.md) covers the policy form.
 A bot's model, agent and reasoning effort are changed with `orca bot set --bot <name> --agent <agent> --model <id>`.
 `orca agent models --agent <agent>` lists the valid model ids, and `--model default` resets the model and options to defaults.
+`orca-factory setup` can set each bot's agent and model from the policy after a yes, using the first entry of `models.<role>` and the same `claude/<model>` rule.
+The Installer is skipped because the policy has no Installer entry, so set its agent and model by hand.
+The policy `models.<role>` list and the bot settings stay the same list, so update both when a model changes.
 The Orca UI shows the same setting, so either way works.
 
 For `--agent opencode`, `orca agent models --agent opencode` lists ids in `<provider>/<model-id>` form, the same as the policy entry: for the policy entry `opencode-go/deepseek-v4.1-flash`, run `orca bot set --bot "Developer" --agent opencode --model opencode-go/deepseek-v4.1-flash`.

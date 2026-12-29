@@ -532,4 +532,21 @@ rc=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_re
 ok "doctor prints the strict state of the base branch online" "[ $rc = 0 ] && [ \"\$(strict_line 'Test App')\" = '      base branch main: up to date rule strict' ] && [ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 2)' ]"
 cp "$T/policy.before-batch" "$P"
 
+echo "--- DEV-759: limits.autoExtraReviewRounds validation and doctor reporting"
+cp "$P" "$T/base759.json"
+for good in 6 0; do
+  jq ".limits.autoExtraReviewRounds=$good" "$T/base759.json" > "$T/p759.json"
+  "$V" "$T/p759.json" > "$T/log/p759-good" 2>&1; rc=$?
+  ok "DEV-759: limits.autoExtraReviewRounds=$good validates with no FAIL and no WARN for the key" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/p759-good' && ! grep -q '^WARN  limits.autoExtraReviewRounds' '$T/log/p759-good' && grep -q '^PASS  limits.autoExtraReviewRounds' '$T/log/p759-good'"
+done
+for bad in '-1' '1.5' '"six"' 'true' 'null'; do
+  jq ".limits.autoExtraReviewRounds=$bad" "$T/base759.json" > "$T/p759.json"
+  "$V" "$T/p759.json" > "$T/log/p759-bad" 2>&1; rc=$?
+  ok "DEV-759: limits.autoExtraReviewRounds=$bad is reported with a WARN, exit 0, and is read as 0" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/p759-bad' && grep -q '^WARN  limits.autoExtraReviewRounds, when present, is a whole number of at least 0; any other value is read as 0\$' '$T/log/p759-bad'"
+done
+jq '.limits.autoExtraReviewRounds=null' "$T/base759.json" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "DEV-759: setup/doctor.sh reports an invalid limits.autoExtraReviewRounds through the validator WARN and exits 0" "[ $rc = 0 ] && grep -q 'WARN  limits.autoExtraReviewRounds' '$T/log/doc.out'"
+cp "$T/base759.json" "$P"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
