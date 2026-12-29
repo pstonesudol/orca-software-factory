@@ -73,6 +73,7 @@ ok "the bots folder is unchanged after a run" "[ $rc = 1 ] && [ '$S0' = '$S1' ]"
 echo "--- every prompt carries the memory rule once"
 for f in "$D"/automations/*.txt "$D"/ofs/automations/*/automation.md; do
   rel=${f#"$D"/}
+  # shellcheck disable=SC2034 # used inside the eval'd ok() assertion
   count=$(grep -oF -- "$RULE" "$f" | wc -l | tr -d ' ')
   ok "$rel contains the exact memory rule once" "[ \"\$count\" = 1 ]"
 done
