@@ -416,6 +416,23 @@ FACTORY_SF="$SFT" FACTORY_DEFER_PROJECT=1 "$SFT/bin/lock.sh" release install oth
 run_cmd set --json --key limits.maxConcurrentImplementations --old 3 --new 4
 ok "after the locks are free, set succeeds and releases the settings lock" "[ $rc = 0 ] && [ ! -d '$SFT/state/locks/settings' ]"
 
+echo "--- a live replacement marker answers busy JSON without changing anything"
+set_base_switch_on
+cp -p "$POLF" "$T/before.pol"
+jq -nc --arg owner "orca-factory-update:999" --arg setAt "$(date -u +%FT%TZ)" --arg target "$SFT" \
+  '{owner:$owner,setAt:$setAt,target:$target}' > "$SFT/state/replacing.json"
+cp -p "$SFT/state/replacing.json" "$T/marker-before.pol"
+run_cmd show --json
+ok "show during replacement exits 3 busy with one JSON object" "[ $rc = 3 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .changed==false and .code==\"busy\" and (.message|test(\"install\";\"i\"))' >/dev/null"
+run_cmd set --json --key limits.maxConcurrentImplementations --old 3 --new 4
+ok "set during replacement exits 3 busy with one JSON object naming the key" "[ $rc = 3 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .changed==false and .code==\"busy\" and .key==\"limits.maxConcurrentImplementations\"' >/dev/null"
+ok "replacement refusal keeps the marker and policy unchanged and leaves no running record" "cmp -s '$T/marker-before.pol' '$SFT/state/replacing.json' && cmp -s '$T/before.pol' '$POLF' && [ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+rm -f "$SFT/state/replacing.json"
+run_cmd show --json
+ok "show succeeds again after the replacement marker is removed" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==true' >/dev/null"
+ok "a successful show leaves no running record" "[ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+rm -f "$SFT/state/replacing-generation"
+
 use_base
 edit_policy '.dashboard.actions.settings=true'
 cp -p "$POLF" "$T/before.pol"
@@ -431,6 +448,42 @@ printf '{ not json\n' > "$POLF"
 run_cmd show --json
 ok "show on invalid JSON gives exit 3 policy-unreadable" "[ $rc = 3 ] && printf '%s' \"\$out\" | jq -e '.code==\"policy-unreadable\"' >/dev/null"
 cp -p "$T/before.pol" "$POLF"
+
+echo "--- a replacement completion during startup answers busy JSON too"
+set_base_switch_on
+cp -p "$POLF" "$T/before.pol"
+rm -f "$SFT/state/replacing-generation"
+i=0
+while [ "$i" -lt 205 ]; do
+  i=$((i+1))
+  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((5040000+i)) > "$SFT/state/running/race-$i.json"
+done
+mkdir -p "$T/psholdbin"
+REAL_PS=$(command -v ps)
+cat > "$T/psholdbin/ps" <<EOF
+#!/bin/bash
+: > "$T/settings-race.ready"
+i=0
+while [ ! -f "$T/settings-race.release" ] && [ "\$i" -lt 200 ]; do sleep 0.05; i=\$((i+1)); done
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/psholdbin/ps"
+PATH="$T/psholdbin:$PATH" FACTORY_SF="$SFT" "$SET" show --json > "$T/settings-race.out" 2>"$T/settings-race.err" &
+race_pid=$!
+i=0
+while [ ! -f "$T/settings-race.ready" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+if [ -f "$T/settings-race.ready" ]; then
+  printf '%s\n' 1 > "$SFT/state/replacing-generation"
+  : > "$T/settings-race.release"
+fi
+wait "$race_pid"; race_rc=$?
+race_out=$(cat "$T/settings-race.out")
+if [ "$race_rc" != 3 ] || ! printf '%s' "$race_out" | jq -e -s 'length == 1 and (.[0] | type) == "object"' >/dev/null; then
+  echo "diagnostic: race_rc=$race_rc out=$race_out err=$(cat "$T/settings-race.err")"
+fi
+ok "a generation change during startup gives settings show exit 3 busy with one JSON object" "[ $race_rc = 3 ] && printf '%s' \"\$race_out\" | jq -e -s 'length == 1 and .[0].code==\"busy\" and .[0].changed==false' >/dev/null"
+ok "the generation race leaves the policy unchanged and removes its running record" "cmp -s '$T/before.pol' '$POLF' && [ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+rm -f "$T/settings-race.ready" "$T/settings-race.release" "$SFT/state/running"/*.json "$SFT/state/replacing-generation"
 
 echo "--- wrapper and validator rules"
 V="$D/bin/validate-policy.sh"; W="$D/setup/validate-policy.sh"

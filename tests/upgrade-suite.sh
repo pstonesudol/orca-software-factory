@@ -72,6 +72,7 @@ install() {
   fi
 }
 upgrade() { "$T/template/setup/init.sh" upgrade "$@" </dev/null; }
+strict_scan_names() { bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2"; printf "%s\n" "$RUNNING_NAMES"' _ "$T/template" "$SFT"; }
 snap() { tree_stat "$HOME" | awk '$1 != "./.orca/software-factory/state/locks"' | $SHA | cut -c1-16; }
 commit() { git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }
 append_line() { printf '%s\n' "$2" >> "$T/template/$1"; commit "$3"; }
@@ -292,11 +293,15 @@ fresh h17c
 install
 mkdir -p "$SFT/state/claims/test-app/ENG-17C"
 printf '%s\n' '{"issue":"ENG-17C","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-new","stoppedDispatchId":"disp-new","staleDispatchIds":["disp-old"]}' > "$SFT/state/claims/test-app/ENG-17C/state.json"
+strict_stale=$(strict_scan_names)
+ok "strict mode still names a parked claim with a live staleDispatchIds worker" "printf '%s\n' '$strict_stale' | tr ' ' '\n' | grep -qx 'ENG-17C'"
 append_line bin/merge.sh '# TEMPLATE STALE DISPATCH CHANGE' "template stale dispatch change"
 upgrade >"$T/u17c" 2>&1; rc=$?
 if [ "$rc" != 0 ]; then cat "$T/u17c" >&2; fi
 ok "parked claim with a pending staleDispatchIds worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE STALE DISPATCH CHANGE' '$SFT/bin/merge.sh'"
 printf '%s\n' '{"issue":"ENG-17C","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchId":"disp-ancient"}' > "$SFT/state/claims/test-app/ENG-17C/state.json"
+strict_singular=$(strict_scan_names)
+ok "strict mode still names a parked claim with a live singular staleDispatchId worker" "printf '%s\n' '$strict_singular' | tr ' ' '\n' | grep -qx 'ENG-17C'"
 upgrade >"$T/u17d" 2>&1; rc=$?
 ok "parked claim with a pending singular staleDispatchId worker does not block upgrade" "[ $rc = 0 ]"
 rm -rf "$SFT/state/claims/test-app/ENG-17C"
@@ -312,6 +317,8 @@ append_line bin/merge.sh '# TEMPLATE PARKED FINISHED CHANGE' "template parked fi
 upgrade >"$T/u19" 2>&1; rc=$?
 ok "parked claim with a finished unrecorded worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED FINISHED CHANGE' '$SFT/bin/merge.sh'"
 ok "parked finished-worker claim is named in the informational line" "grep -q 'parked claim(s) skipped' '$T/u19' && grep -q 'ENG-19' '$T/u19'"
+strict_settled=$(strict_scan_names)
+ok "strict mode still skips a parked claim with a settled worker" "! printf '%s\n' '$strict_settled' | tr ' ' '\n' | grep -qx 'ENG-19'"
 
 echo "--- parked claim with unreadable, unknown or live worker does not block in scripts mode"
 fresh h20
@@ -319,13 +326,19 @@ install
 append_line bin/merge.sh '# TEMPLATE WORKER UNKNOWN CHANGE' "template worker unknown change"
 mkdir -p "$SFT/state/claims/test-app/ENG-20"
 printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unreadable-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
+strict_unreadable=$(strict_scan_names)
+ok "strict mode still names a parked claim with an unreadable worker state" "printf '%s\n' '$strict_unreadable' | tr ' ' '\n' | grep -qx 'ENG-20'"
 upgrade >"$T/u20a" 2>&1; rc=$?
 if [ "$rc" != 0 ]; then cat "$T/u20a" >&2; fi
 ok "parked claim with an unreadable worker state does not block in scripts mode" "[ $rc = 0 ] && grep -q 'TEMPLATE WORKER UNKNOWN CHANGE' '$SFT/bin/merge.sh'"
 printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unknown-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
+strict_unknown=$(strict_scan_names)
+ok "strict mode still names a parked claim with an unknown worker state" "printf '%s\n' '$strict_unknown' | tr ' ' '\n' | grep -qx 'ENG-20'"
 upgrade >"$T/u20b" 2>&1; rc=$?
 ok "parked claim with an unknown worker state does not block in scripts mode" "[ $rc = 0 ]"
 printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-live-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
+strict_live=$(strict_scan_names)
+ok "strict mode still names a parked claim with a live worker" "printf '%s\n' '$strict_live' | tr ' ' '\n' | grep -qx 'ENG-20'"
 upgrade >"$T/u20c" 2>&1; rc=$?
 ok "parked claim with a live worker does not block in scripts mode" "[ $rc = 0 ]"
 

@@ -8,7 +8,25 @@ T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/checkout" "$T/stub"
 printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\necho stub\n' > "$T/stub/gh"
-printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+if [ "$1 $2" = "orchestration worker-show" ]; then
+  shift 2; d=""
+  while [ $# -gt 0 ]; do case "$1" in --dispatch) d=${2:-}; shift;; esac; shift; done
+  case "$d" in
+    *settled*)
+      printf '{"ok":true,"result":{"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}}}}' "$d"; exit 0;;
+    *live*)
+      printf '{"ok":true,"result":{"worker":{"dispatchId":"%s","state":"ready","stage":"running"},"projection":{"stage":{"detail":"running"}}}}' "$d"; exit 0;;
+    *unknown*)
+      printf '{"ok":true,"result":{}}'; exit 0;;
+    *unreadable*)
+      printf 'not json'; exit 0;;
+  esac
+  echo "stub orca unexpected: $*" >&2; exit 1
+fi
+echo stub
+EOF
 chmod +x "$T/stub/gh" "$T/stub/orca"
 export PATH="$T/stub:$PATH"
 REAL_DATE=$(command -v date)
@@ -171,6 +189,36 @@ printf '%s\n' '{"issue":"ENG-parked","repo":"acme/test-app","stage":"spec","onHo
 scan "$SFT" "$D"
 ok "a parked claim is reported in PARKED_NAMES and not waited for" "[ -z '$SCAN_RUNNING' ] && printf '%s\n' '$SCAN_PARKED' | tr ' ' '\n' | grep -qx 'ENG-parked'"
 rm -rf "$SFT/state/claims/test-app/ENG-parked"
+
+echo "--- strict mode still blocks on live, stale and unreadable workers"
+write_strict_claim() { # KEY JSON
+  mkdir -p "$SFT/state/claims/test-app/$1"
+  printf '%s\n' "$2" > "$SFT/state/claims/test-app/$1/state.json"
+}
+write_strict_claim ENG-S1 '{"issue":"ENG-S1","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-s1","stoppedDispatchId":"disp-settled-s1","staleDispatchIds":["disp-live-stale"]}'
+scan "$SFT"
+ok "strict mode names a parked claim with a live staleDispatchIds worker" "[ '$SCAN_MODE' = strict ] && printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S1'"
+rm -rf "$SFT/state/claims/test-app/ENG-S1"
+write_strict_claim ENG-S2 '{"issue":"ENG-S2","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-s2","stoppedDispatchId":"disp-settled-s2","staleDispatchIds":["disp-settled-s2b"]}'
+scan "$SFT"
+ok "strict mode skips a parked claim whose staleDispatchIds worker is settled" "! printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S2'"
+rm -rf "$SFT/state/claims/test-app/ENG-S2"
+write_strict_claim ENG-S3 '{"issue":"ENG-S3","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchId":"disp-live-legacy"}'
+scan "$SFT"
+ok "strict mode names a parked claim with a live singular staleDispatchId worker" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S3'"
+rm -rf "$SFT/state/claims/test-app/ENG-S3"
+write_strict_claim ENG-S4 '{"issue":"ENG-S4","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unreadable-s4"}'
+scan "$SFT"
+ok "strict mode names a parked claim with an unreadable worker state" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S4'"
+rm -rf "$SFT/state/claims/test-app/ENG-S4"
+write_strict_claim ENG-S5 '{"issue":"ENG-S5","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unknown-s5"}'
+scan "$SFT"
+ok "strict mode names a parked claim with an unknown worker state" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S5'"
+rm -rf "$SFT/state/claims/test-app/ENG-S5"
+write_strict_claim ENG-S6 '{"issue":"ENG-S6","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-s6"}'
+scan "$SFT"
+ok "strict mode skips a parked claim with a settled worker" "! printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S6'"
+rm -rf "$SFT/state/claims/test-app/ENG-S6"
 
 echo "--- scripts mode still blocks on every lock"
 for lock in merge-queue merge-queue-test-app pr-12 e2e settings claim-test-app-ENG-1 start-test-app-ENG-1 capacity; do
@@ -403,6 +451,52 @@ for psmode in fail empty; do
   ok "a $psmode ps at script start removes no records" "[ $spr_rc = 0 ] && [ \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')\" = 205 ]"
   rm -f "$SFT/state/running"/*.json
 done
+
+echo "--- a replacement completed before record publication still makes the script restart"
+cat > "$T/race-script.sh" <<'EOF'
+#!/bin/bash
+. "$FACTORY_SF/bin/lib.sh"
+printf 'restart=%s\n' "${FACTORY_RESTART_COUNT:-0}" >> "$BODY_LOG"
+EOF
+chmod +x "$T/race-script.sh"
+mkdir -p "$T/psholdbin" "$T/racebin"
+REAL_PS=$(command -v ps)
+cat > "$T/psholdbin/ps" <<'EOF'
+#!/bin/bash
+: > "$PS_HOLD_READY"
+i=0
+while [ ! -f "$PS_HOLD_RELEASE" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+exec "$PS_HOLD_REAL" "$@"
+EOF
+chmod +x "$T/psholdbin/ps"
+for race_mode in before_marker marker_first; do
+  rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$SFT/state/replacing-generation" \
+    "$T/race.ready" "$T/race.release" "$T/race.body"
+  i=0
+  while [ "$i" -lt 205 ]; do
+    i=$((i+1))
+    printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((5050000+i)) > "$SFT/state/running/race-dead-$i.json"
+  done
+  if [ "$race_mode" = marker_first ]; then
+    bash -c '. "$1/setup/lib-running.sh"; replacing_marker_set "$2" "orca-factory-upgrade:test"' _ "$D" "$SFT"
+  fi
+  PS_HOLD_READY="$T/race.ready" PS_HOLD_RELEASE="$T/race.release" PS_HOLD_REAL="$REAL_PS" \
+    PATH="$T/psholdbin:$PATH" FACTORY_SF="$SFT" BODY_LOG="$T/race.body" "$T/race-script.sh" >/dev/null 2>"$T/race.err" &
+  race_pid=$!
+  i=0
+  while [ ! -f "$T/race.ready" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+  ok "$race_mode: the script is paused before publishing its record" "[ -f '$T/race.ready' ] && [ ! -e '$SFT/state/running/$race_pid.json' ] && [ ! -s '$T/race.body' ]"
+  bash -c '. "$1/setup/lib-running.sh"; if [ "$3" = before_marker ]; then replacing_marker_set "$2" "orca-factory-upgrade:test"; fi; scan_running_work "$2" "$1"; replacing_marker_remove_own "$2" "orca-factory-upgrade:test"' _ "$D" "$SFT" "$race_mode"
+  : > "$T/race.release"
+  wait "$race_pid"; race_rc=$?
+  wait_race_log=""
+  i=0
+  while [ ! -s "$T/race.body" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+  if [ -f "$T/race.body" ]; then wait_race_log=$(cat "$T/race.body"); fi
+  ok "$race_mode: a replacement finished while the record was pending, so the script restarts once and runs no old body" "[ $race_rc = 0 ] && [ '$wait_race_log' = 'restart=1' ] && ! grep -q '^restart=0$' '$T/race.body'"
+  ok "$race_mode: no record is left after the restarted script exits" "wait_no_running_files '$SFT' 20"
+done
+rm -f "$T/race.ready" "$T/race.release" "$T/race.body" "$SFT/state/replacing.json" "$SFT/state/replacing-generation" "$SFT/state/running"/*.json
 
 echo "--- marker order A: marker set first, script waits, restarts and runs its body once"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-a.log"
