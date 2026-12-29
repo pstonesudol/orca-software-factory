@@ -248,14 +248,15 @@ start_suite() { # SLOT PLAN_INDEX
   ( TMPDIR="$tmpdir"; export TMPDIR; exec bash "$p" ) </dev/null >"$logfile" 2>&1 &
   pid="$!"
   set +m
-  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || true
+  # Record the slot before the ps lookup so a signal arriving while ps runs still stops the suite.
+  SLOT_PID[$slot]="$pid"
   SLOT_PGID[$slot]=""
+  SLOT_PLAN[$slot]="$idx"
+  SLOT_START[$slot]="$SECONDS"
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || true
   if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
     SLOT_PGID[$slot]="$pgid"
   fi
-  SLOT_PID[$slot]="$pid"
-  SLOT_PLAN[$slot]="$idx"
-  SLOT_START[$slot]="$SECONDS"
   printf 'started %s\n' "$label"
 }
 

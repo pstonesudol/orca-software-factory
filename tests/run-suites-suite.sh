@@ -158,6 +158,51 @@ fi
 ok "the runner exits 143 after TERM while the suite child ignores TERM" '[ "$rc" = 143 ]'
 ok "the signal handler kills the TERM-ignoring child group" '[ "$sigterm_child_alive" = 0 ]'
 
+echo "--- a TERM during the process group lookup stops the suite that was just started"
+mkdir -p "$T/case-startwindow/tests" "$T/case-startwindow/bin"
+cat > "$T/case-startwindow/bin/ps" <<EOF
+#!/bin/bash
+touch "$T/startwindow-ps.called"
+sleep 1
+exec /bin/ps "\$@"
+EOF
+chmod +x "$T/case-startwindow/bin/ps"
+cat > "$T/case-startwindow/tests/astartwin-suite.sh" <<EOF
+#!/bin/bash
+echo \$\$ > "$T/startwindow-suite.pid"
+exec sleep 300
+EOF
+printf 'astartwin-suite\t100\n' > "$T/case-startwindow/weights.tsv"
+PATH="$T/case-startwindow/bin:$PATH" bash "$RUNNER" --shards 1 --jobs 1 --dir "$T/case-startwindow/tests" --weights "$T/case-startwindow/weights.tsv" --timeout 60 1 > "$T/startwindow.out" 2> "$T/startwindow.out.err" &
+rpid=$!
+n=0
+while [ "$n" -lt 100 ] && [ ! -f "$T/startwindow-ps.called" ]; do
+  sleep 0.1
+  n=$((n + 1))
+done
+kill -TERM "$rpid" 2>/dev/null || true
+rc=0
+wait "$rpid" || rc=$?
+if [ -f "$T/startwindow-suite.pid" ]; then
+  spid="$(cat "$T/startwindow-suite.pid")"
+  n=0
+  while [ "$n" -lt 50 ] && kill -0 "$spid" 2>/dev/null; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  if kill -0 "$spid" 2>/dev/null; then
+    startwindow_suite_alive=1
+    kill -KILL "$spid" 2>/dev/null || true
+  else
+    startwindow_suite_alive=0
+  fi
+else
+  startwindow_suite_alive=2
+fi
+ok "the ps stub marked the process group lookup window" '[ -f "$T/startwindow-ps.called" ]'
+ok "the runner exits 143 after TERM during the process group lookup" '[ "$rc" = 143 ]'
+ok "the just-started suite process is gone after TERM during the lookup" '[ "$startwindow_suite_alive" = 0 ]'
+
 echo "--- SIGINT is not ignored in a started suite"
 fx="$T/case-sig/tests"
 mkdir -p "$fx"
