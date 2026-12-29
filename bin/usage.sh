@@ -302,19 +302,22 @@ jq -n -c "$TS_JQ"'
   | ([$db_in[] | select(nonzero)]) as $dbnz
   | ([$dbnz[] | select(.provider == "claude-agent")] | sort_by(.ts)) as $db_claude
   | ([$dbnz[] | select(.provider != "claude-agent")]) as $db_other
+  | ([$claude0 | to_entries[]
+      | {key: ((.value.input | tostring) + ":" + (.value.cache_write | tostring) + ":" + (.value.cache_read | tostring)), value: .key}]
+     | group_by(.key)
+     | map({key: .[0].key, value: (map(.value) | sort)})
+     | from_entries) as $index0
   | (reduce $db_claude[] as $row (
-       {claude:$claude0, unpaired:[]};
-       . as $st
-       | ([range(0; ($st.claude | length)) as $k
-           | select(($st.claude[$k].used | not)
-               and $st.claude[$k].input == $row.input
-               and $st.claude[$k].cache_write == $row.cache_write
-               and $st.claude[$k].cache_read == $row.cache_read) | $k] | .[0] // null) as $idx
+       {claude:$claude0, idx:$index0, unpaired:[]};
+       ((($row.input | tostring) + ":" + ($row.cache_write | tostring) + ":" + ($row.cache_read | tostring))) as $key
+       | . as $st
+       | (($st.idx[$key] // []) | .[0] // null) as $idx
        | if $idx == null then
            .unpaired = (.unpaired + [$row])
          else
-           (merge_pair($st.claude[$idx]; $row)) as $p
-           | .claude = (.claude | .[$idx] = ($st.claude[$idx] + $p + {used:true}))
+           .idx = ($st.idx | .[$key] = (($st.idx[$key] // [])[1:]))
+           | (merge_pair($st.claude[$idx]; $row)) as $p
+           | .claude = ($st.claude | .[$idx] = ($st.claude[$idx] + $p + {used:true}))
          end
      )) as $paired
   | ([$paired.claude[], $paired.unpaired[], $db_other[]]
