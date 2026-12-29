@@ -1442,6 +1442,105 @@ set_idle_marker DEV-799 disp-f2s-b "$DEV791_OLD_IDLE"
 run_cleanup
 ok "stranded idle handover stops the latest dispatch once its own observation is past the idle limit" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f2s-b ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped stranded worker disp-f2s-b for DEV-799$' && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-799/state.json' >/dev/null && [ ! -e '$SF/state/claims/test-app/DEV-799/idle-worker-disp-f2s-a.json' ] && [ ! -e '$SF/state/claims/test-app/DEV-799/idle-worker-disp-f2s-b.json' ]"
 
+echo "--- DEV-791 fix round 3: guarded sweeps clear the idle markers of the later dispatch in the chain"
+DEV791_GUARD_OLD=$(( $(date -u +%s) - 7 * 3600 ))
+dev791_guard_set() { # KEY GUARD
+  local key=$1 guard=$2 f="$SF/state/claims/test-app/$1/state.json"
+  case "$guard" in
+    onhold)
+      jq '.onHold=true' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f";;
+    prlock)
+      jq '.prNumber=791' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+      FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire pr-791 suite-owner 90 || exit 2;;
+    mergequeue)
+      FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue "merge-$key-pr791" 90 || exit 2;;
+    reviewwait)
+      jq --argjson u "$(( $(date -u +%s) + 3600 ))" '.reviewWaitUntil=$u' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f";;
+  esac
+}
+dev791_guard_clear() { # KEY GUARD
+  local key=$1 guard=$2 f="$SF/state/claims/test-app/$1/state.json"
+  case "$guard" in
+    onhold)
+      jq 'del(.onHold)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f";;
+    prlock)
+      FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release pr-791 suite-owner >/dev/null 2>&1 || true
+      jq 'del(.prNumber)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f";;
+    mergequeue)
+      FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue "merge-$key-pr791" >/dev/null 2>&1 || true;;
+    reviewwait)
+      jq 'del(.reviewWaitUntil)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f";;
+  esac
+}
+
+idx=870
+for guard in onhold prlock mergequeue reviewwait; do
+  key="DEV-$idx"; name="dev-$idx-gcur"
+  reset_fixtures
+  make_ws "$name" "$key" || exit 2
+  set_claim_worker "$key" dev disp-gc-a '.staleDispatchIds=["disp-gc-keep"]'
+  set_ticket "$key" Done
+  set_pr_list "$key" '[]'
+  set_worker_show disp-gc-a "$(worker_show_json_handed_on disp-gc-b)"
+  set_worker_show disp-gc-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+  set_worker_show disp-gc-keep "$(worker_show_json working "$(date -u +%FT%TZ)")"
+  set_idle_marker "$key" disp-gc-b "$DEV791_GUARD_OLD"
+  : > "$STUB_CTRL/linear_fail"
+  dev791_guard_set "$key" "$guard"
+  run_cleanup
+  ok "at-stage current handover under $guard guard clears the later dispatch's old marker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop --dispatch disp-gc-b ' '$STUB_LOG' && [ ! -e '$SF/state/claims/test-app/$key/idle-worker-disp-gc-b.json' ]"
+  dev791_guard_clear "$key" "$guard"
+  rm -f "$STUB_CTRL/linear_fail"
+  DEV791_GUARD_START=$(date -u +%s)
+  : > "$STUB_LOG"
+  run_cleanup
+  ok "at-stage current handover first sweep after $guard guard lifts does not stop idle B" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop --dispatch disp-gc-b ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/$key/state.json' >/dev/null"
+  idx=$((idx + 1))
+done
+
+idx=880
+for guard in onhold prlock mergequeue reviewwait; do
+  key="DEV-$idx"; name="dev-$idx-gstale"
+  reset_fixtures
+  make_ws "$name" "$key" || exit 2
+  set_claim_worker "$key" released "" 'del(.dispatchId) | .staleDispatchIds=["disp-gs-a"]'
+  set_ticket "$key" "In Progress"
+  set_pr_list "$key" '[]'
+  set_worker_show disp-gs-a "$(worker_show_json_handed_on disp-gs-b)"
+  set_worker_show disp-gs-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+  set_idle_marker "$key" disp-gs-b "$DEV791_GUARD_OLD"
+  dev791_guard_set "$key" "$guard"
+  run_cleanup
+  ok "stranded handover under $guard guard clears the later dispatch's old marker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop --dispatch disp-gs-b ' '$STUB_LOG' && [ ! -e '$SF/state/claims/test-app/$key/idle-worker-disp-gs-b.json' ]"
+  dev791_guard_clear "$key" "$guard"
+  DEV791_GUARD_START=$(date -u +%s)
+  : > "$STUB_LOG"
+  run_cleanup
+  ok "stranded handover first sweep after $guard guard lifts does not stop idle B" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop --dispatch disp-gs-b ' '$STUB_LOG' && [ -f '$SF/state/claims/test-app/$key/idle-worker-disp-gs-b.json' ] && jq -e --argjson t '$DEV791_GUARD_START' '.dispatchId==\"disp-gs-b\" and .recordedDispatchId==\"disp-gs-a\" and (.firstIdleAt|type)==\"number\" and .firstIdleAt >= \$t' '$SF/state/claims/test-app/$key/idle-worker-disp-gs-b.json' >/dev/null && jq -e '.staleDispatchIds==[\"disp-gs-a\"]' '$SF/state/claims/test-app/$key/state.json' >/dev/null"
+  idx=$((idx + 1))
+done
+
+reset_fixtures
+set_claim_worker DEV-890 released disp-gr-a
+set_ticket DEV-890 "In Progress"
+set_pr_list DEV-890 '[]'
+set_worker_show disp-gr-a "$(worker_show_json_handed_on disp-gr-b)"
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-gr-b.fail"
+printf '{"dispatchId":"disp-gr-b","recordedDispatchId":"disp-gr-a","firstIdleAt":%s}\n' "$DEV791_GUARD_OLD" > "$SF/state/claims/test-app/DEV-890/idle-worker-disp-gr-b.json"
+dev791_guard_set DEV-890 onhold
+run_cleanup
+ok "a guarded sweep clears a later dispatch marker carrying recordedDispatchId without reading the chain" "[ $rc = 0 ] && [ ! -e '$SF/state/claims/test-app/DEV-890/idle-worker-disp-gr-b.json' ] && ! grep -q 'worker-show --dispatch disp-gr-b' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-891 released "" 'del(.dispatchId) | .stoppedDispatchId="disp-iso-1" | .staleDispatchIds=["disp-iso-1","disp-iso-2"]'
+set_ticket DEV-891 "In Progress"
+set_pr_list DEV-891 '[]'
+set_worker_show disp-iso-2 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-891 disp-iso-1 "$DEV791_GUARD_OLD"
+set_idle_marker DEV-891 disp-iso-2 "$(date -u +%s)"
+run_cleanup
+ok "clearing one stopped stale dispatch's marker leaves another stale id's marker untouched" "[ $rc = 0 ] && [ ! -e '$SF/state/claims/test-app/DEV-891/idle-worker-disp-iso-1.json' ] && [ -f '$SF/state/claims/test-app/DEV-891/idle-worker-disp-iso-2.json' ] && jq -e '.staleDispatchIds==[\"disp-iso-2\"]' '$SF/state/claims/test-app/DEV-891/state.json' >/dev/null"
+
 reset_fixtures
 make_ws dev-361-dryrel DEV-361 || exit 2
 set_claim DEV-361 released
