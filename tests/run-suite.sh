@@ -19,9 +19,29 @@ case "$*" in
     [ "${STUB_PR_LIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
     [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
     printf '[{"number":%s,"state":"open"}]\n' "${STUB_PR_LIST_NUMBER:-5}"; exit 0;;
+  "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api graphql"*)
+    [ "${STUB_THREADS_FAIL:-0}" = 1 ] && exit 1
+    echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api "*"/pulls/"*"/reviews "*)
+    [ "${STUB_REVIEWS_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_LATEST_REVIEWS_JSON:-}" ]; then
+      printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z")}'
+    fi
+    exit 0;;
+  *"--json mergeStateStatus,mergeable"*)
+    [ "${STUB_MERGEABLE_FAIL:-0}" = 1 ] && exit 1
+    printf '{"mergeable":"%s"}\n' "${STUB_MERGEABLE:-clean}"; exit 0;;
+  *"--json statusCheckRollup"*)
+    [ "${STUB_CHECKS_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"
+    else printf '[{"name":"build","state":"pass"}]\n'; fi
+    exit 0;;
   *"--json headRefOid"*)
     [ "${STUB_PR_HEAD_FAIL:-0}" = 1 ] && { echo "gh: simulated head read failure" >&2; exit 1; }
-    printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-head1}"; exit 0;;
+    printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-${STUB_HEAD_SHA:-def456}}"; exit 0;;
+  *"--json labels "*) printf '{"labels":[]}\n'; exit 0;;
+  "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
 esac
 exit 0
 EOF
@@ -864,51 +884,208 @@ hand_fix_claim() { # KEY HEAD_PRESENT [EXTRA_JQ]
     jq "$extra" "$cf" > "$cf.tmp" && mv "$cf.tmp" "$cf"
   fi
 }
-hand_fix_claim ENG-247 oldhead
-F247="$SFT/state/claims/test-app/ENG-247/state.json"
-rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-247 fix stub/a > "$T/run247.out" 2>&1 || rc=$?
+hand_fix_claim ENG-265 oldhead
+F247="$SFT/state/claims/test-app/ENG-265/state.json"
+rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-265 fix stub/a > "$T/run247.out" 2>&1 || rc=$?
 ok "F3: a hand-started fix on the recorded head keeps clashCountedHead and clears the fix round record in the same write" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F247' >/dev/null"
-hand_fix_claim ENG-248 oldhead
-F248="$SFT/state/claims/test-app/ENG-248/state.json"
-rc=0; STUB_PR_HEAD=newhead "$SFT/bin/run.sh" ENG-248 fix stub/a > "$T/run248.out" 2>&1 || rc=$?
+hand_fix_claim ENG-266 oldhead
+F248="$SFT/state/claims/test-app/ENG-266/state.json"
+rc=0; STUB_PR_HEAD=newhead "$SFT/bin/run.sh" ENG-266 fix stub/a > "$T/run248.out" 2>&1 || rc=$?
 ok "F3: a hand-started fix on a different head removes clashCountedHead and the fix round record" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not) and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F248' >/dev/null"
-hand_fix_claim ENG-249 oldhead
-F249="$SFT/state/claims/test-app/ENG-249/state.json"
-rc=0; STUB_PR_HEAD_FAIL=1 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-249 fix stub/a > "$T/run249.out" 2>&1 || rc=$?
+hand_fix_claim ENG-267 oldhead
+F249="$SFT/state/claims/test-app/ENG-267/state.json"
+rc=0; STUB_PR_HEAD_FAIL=1 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-267 fix stub/a > "$T/run249.out" 2>&1 || rc=$?
 ok "F3: a hand-started fix whose pull request head cannot be read removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F249' >/dev/null"
-hand_fix_claim ENG-250 oldhead
-F250="$SFT/state/claims/test-app/ENG-250/state.json"
-rc=0; STUB_PR_HEAD=newhead WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-250 fix stub/a > "$T/run250.out" 2>&1 || rc=$?
+hand_fix_claim ENG-268 oldhead
+F250="$SFT/state/claims/test-app/ENG-268/state.json"
+rc=0; STUB_PR_HEAD=newhead WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-268 fix stub/a > "$T/run250.out" 2>&1 || rc=$?
 ok "F3: a failed hand-started fix start leaves clashCountedHead as it was" "[ $rc = 1 ] && jq -e '.clashCountedHead==\"oldhead\"' '$F250' >/dev/null"
-hand_fix_claim ENG-251 oldhead '.fixStartPending={roundKind:"clash",attemptsDelta:1,staleReviewPending:false}'
-F251="$SFT/state/claims/test-app/ENG-251/state.json"
-rc=0; STUB_PR_HEAD=newhead "$SFT/bin/run.sh" ENG-251 fix stub/a > "$T/run251.out" 2>&1 || rc=$?
+hand_fix_claim ENG-269 oldhead '.fixStartPending={roundKind:"clash",attemptsDelta:1,staleReviewPending:false}'
+F251="$SFT/state/claims/test-app/ENG-269/state.json"
+rc=0; STUB_PR_HEAD=newhead "$SFT/bin/run.sh" ENG-269 fix stub/a > "$T/run251.out" 2>&1 || rc=$?
 ok "F3: a fix start by bin/remediate.sh keeps its own rule and leaves clashCountedHead for its pending bookkeeping" "[ $rc = 0 ] && jq -e '.clashCountedHead==\"oldhead\" and (.fixStartPending | type)==\"object\"' '$F251' >/dev/null"
-hand_fix_claim ENG-252 oldhead
-F252="$SFT/state/claims/test-app/ENG-252/state.json"
-rc=0; STUB_PR_HEAD=newhead WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-252 fix stub/a > "$T/run252.out" 2>&1 || rc=$?
+hand_fix_claim ENG-270 oldhead
+F252="$SFT/state/claims/test-app/ENG-270/state.json"
+rc=0; STUB_PR_HEAD=newhead WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-270 fix stub/a > "$T/run252.out" 2>&1 || rc=$?
 ok "F3 A3: an unknown hand-started fix start with no dispatch keeps the removed clashCountedHead removed" "[ $rc = 7 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not) and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F252' >/dev/null"
-hand_fix_claim ENG-253 oldhead
-F253="$SFT/state/claims/test-app/ENG-253/state.json"
-rc=0; STUB_PR_HEAD=newhead WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-253 fix stub/a > "$T/run253.out" 2>&1 || rc=$?
+hand_fix_claim ENG-271 oldhead
+F253="$SFT/state/claims/test-app/ENG-271/state.json"
+rc=0; STUB_PR_HEAD=newhead WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-271 fix stub/a > "$T/run253.out" 2>&1 || rc=$?
 ok "F3 A3: a proven failed hand-started fix start still restores the removed clashCountedHead" "[ $rc = 1 ] && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F253' >/dev/null"
-hand_fix_claim ENG-254 oldhead
-F254="$SFT/state/claims/test-app/ENG-254/state.json"
+hand_fix_claim ENG-272 oldhead
+F254="$SFT/state/claims/test-app/ENG-272/state.json"
 : > "$STUB_LOG"
-rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-254 fix stub/a > "$T/run254.out" 2>&1 || rc=$?
-ok "F12: a hand-started fix with no prNumber finds the PR by branch factory/ENG-254 and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr list .*--json number,state .*--head factory/ENG-254 ' '$STUB_LOG' && grep -q '^gh pr view 5 .*--json headRefOid' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F254' >/dev/null"
-hand_fix_claim ENG-255 oldhead '.reviewRounds={pr:7,stop:false,ownerQuestionAt:null,findings:[],rounds:[]}'
-F255="$SFT/state/claims/test-app/ENG-255/state.json"
+rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-272 fix stub/a > "$T/run254.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix with no prNumber finds the PR by branch factory/ENG-272 and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr list .*--json number,state .*--head factory/ENG-272 ' '$STUB_LOG' && grep -q '^gh pr view 5 .*--json headRefOid' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F254' >/dev/null"
+hand_fix_claim ENG-273 oldhead '.reviewRounds={pr:7,stop:false,ownerQuestionAt:null,findings:[],rounds:[]}'
+F255="$SFT/state/claims/test-app/ENG-273/state.json"
 : > "$STUB_LOG"
-rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-255 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-273 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
 ok "F12: a hand-started fix with neither prNumber nor branch list takes the first recorded review PR and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr view 7 .*--json headRefOid' '$STUB_LOG' && ! grep -q '^gh pr view 5 ' '$STUB_LOG' && ! grep -q '^gh pr list .*--json number,state' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F255' >/dev/null"
-hand_fix_claim ENG-256 oldhead
-F256="$SFT/state/claims/test-app/ENG-256/state.json"
-rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-256 fix stub/a > "$T/run256.out" 2>&1 || rc=$?
+hand_fix_claim ENG-274 oldhead
+F256="$SFT/state/claims/test-app/ENG-274/state.json"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-274 fix stub/a > "$T/run256.out" 2>&1 || rc=$?
 ok "F12: a hand-started fix with no PR number from any source removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F256' >/dev/null"
-hand_fix_claim ENG-257 oldhead
-F257="$SFT/state/claims/test-app/ENG-257/state.json"
-rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_FAIL=1 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-257 fix stub/a > "$T/run257.out" 2>&1 || rc=$?
+hand_fix_claim ENG-275 oldhead
+F257="$SFT/state/claims/test-app/ENG-275/state.json"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_FAIL=1 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-275 fix stub/a > "$T/run257.out" 2>&1 || rc=$?
 ok "F12: a hand-started fix whose branch list cannot be read removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F257' >/dev/null"
+echo "--- DEV-759 F2: a hand-started fix records the review kind for an eligible extra round"
+cp "$SFT/intake-policy.json" "$T/pol.before-f2"
+jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+eligible_review_record() { # STATE_FILE ROUNDS
+  jq --argjson n "$2" '
+    .reviewRounds={
+      pr:5, stop:false, stopReason:null, ownerQuestionAt:null, resumedAtRound:0,
+      findings:[{id:"F1",blocking:true,text:"open finding",note:null,whyMissed:null,ownerChoice:null,firstRound:1,lastRound:$n,status:"open",answer:null,rounds:([range(1; $n+1)])}],
+      rounds:([range(1; $n+1) | {round:.,verdict:"CHANGES_REQUESTED",head:"h",at:"2020-01-01T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F1"]}])
+    }
+  ' "$1" > "$1.tmp.$$" && mv "$1.tmp.$$" "$1"
+}
+new_claim ENG-247
+F247="$SFT/state/claims/test-app/ENG-247/state.json"
+eligible_review_record "$F247" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-247 fix stub/a > "$T/run247.out" 2>&1 || rc=$?
+ok "DEV-759 F2: an eligible run.sh fix start records lastFixRoundKind review with its dispatch and charges extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and .lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-run-1\" and .extraReviewRounds==1 and .extraReviewRetries==0 and ((.attempts // 0)==0)' '$F247' >/dev/null"
+new_claim ENG-248
+F248="$SFT/state/claims/test-app/ENG-248/state.json"
+eligible_review_record "$F248" 2
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-248 fix stub/a > "$T/run248.out" 2>&1 || rc=$?
+ok "DEV-759 F2: an ineligible run.sh fix start stays real and charges no extraReviewRounds" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F248' >/dev/null"
+jq '.limits.autoExtraReviewRounds=0' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+new_claim ENG-249
+F249="$SFT/state/claims/test-app/ENG-249/state.json"
+eligible_review_record "$F249" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-249 fix stub/a > "$T/run249.out" 2>&1 || rc=$?
+ok "DEV-759 F2: with the key missing or 0 a run.sh fix start stays real and nothing changes" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F249' >/dev/null"
+ok "DEV-759 F1: with the key missing or 0 run.sh makes no extra forge calls" "! grep -q 'mergeStateStatus,mergeable\\|statusCheckRollup\\|/reviews \\|pr diff\\|--json labels' '$STUB_LOG'"
+
+echo "--- DEV-759 F1: a hand-started fix is an extra review round only when the review is the only blocker"
+jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+run_fix_not_review() { # KEY ENV...
+  local k=$1 f; shift
+  new_claim "$k"
+  f="$SFT/state/claims/test-app/$k/state.json"
+  eligible_review_record "$f" 4
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  rc=0; env "$@" "$SFT/bin/run.sh" "$k" fix stub/a > "$T/run-$k.out" 2>&1 || rc=$?
+  ok "DEV-759 F1 $k: a normal round starts one worker, charges attempts and no extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .lastFixRoundDispatch==\"disp-run-1\" and .attempts==1 and (.extraReviewRounds // 0)==0' '$f' >/dev/null"
+}
+run_fix_not_review ENG-250 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]'
+run_fix_not_review ENG-251 STUB_MERGEABLE=conflict
+run_fix_not_review ENG-252 STUB_CHECKS_FAIL=1
+run_fix_not_review ENG-253 STUB_MERGEABLE_FAIL=1
+run_fix_not_review ENG-254 STUB_UNRESOLVED_THREADS=1
+new_claim ENG-324
+F324="$SFT/state/claims/test-app/ENG-324/state.json"
+eligible_review_record "$F324" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot "$SFT/bin/run.sh" ENG-324 fix stub/a > "$T/run324.out" 2>&1 || rc=$?
+ok "DEV-759 F16: a person's change request next to open findings keeps a hand-started fix real and charges attempts, not extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .attempts==1 and (.extraReviewRounds // 0)==0' '$F324' >/dev/null"
+
+new_claim ENG-255
+F255="$SFT/state/claims/test-app/ENG-255/state.json"
+eligible_review_record "$F255" 4
+jq '.staleReviewPending=true' "$F255" > "$F255.tmp.$$" && mv "$F255.tmp.$$" "$F255"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-255 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
+ok "DEV-759 F1 ENG-255: a stale review marker next to the findings keeps the round normal" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .attempts==1 and (.extraReviewRounds // 0)==0' '$F255' >/dev/null"
+
+new_claim ENG-259
+F259="$SFT/state/claims/test-app/ENG-259/state.json"
+eligible_review_record "$F259" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-259 fix stub/a > "$T/run259.out" 2>&1 || rc=$?
+ok "DEV-759 F1/F3 ENG-259: unknown direct real round leaves a real fixStartPending and charges nothing yet" "[ $rc = 7 ] && jq -e '.fixStartPending.roundKind==\"real\" and (.attempts // 0)==0 and (.extraReviewRounds // 0)==0' '$F259' >/dev/null"
+WT259="$HOME/orca/workspaces/test-app/eng-259-wt"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT259}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-real-adopt"}],scope:{source:"all"},nextCursor:null}}')" "$SFT/bin/run.sh" ENG-259 fix stub/a > "$T/run259-adopt.out" 2>&1 || rc=$?
+ok "DEV-759 F1/F3 ENG-259: adoption charges attempts once, not extraReviewRounds, like remediate" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.dispatchId==\"disp-real-adopt\" and .lastFixRoundKind==\"real\" and .attempts==1 and (.extraReviewRounds // 0)==0 and (has(\"fixStartPending\")|not)' '$F259' >/dev/null"
+
+new_claim ENG-260
+F260="$SFT/state/claims/test-app/ENG-260/state.json"
+eligible_review_record "$F260" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_MERGEABLE=conflict WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-260 fix stub/a > "$T/run260.out" 2>&1 || rc=$?
+ok "DEV-759 F1/F3 ENG-260: a proven failed normal round clears pending and charges nothing" "[ $rc = 1 ] && jq -e '(.attempts // 0)==0 and (.extraReviewRounds // 0)==0 and (has(\"fixStartPending\")|not) and (has(\"lastFixRoundKind\")|not)' '$F260' >/dev/null"
+
+echo "--- DEV-759 F3: an unknown direct extra review start records pending so adoption counts it once"
+new_claim ENG-256
+F256="$SFT/state/claims/test-app/ENG-256/state.json"
+eligible_review_record "$F256" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-256 fix stub/a > "$T/run256.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-256: unknown start without a dispatch exits 7 and leaves a review fixStartPending, charging nothing yet" "[ $rc = 7 ] && jq -e '.fixStartPending.roundKind==\"review\" and .fixStartPending.attemptsDelta==1 and (.extraReviewRounds // 0)==0 and .startInProgress.stage==\"fix\"' '$F256' >/dev/null"
+WT256="$HOME/orca/workspaces/test-app/eng-256-wt"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT256}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-direct-adopt"}],scope:{source:"all"},nextCursor:null}}')" "$SFT/bin/run.sh" ENG-256 fix stub/a > "$T/run256-adopt.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-256: a later adoption applies the pending review bookkeeping once and starts no second worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchId==\"disp-direct-adopt\" and .lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-direct-adopt\" and .extraReviewRounds==1 and ((.attempts // 0)==0) and (has(\"fixStartPending\")|not) and (has(\"startInProgress\")|not)' '$F256' >/dev/null"
+
+new_claim ENG-257
+F257="$SFT/state/claims/test-app/ENG-257/state.json"
+eligible_review_record "$F257" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-257 fix stub/a > "$T/run257.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-257: a proven failed direct extra review start clears its pending record and counts nothing" "[ $rc = 1 ] && jq -e '(has(\"fixStartPending\")|not) and (.extraReviewRounds // 0)==0 and (has(\"lastFixRoundKind\")|not)' '$F257' >/dev/null"
+
+new_claim ENG-258
+F258="$SFT/state/claims/test-app/ENG-258/state.json"
+eligible_review_record "$F258" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="stub/a" "$SFT/bin/run.sh" ENG-258 fix stub/a > "$T/run258.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-258: unknown start with a dispatch keeps the review pending record and charges nothing until adoption" "[ $rc = 7 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-unknown-1\" and .fixStartPending.roundKind==\"review\" and (.extraReviewRounds // 0)==0' '$F258' >/dev/null"
+
+echo "--- DEV-759 budget: a direct extra review round starts only under limits.autoExtraReviewRounds"
+new_claim ENG-261
+F261="$SFT/state/claims/test-app/ENG-261/state.json"
+eligible_review_record "$F261" 4
+jq '.extraReviewRounds=5' "$F261" > "$F261.tmp.$$" && mv "$F261.tmp.$$" "$F261"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-261 fix stub/a > "$T/run261.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-261: 5 of 6 used starts one worker and gives 6" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and .lastFixRoundKind==\"review\" and .extraReviewRounds==6 and ((.attempts // 0)==0)' '$F261' >/dev/null"
+
+new_claim ENG-262
+F262="$SFT/state/claims/test-app/ENG-262/state.json"
+eligible_review_record "$F262" 4
+jq '.extraReviewRounds=6' "$F262" > "$F262.tmp.$$" && mv "$F262.tmp.$$" "$F262"
+rm -f "$SFT/tmp/ENG-262-review-rounds-question.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-262 fix stub/a > "$T/run262.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-262: 6 of 6 starts nothing, changes no counter and exits 6" "[ $rc = 6 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"claimed\" and .extraReviewRounds==6 and ((.attempts // 0)==0) and (has(\"fixStartPending\")|not) and (has(\"startInProgress\")|not)' '$F262' >/dev/null"
+ok "DEV-759 budget ENG-262: 6 of 6 stops the claim the same way as other review stops and writes the question" "jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"budget\" and (.reviewRounds.ownerQuestionAt|type)==\"string\" and .onHold==true' '$F262' >/dev/null && [ -s '$SFT/tmp/ENG-262-review-rounds-question.md' ] && grep -q '^Reason: the extra review round budget is used up (limits.autoExtraReviewRounds)' '$SFT/tmp/ENG-262-review-rounds-question.md'"
+ok "DEV-759 budget ENG-262: 6 of 6 logs one review_rounds_stop with reason budget and extraUsed 6" "jq -se '[.[] | select(.event==\"review_rounds_stop\" and .issue==\"ENG-262\" and .reason==\"budget\" and .autoExtraRounds==6 and .extraUsed==6)] | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+rc=0; "$SFT/bin/findings.sh" resume ENG-262 > "$T/run262-resume.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-262: findings.sh resume clears the stop and resets the extra review counter" "[ $rc = 0 ] && jq -e '.reviewRounds.stop==false and .reviewRounds.stopReason==null and (.reviewRounds.ownerQuestionAt // null)==null and .extraReviewRounds==0 and (.onHold // false)==false' '$F262' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-262 fix stub/a > "$T/run262-after.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-262: after resume the next start is allowed and charges one extra review round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .extraReviewRounds==1 and .lastFixRoundKind==\"review\" and ((.attempts // 0)==0)' '$F262' >/dev/null"
+
+new_claim ENG-263
+F263="$SFT/state/claims/test-app/ENG-263/state.json"
+eligible_review_record "$F263" 4
+jq '.extraReviewRounds=5' "$F263" > "$F263.tmp.$$" && mv "$F263.tmp.$$" "$F263"
+rm -f "$SFT/tmp/ENG-263-review-rounds-question.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-263 fix stub/a > "$T/run263-fail1.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-263: a fix worker that fails clearly at 5 of 6 charges nothing and writes no question" "[ $rc = 1 ] && jq -e '.extraReviewRounds==5 and (has(\"fixStartPending\")|not) and (.reviewRounds.stop // false)==false and (.reviewRounds.rounds|length)==4' '$F263' >/dev/null && [ ! -e '$SFT/tmp/ENG-263-review-rounds-question.md' ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-263 fix stub/a > "$T/run263-fail2.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-263: another fix worker failing after it still charges nothing without a new review" "[ $rc = 1 ] && jq -e '.extraReviewRounds==5 and (has(\"fixStartPending\")|not) and (.reviewRounds.stop // false)==false and (.reviewRounds.rounds|length)==4' '$F263' >/dev/null && [ ! -e '$SFT/tmp/ENG-263-review-rounds-question.md' ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-263 fix stub/a > "$T/run263-ok.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-263: after the failed starts the next start is allowed and gives 6" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .extraReviewRounds==6 and .lastFixRoundKind==\"review\" and ((.attempts // 0)==0)' '$F263' >/dev/null"
+
+new_claim ENG-264
+F264="$SFT/state/claims/test-app/ENG-264/state.json"
+eligible_review_record "$F264" 4
+jq '.extraReviewRounds=6' "$F264" > "$F264.tmp.$$" && mv "$F264.tmp.$$" "$F264"
+rm -f "$SFT/tmp/ENG-264-review-rounds-question.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SFT/bin/run.sh" ENG-264 fix stub/a > "$T/run264.out" 2>&1 || rc=$?
+ok "DEV-759 budget ENG-264: another real blocker at 6 of 6 keeps its normal real counting" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .attempts==1 and .extraReviewRounds==6 and (.reviewRounds.stop // false)==false' '$F264' >/dev/null && [ ! -e '$SFT/tmp/ENG-264-review-rounds-question.md' ]"
+cp "$T/pol.before-f2" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

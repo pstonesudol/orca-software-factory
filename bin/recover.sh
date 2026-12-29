@@ -22,8 +22,10 @@
 #     claim with a readable open PR is handed to bin/remediate.sh before this limit)
 #   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit and round count,
 #     recording the owner ask fields the same way
-#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts and clashRounds
-#     reset to 0, the last fix round record cleared, resume as today
+#   extra review round continuation retries at limits.maxRemediationAttempts : released with needs-human, naming retries and
+#     that limit, recording the owner ask fields the same way; extraReviewRounds counts only fix rounds really started
+#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts, clashRounds,
+#     extraReviewRounds and extraReviewRetries reset to 0, the last fix round record cleared, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"
@@ -44,8 +46,8 @@ live() { worker_live_chain "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
-reset_claim() { # KEY REASON [needs-human] [ASK_LIMIT_KEY]
-  local K=$1 REL="" ASK_LIMIT_KEY=${4:-} LABEL_OK=0 COMMENT_OK=0
+reset_claim() { # KEY REASON [needs-human] [ASK_LIMIT_KEY] [ASK_KIND]
+  local K=$1 REL="" ASK_LIMIT_KEY=${4:-} ASK_KIND=${5:-} LABEL_OK=0 COMMENT_OK=0
   if [ "$3" = "needs-human" ]; then
     if retry orca linear label add "$K" --label needs-human >/dev/null 2>&1; then LABEL_OK=1; fi
     REL=$2
@@ -55,12 +57,20 @@ reset_claim() { # KEY REASON [needs-human] [ASK_LIMIT_KEY]
   if [ -n "$REL" ]; then "$SF/bin/claimctl.sh" release "$K" released "$REL"
   else "$SF/bin/claimctl.sh" release "$K" released; fi
   log "$K" recover "reset: $2"
+  if [ -n "$ASK_LIMIT_KEY" ] && [ -z "$ASK_KIND" ]; then
+    case "$ASK_LIMIT_KEY" in
+      limits.maxClashRounds) ASK_KIND=clash;;
+      limits.autoExtraReviewRounds) ASK_KIND=review;;
+      *) ASK_KIND=real;;
+    esac
+  fi
   # A release at a round limit is an owner ask: record the same fields ask_owner sets in bin/remediate.sh,
   # but only once the needs-human comment was really posted, so a later sweep does not ask for the same limit
   # and a failed notification still lets a later sweep ask. The hand-back check clears these fields.
   if [ -n "$REL" ] && [ -n "$ASK_LIMIT_KEY" ] && [ "$COMMENT_OK" = 1 ]; then
     "$SF/bin/claimctl.sh" set-field "$K" ownerAskBlocker "$2"
     "$SF/bin/claimctl.sh" set-field "$K" ownerAskLimitKey "$ASK_LIMIT_KEY"
+    "$SF/bin/claimctl.sh" set-field "$K" ownerAskKind "$ASK_KIND"
     "$SF/bin/claimctl.sh" set-field "$K" ownerAskCommentPending false
     if [ "$LABEL_OK" = 1 ]; then
       "$SF/bin/claimctl.sh" set-field "$K" ownerAskLabelPending false
@@ -164,12 +174,20 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
       UNKNOWN_DETAIL="killed by signal, exit $RC; worker may be running"
       UNKNOWN_SHORT=" (killed by signal, exit $RC; worker may be running)"
     fi
-    jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    if [ "$ROUND_KIND" = review ]; then
+      jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    else
+      jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    fi
     log "$K" recover "stage $NS worker start result unknown$UNKNOWN_SHORT (attempt $((A+1))); leaving the claim active for the next sweep"
     echo "skip $K: stage $NS start result unknown ($UNKNOWN_DETAIL); leaving the claim active for the next sweep"
     return 0
   fi
-  jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  if [ "$ROUND_KIND" = review ]; then
+    jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  else
+    jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  fi
   log "$K" recover "resuming stage $NS (attempt $((A+1)))"
   [ "$RC" = 0 ] && echo "resumed $K at $NS" || echo "resume of $K failed"
 }
@@ -224,7 +242,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
   if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ]; then
-    CPR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+    CPR=$(claim_pr_number "$F")
     if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
       CLRC=0
       CPL=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || CLRC=$?
@@ -501,6 +519,30 @@ for K in $("$SF/bin/claimctl.sh" active); do
         fi;;
     esac
   fi
+  # A finished extra review round that reached the review or merge queue continues its review or merge
+  # step on the review counter and limit, never the real-problem attempts limit (F3), while the
+  # required checks are readable and none is failing (a red or unreadable read is never a review round).
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_KIND" = real ] && [ "$LAST_FIX_KIND" = review ]; then
+    RV_PR=""
+    RV_STAGE_OK=0
+    case "$MSTAGE" in
+      ci-wait|pr-maintenance|merge-queue|merging)
+        if [ -n "$MPR" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ]; then
+          RV_PR=$MPR; RV_STAGE_OK=1
+        fi;;
+      review)
+        RV_PR=$(claim_pr_number "$F")
+        [[ "$RV_PR" =~ ^[0-9]+$ ]] && RV_STAGE_OK=1;;
+    esac
+    if [ "$RV_STAGE_OK" = 1 ]; then
+      RV_RAW=$(retry cr_checks "$REPO_GH" "$RV_PR" 2>/dev/null); RV_RC=$?
+      if [ "$RV_RC" -eq 0 ] && printf '%s' "$RV_RAW" | jq -e 'type=="array"' >/dev/null 2>&1 \
+        && RV_LINES=$(printf '%s' "$RV_RAW" | checks_by_name 2>/dev/null) \
+        && ! printf '%s\n' "$RV_LINES" | grep -q $'^fail\t'; then
+        ROUND_KIND=review
+      fi
+    fi
+  fi
   # A proven red check head is counted as a clash round at most once: the same head still red on a later sweep
   # needs a fix round, so recover.sh neither counts again nor reruns merge.sh for it. That skip applies only when
   # this sweep proved the red check through base_clash_proof (PROOF_HEAD): a merge rerun that continues a finished
@@ -514,13 +556,27 @@ for K in $("$SF/bin/claimctl.sh" active); do
       unlock_claim; continue
     fi
   fi
-  BUDGET_OK=1
-  round_budget_ok "$F" "$ROUND_KIND" || BUDGET_OK=0
+  ROUND_BUDGET_OK=1
+  if [ "$MERGED_EXCEPTION" = 0 ]; then
+    if [ "$ROUND_KIND" = review ]; then
+      # A finished extra review round always goes on to its review or merge step, also the last one of
+      # the budget; continuation retries (lost review worker, merge rerun) have their own claim field
+      # extraReviewRetries and stop at limits.maxRemediationAttempts, never charging extraReviewRounds
+      # or releasing as if the extra review round budget were used up.
+      ROUND_USED=$(jq -r '.extraReviewRetries // 0' "$F" 2>/dev/null) || ROUND_USED=0
+      case "$ROUND_USED" in ''|*[!0-9]*) ROUND_USED=0;; esac
+      ROUND_MAX=$(max_remediation_attempts)
+      ROUND_LIMIT_KEY=limits.maxRemediationAttempts
+      [ "$ROUND_USED" -lt "$ROUND_MAX" ] || ROUND_BUDGET_OK=0
+    else
+      round_budget_ok "$F" "$ROUND_KIND" || ROUND_BUDGET_OK=0
+    fi
+  fi
   # GitHub sometimes has not worked out yet whether an open pull request can be merged. Never release a
   # merge-stage claim at a round limit while its merge state is unknown: skip this sweep, changing nothing,
   # and log the skip on every sweep so a state that stays unknown is visible. Only the literal unknown value
   # qualifies; an empty or missing field keeps the existing release path.
-  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$BUDGET_OK" = 0 ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_BUDGET_OK" != 1 ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
     && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] \
     && [ "$(printf '%s\n' "$MPRJ" | jq -r '.mergeable // empty' 2>/dev/null)" = unknown ]; then
     case "$MSTAGE" in
@@ -530,13 +586,24 @@ for K in $("$SF/bin/claimctl.sh" active); do
         unlock_claim; continue;;
     esac
   fi
-  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$BUDGET_OK" = 0 ]; then
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_BUDGET_OK" != 1 ]; then
     if [ "$ROUND_KIND" = clash ]; then
       if [ $DRY = 1 ]; then
         echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)"
         unlock_claim
       else
         reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)" needs-human "$ROUND_LIMIT_KEY"
+        unlock_claim
+        echo "released $K (needs-human)"
+      fi
+      continue
+    fi
+    if [ "$ROUND_KIND" = review ]; then
+      if [ $DRY = 1 ]; then
+        echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX extra review round retries used ($ROUND_LIMIT_KEY)"
+        unlock_claim
+      else
+        reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX extra review round retries used ($ROUND_LIMIT_KEY)" needs-human "$ROUND_LIMIT_KEY" review-retry
         unlock_claim
         echo "released $K (needs-human)"
       fi
@@ -596,8 +663,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
            log "$K" recover "could not read the title of PR $PR to continue the merge queue, skipping"
          fi
        elif [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
-         CUR_HEAD=$(printf '%s\n' "$PRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""
-         count_round "$F" "$ROUND_KIND" 0 "${PROOF_HEAD:-}" 1 "$CUR_HEAD"
+         if [ "$ROUND_KIND" = review ]; then
+           jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+         else
+           CUR_HEAD=$(printf '%s\n' "$PRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""
+           count_round "$F" "$ROUND_KIND" 0 "${PROOF_HEAD:-}" 1 "$CUR_HEAD"
+         fi
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi

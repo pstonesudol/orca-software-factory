@@ -23,6 +23,7 @@ A repository set to false still builds, reviews and readies the PR, then stops a
 A PR merged by hand in a forbidden repository still finishes its ticket.
 With bot merging off, `bin/merge.sh` never starts the optional `preMergeStatus` run (it never adds the label), so once `tests macOS` is required the owner must add the `ci: macos` label to the pull request by hand before merging.
 Setting `preMergeStatus` in the running policy and adding `tests macOS` to the required checks in branch protection are both owner actions, not part of the example policy.
+See [the pre-merge test guide](pre-merge-test.md) for the optional extra Mac or Windows test, the policy keys and example workflows.
 
 Rebuild it with `bash docs/assets/build-merge-approval.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0).
 It regenerates the three SVGs from docs/assets/src/merge-approval.ofk.
@@ -148,7 +149,9 @@ After every pull request in the batch merged, the factory compares the tree of t
 If the tip or tree cannot be read after the retries, the batch treats it like a difference: it reports NEEDS HUMAN in the output and log, comments once per ticket that the comparison could not be made, finishes all merged tickets and exits 2.
 The temporary branches are deleted in every case, and a failed delete is retried with the normal retry helper.
 When a branch is still there after the retries, one output line and one log line name it and say `bin/cleanup.sh` removes it later, without changing the exit code.
-`bin/cleanup.sh` takes the repository's merge queue lock without waiting while it lists and deletes leftover `factory/batch/*` and `factory/batch-build/*` branches, releases that lock on every exit, deletes nothing when the lock is held or when the branch listing fails, and prints and logs a failed listing while continuing its other work.
+`bin/cleanup.sh` takes the repository's merge queue lock without waiting only when a leftover `factory/batch/*` or `factory/batch-build/*` branch exists, and releases that lock on every exit.
+While cleanup holds that lock with the owner `cleanup-orphan-<pid>`, `bin/status.sh --json` still reports the repository's merge line instead of null.
+Cleanup deletes nothing when the lock is held or when the branch listing fails, and prints and logs a failed listing while continuing its other work.
 `setup/doctor.sh --offline` passes `--offline` to `setup/validate-policy.sh` and `bin/validate-policy.sh`, which skips the base branch rule probe and prints one WARN line that the rule was not checked because of offline mode; without `--offline` nothing changes.
 A dry run of `bin/cleanup.sh` takes no lock and deletes nothing.
 After the owner switches the up to date rule off, a merge by hand is no longer forced to retest, while single merges by the factory still require an up to date, tested branch and still update and retest before merging.

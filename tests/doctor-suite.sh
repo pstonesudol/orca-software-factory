@@ -197,14 +197,14 @@ ok "unreadable snapshot: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  no inst
 ok "unreadable snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
 cp "$T/manifest.keep" "$SNAP_FILE"
 cp "$SFT/intake-policy.json" "$T/policy.before-widgets"
-env PROJECT_NAME="Widgets App" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo >/dev/null
+env PROJECT_NAME="Widgets App" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo </dev/null >/dev/null
 S1=$(snap); rc=$(doc --offline)
 ok "single-repo instruction files with several configured repos: WARN naming the missing repository" "[ $rc = 0 ] && grep -q 'WARN  installed instruction files still name a single repository while 2 are configured' '$T/log/doc.out' && grep -q 'widgets' '$T/log/doc.out'"
 ok "single-repo instruction files warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
 cp "$T/policy.before-widgets" "$SFT/intake-policy.json"
 rc=$(doc --offline)
 ok "restored single-repo policy: no single-repository warning" "! grep -q 'installed instruction files still name a single repository' '$T/log/doc.out'"
-env PROJECT_NAME="Api App" GITHUB_REPO=acme/api TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo >/dev/null
+env PROJECT_NAME="Api App" GITHUB_REPO=acme/api TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo </dev/null >/dev/null
 rc=$(doc --offline)
 ok "a repo name that is also a common word in bin/*.sh (api) still WARNs: the warning is not hidden by matching executable code" "[ $rc = 0 ] && grep -q 'WARN  installed instruction files still name a single repository while 2 are configured' '$T/log/doc.out' && grep -q ' api' '$T/log/doc.out'"
 cp "$T/policy.before-widgets" "$SFT/intake-policy.json"
@@ -230,7 +230,7 @@ mv "$T/sf.moved" "$SFT"
 mkdir -p "$HOME/.orca/bots/architect"; echo 'hand off to bot:<factory-lead-bot-id>' > "$HOME/.orca/bots/architect/SOUL.md"; rc=$(doc --offline)
 ok "an unfilled <factory-lead-bot-id> in a bot folder: WARN naming the file" "[ $rc = 0 ] && grep -q 'WARN  an installed SOUL.md still holds' '$T/log/doc.out'"
 P="$SFT/intake-policy.json"
-env PROJECT_NAME="Second App" GITHUB_REPO=acme/second TEAM=OPS LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^optional' "$D/setup/init.sh" add-repo >/dev/null
+env PROJECT_NAME="Second App" GITHUB_REPO=acme/second TEAM=OPS LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^optional' "$D/setup/init.sh" add-repo </dev/null >/dev/null
 rc=$(doc)
 ok "second repo checked with its own regex and team" "[ $rc = 1 ] && grep -q 'only 1 checks match' '$T/log/doc.out' && grep -q 'repo view acme/second' '$STUB_LOG' && grep -q 'team OPS --project Second App' '$STUB_LOG'"
 jq '.repositories["Second App"] += {requiredCheckCount:1,mergeMode:"onApproval",testCommands:["make test"],prTitleRule:"Conventional"}' "$P" > "$T/pol" && mv "$T/pol" "$P"
@@ -267,7 +267,7 @@ fi
 echo "UNEXPECTED glab $*" >> "$STUB_LOG.bad"; exit 99
 EOF
 chmod +x "$T/stub/glab"
-env PROJECT_NAME="GL App" GITHUB_REPO=acme/gl-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build$' "$D/setup/init.sh" add-repo >/dev/null
+env PROJECT_NAME="GL App" GITHUB_REPO=acme/gl-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build$' "$D/setup/init.sh" add-repo </dev/null >/dev/null
 jq '.repositories["GL App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(STUB_GL_BUILDS=disabled doc)
 ok "CI switched off (builds_access_level disabled) is a WARN naming it" "grep -q 'WARN  CI is switched off in this project' '$T/log/doc.out'"
@@ -289,7 +289,7 @@ stage_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      stages: /{p
 rc=$(doc)
 ok "doctor prints the stages line for every project" "[ \$(grep -c '^      stages: triage \\(on\\|off\\), spec \\(on\\|off\\)\$' '$T/log/doc.out') = 2 ]"
 ok "doctor shows both stages on when nothing is skipped" "[ \"\$(stage_line 'Test App')\" = '      stages: triage on, spec on' ] && [ \"\$(stage_line 'Second App')\" = '      stages: triage on, spec on' ]"
-env PROJECT_NAME="Third App" GITHUB_REPO=acme/third TEAM=OPS LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' PROJECT_SLUG=third-app "$D/setup/init.sh" add-repo >/dev/null
+env PROJECT_NAME="Third App" GITHUB_REPO=acme/third TEAM=OPS LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' PROJECT_SLUG=third-app "$D/setup/init.sh" add-repo </dev/null >/dev/null
 cp "$P" "$T/policy.before-stages"
 jq '.stages.skip=["triage"] | .repositories["Test App"].stages.skip=["spec"] | .repositories["Third App"].stages={"skip":[]}' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(doc --offline)
@@ -531,5 +531,22 @@ jq '.repositories["Test App"].batch={enabled:true,maxSize:2} | del(.merge.batch)
 rc=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' doc)
 ok "doctor prints the strict state of the base branch online" "[ $rc = 0 ] && [ \"\$(strict_line 'Test App')\" = '      base branch main: up to date rule strict' ] && [ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 2)' ]"
 cp "$T/policy.before-batch" "$P"
+
+echo "--- DEV-759: limits.autoExtraReviewRounds validation and doctor reporting"
+cp "$P" "$T/base759.json"
+for good in 6 0; do
+  jq ".limits.autoExtraReviewRounds=$good" "$T/base759.json" > "$T/p759.json"
+  "$V" "$T/p759.json" > "$T/log/p759-good" 2>&1; rc=$?
+  ok "DEV-759: limits.autoExtraReviewRounds=$good validates with no FAIL and no WARN for the key" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/p759-good' && ! grep -q '^WARN  limits.autoExtraReviewRounds' '$T/log/p759-good' && grep -q '^PASS  limits.autoExtraReviewRounds' '$T/log/p759-good'"
+done
+for bad in '-1' '1.5' '"six"' 'true' 'null'; do
+  jq ".limits.autoExtraReviewRounds=$bad" "$T/base759.json" > "$T/p759.json"
+  "$V" "$T/p759.json" > "$T/log/p759-bad" 2>&1; rc=$?
+  ok "DEV-759: limits.autoExtraReviewRounds=$bad is reported with a WARN, exit 0, and is read as 0" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/p759-bad' && grep -q '^WARN  limits.autoExtraReviewRounds, when present, is a whole number of at least 0; any other value is read as 0\$' '$T/log/p759-bad'"
+done
+jq '.limits.autoExtraReviewRounds=null' "$T/base759.json" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "DEV-759: setup/doctor.sh reports an invalid limits.autoExtraReviewRounds through the validator WARN and exits 0" "[ $rc = 0 ] && grep -q 'WARN  limits.autoExtraReviewRounds' '$T/log/doc.out'"
+cp "$T/base759.json" "$P"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

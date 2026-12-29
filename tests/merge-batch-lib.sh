@@ -141,11 +141,27 @@ case "$*" in
     if [ -f "$(cpath "statuses-$sha.json")" ]; then raw=$(cat "$(cpath "statuses-$sha.json")"); else raw='[]'; fi
     if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
     exit 0;;
+  "api -X POST repos/acme/test-app/actions/runs/"*"/cancel")
+    rid="${4#repos/acme/test-app/actions/runs/}"; rid="${rid%/cancel}"
+    echo "$rid" >> "$STUB_LOG.cancel"
+    [ -f "$(cpath fail-cancel)" ] && { echo "gh: HTTP 500" >&2; exit 1; }
+    echo '{}'; exit 0;;
   "api repos/acme/test-app/commits/"*"/status")
     rest=${2#repos/acme/test-app/commits/}; sha=${rest%/status}
     st="${STUB_COMMIT_STATUS:-success}"
     [ -f "$(cpath status-$sha)" ] && st=$(cat "$(cpath status-$sha)")
-    printf '{"state":"%s","statuses":[{"context":"tests macOS","state":"%s"}]}\n' "$st" "$st"
+    url=""
+    [ -f "$(cpath status-url-$sha)" ] && url=$(cat "$(cpath status-url-$sha)")
+    if [ -n "$url" ] && [ -f "$(cpath url-after-status)" ]; then
+      n=$(cat "$(cpath url-after-status)")
+      sc=$(cat "$(cpath commit-status-count)" 2>/dev/null || echo 0); sc=$((sc+1)); echo "$sc" > "$(cpath commit-status-count)"
+      [ "$sc" -le "$n" ] && url=""
+    fi
+    if [ -n "$url" ]; then
+      printf '{"state":"%s","statuses":[{"context":"tests macOS","state":"%s","target_url":"%s"}]}\n' "$st" "$st" "$url"
+    else
+      printf '{"state":"%s","statuses":[{"context":"tests macOS","state":"%s","target_url":null}]}\n' "$st" "$st"
+    fi
     exit 0;;
   "api repos/acme/test-app/commits/"*" --jq .commit.tree.sha")
     sha=${2#repos/acme/test-app/commits/}
@@ -391,6 +407,30 @@ fi
 exec "$d/lock.sh.real" "$@"
 EOS
 chmod +x "$SF/bin/lock.sh"
+# Wrap the installed approval.sh so a test can make the Nth call for a pull request fail as a read error (exit 2)
+# without changing bin/approval.sh. With no flag file the wrapper counts nothing and just runs the real script.
+mv "$SF/bin/approval.sh" "$SF/bin/approval.sh.real"
+cat > "$SF/bin/approval.sh" <<'EOS'
+#!/bin/bash
+d=$(cd "$(dirname "$0")" && pwd)
+pr=${2:-}
+if [ -n "${STUB_CTRL:-}" ] && [ -f "$STUB_CTRL/approval-exit2-$pr" ]; then
+  nfile="$STUB_CTRL/approval-calls-$pr"
+  n=0
+  [ -f "$nfile" ] && n=$(cat "$nfile" 2>/dev/null)
+  case "$n" in ''|*[!0-9]*) n=0;; esac
+  n=$((n + 1))
+  printf '%s' "$n" > "$nfile"
+  limit=$(cat "$STUB_CTRL/approval-exit2-$pr" 2>/dev/null)
+  case "$limit" in ''|*[!0-9]*) limit=0;; esac
+  if [ "$n" -gt "$limit" ]; then
+    echo "approval.sh: simulated failed read for PR $pr" >&2
+    exit 2
+  fi
+fi
+exec "$d/approval.sh.real" "$@"
+EOS
+chmod +x "$SF/bin/approval.sh"
 
 reset_all() {
   local i=0 pending f
@@ -403,7 +443,7 @@ reset_all() {
     /bin/sleep 0.05; i=$((i+1))
   done
   rm -rf "$STUB_CTRL"; mkdir -p "$STUB_CTRL"
-  rm -f "$STUB_LOG" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
+  rm -f "$STUB_LOG" "$STUB_LOG.cancel" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
   rm -f "$STUB_CTRL"/single-started-* 2>/dev/null || true
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   find "$SF/state/locks" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true

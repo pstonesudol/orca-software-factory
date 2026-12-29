@@ -15,6 +15,8 @@
 #                     List your check names with: gh pr checks <a recent PR number>
 #   PROJECT_SLUG      optional, lowercase name used in file names (default: the repo name)
 #   FACTORY_LEAD_BOT_ID  optional, the Orca bot id of your Factory Lead (used in the Architect template)
+#   PRE_MERGE_STATUS  optional, commit status of an extra Mac or Windows test run before each merge (most projects do not need one)
+#   PRE_MERGE_STATUS_LABEL  optional, pull request label that starts that test (default: ci: macos)
 # add-repo: append one project in the same workspace to an existing policy.
 # upgrade: refresh an existing install from this template using snapshot/ as the three-way merge base.
 #          Replaced files are backed up to backups/upgrade-<timestamp>/ first. Local edits that merge cleanly
@@ -30,7 +32,7 @@ TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 SNAP="$TARGET/snapshot"
 POLICY="$TARGET/intake-policy.json"
 DRY=0; FORCE=0; ADD=0; UPGRADE=0
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     add-repo) ADD=1;;
@@ -408,10 +410,148 @@ jq -en --arg name "$PROJECT_NAME" --arg re "$CHECKS_RE" '
   ($name|test("[[:cntrl:]]")|not) and ($re|length>0) and (""|test($re)|type=="boolean")
 ' >/dev/null || { echo "invalid PROJECT_NAME or CHECKS_RE" >&2; exit 1; }
 
+# ---- optional extra test on a Mac or Windows computer before merging ----
+PM_DEFAULT_LABEL="ci: macos"
+PM_DEFAULT_WAIT=180
+PM_CHOSEN=0; PM_STATUS=""; PM_LABEL="$PM_DEFAULT_LABEL"; PM_WAIT="$PM_DEFAULT_WAIT"; PM_WRITE_WAIT=0; PM_WAIT_NOTE=" by default"
+trim_pm() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"; printf '%s' "$v"; }
+valid_pm_value() { # VALUE DESCRIPTION MAX_LENGTH
+  local v="$1" desc="$2" max="$3"
+  [ -n "$v" ] || { echo "refusing: the $desc must not be empty" >&2; return 1; }
+  case "$v" in *[[:cntrl:]]*) echo "refusing: the $desc contains a control character" >&2; return 1;; esac
+  [ "${#v}" -le "$max" ] || { echo "refusing: the $desc is longer than $max characters" >&2; return 1; }
+  looks_like_secret "$v" && { echo "refusing: the $desc looks like a secret" >&2; return 1; }
+  return 0
+}
+ask_pm_value() { # VAR PROMPT DESCRIPTION MAX_LENGTH [DEFAULT]
+  local var="$1" prompt="$2" desc="$3" max="$4" def="${5:-}" ans try
+  for try in 1 2 3; do
+    ans=""
+    read -r -p "$prompt" ans || ans=""
+    ans=$(trim_pm "$ans")
+    [ -n "$ans" ] || ans="$def"
+    if valid_pm_value "$ans" "$desc" "$max"; then
+      printf -v "$var" '%s' "$ans"
+      return 0
+    fi
+    [ "$try" = 3 ] || echo "Please try again." >&2
+  done
+  return 1
+}
+EXISTING_PM=""; EXISTING_PML=""; EXISTING_PMW=""
+read_existing_pm() { # read the same project's setting from an existing policy; return 1 when unreadable
+  local out
+  EXISTING_PM=""; EXISTING_PML=""; EXISTING_PMW=""
+  out=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatus // empty' "$POLICY" 2>/dev/null) || return 1
+  EXISTING_PM="$out"
+  if [ -n "$EXISTING_PM" ]; then
+    out=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatusLabel // empty' "$POLICY" 2>/dev/null) || return 1
+    EXISTING_PML="$out"
+    out=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].preMergeStatusWaitMinutes // empty' "$POLICY" 2>/dev/null) || return 1
+    EXISTING_PMW="$out"
+  fi
+  return 0
+}
+PM_HAS_EXISTING=0
+if [ "$FORCE" = 1 ] && [ "$ADD" = 0 ] && [ -f "$POLICY" ]; then
+  if read_existing_pm; then
+    [ -n "$EXISTING_PM" ] && PM_HAS_EXISTING=1
+  elif [ -z "${PRE_MERGE_STATUS+x}" ]; then
+    echo "refusing: the extra test setting in $POLICY could not be read. Fix that file, or set PRE_MERGE_STATUS (empty for no extra test) and run again." >&2
+    exit 1
+  fi
+fi
+PM_LABEL_GIVEN=0
+if [ -n "${PRE_MERGE_STATUS_LABEL+x}" ] && [ -n "$PRE_MERGE_STATUS_LABEL" ]; then PM_LABEL_GIVEN=1; fi
+if [ -n "${PRE_MERGE_STATUS+x}" ] && [ -z "$PRE_MERGE_STATUS" ] && [ "$PM_LABEL_GIVEN" = 1 ]; then
+  echo "refusing: PRE_MERGE_STATUS_LABEL was given together with an empty PRE_MERGE_STATUS; a label cannot be kept without a commit status. Set a commit status or unset the label." >&2
+  exit 1
+fi
+if [ -n "${PRE_MERGE_STATUS+x}" ]; then
+  if [ -z "$PRE_MERGE_STATUS" ]; then
+    if [ "$PM_HAS_EXISTING" = 1 ]; then
+      echo "removing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (removed because PRE_MERGE_STATUS is empty)"
+    fi
+  else
+    PM_STATUS=$(trim_pm "$PRE_MERGE_STATUS")
+    valid_pm_value "$PM_STATUS" "commit status name" 255 || exit 1
+    if [ "$PM_LABEL_GIVEN" = 1 ]; then
+      PM_LABEL=$(trim_pm "$PRE_MERGE_STATUS_LABEL")
+      valid_pm_value "$PM_LABEL" "pull request label" 50 || exit 1
+    elif [ "$PM_HAS_EXISTING" = 1 ]; then
+      PM_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
+    else
+      PM_LABEL="$PM_DEFAULT_LABEL"
+    fi
+    if [ "$PM_HAS_EXISTING" = 1 ]; then
+      OLD_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
+      if [ "$PM_LABEL_GIVEN" = 1 ]; then
+        echo "replacing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (replaced by $PM_STATUS), pull request label $OLD_LABEL (replaced by $PM_LABEL)"
+      else
+        echo "replacing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (replaced by $PM_STATUS), keeping the pull request label $OLD_LABEL"
+      fi
+      if [ -n "$EXISTING_PMW" ]; then
+        PM_WAIT="$EXISTING_PMW"
+        PM_WRITE_WAIT=1
+        PM_WAIT_NOTE=""
+      fi
+    fi
+    PM_CHOSEN=1
+  fi
+elif [ "$PM_LABEL_GIVEN" = 1 ]; then
+  if [ "$PM_HAS_EXISTING" = 1 ]; then
+    OLD_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
+    PM_LABEL=$(trim_pm "$PRE_MERGE_STATUS_LABEL")
+    valid_pm_value "$PM_LABEL" "pull request label" 50 || exit 1
+    PM_STATUS="$EXISTING_PM"
+    if [ -n "$EXISTING_PMW" ]; then
+      PM_WAIT="$EXISTING_PMW"
+      PM_WRITE_WAIT=1
+      PM_WAIT_NOTE=""
+    fi
+    PM_CHOSEN=1
+    echo "changing the pull request label of the extra test setting already in the policy for $PROJECT_NAME: $OLD_LABEL (changed to $PM_LABEL); keeping the commit status $PM_STATUS"
+  else
+    echo "refusing: PRE_MERGE_STATUS_LABEL was given without PRE_MERGE_STATUS; PRE_MERGE_STATUS is needed too. Set PRE_MERGE_STATUS, or unset PRE_MERGE_STATUS_LABEL." >&2
+    exit 1
+  fi
+elif [ "$PM_HAS_EXISTING" = 1 ]; then
+  PM_STATUS="$EXISTING_PM"
+  PM_LABEL="${EXISTING_PML:-$PM_DEFAULT_LABEL}"
+  if [ -n "$EXISTING_PMW" ]; then
+    PM_WAIT="$EXISTING_PMW"
+    PM_WRITE_WAIT=1
+    PM_WAIT_NOTE=""
+  fi
+  PM_CHOSEN=1
+  echo "keeping the extra test setting already in the policy for $PROJECT_NAME: $PM_STATUS"
+elif [ -t 0 ]; then
+  PM_ANSWER=""
+  read -r -p "Optional: one more test run on a Mac or Windows computer, right before each merge.
+Most websites do not need this, and it makes every merge slower: the factory waits for that test run before it merges.
+Your project must already have such a test in its GitHub or GitLab project. The factory never creates one.
+Short guide with a small example workflow for macOS and for Windows: docs/guide/pre-merge-test.md
+Does this project need an extra test on a Mac or Windows computer before merging? [y/N] " PM_ANSWER || PM_ANSWER=""
+  case "$PM_ANSWER" in
+    y|Y|yes|YES)
+      ask_pm_value PM_STATUS "Name of the commit status that test posts (for example: tests macOS): " "commit status name" 255 || exit 1
+      ask_pm_value PM_LABEL "Pull request label that starts that test [ci: macos]: " "pull request label" 50 "$PM_DEFAULT_LABEL" || exit 1
+      PM_CHOSEN=1;;
+  esac
+fi
+
 # Pass data as JSON arguments, including regex backslashes and quoted names.
 block=$(jq -nc --arg path "$CHECKOUT_PATH" --arg github "$GITHUB_REPO" --arg slug "$PROJECT_SLUG" \
   --arg team "$TEAM" --arg checksRe "$CHECKS_RE" \
   '{ $path, $github, $slug, $team, $checksRe, baseBranch:"main", requiredCheckCount:2 }') || exit 1
+if [ "$PM_CHOSEN" = 1 ]; then
+  block=$(printf '%s' "$block" | jq -c --arg pms "$PM_STATUS" --arg pml "$PM_LABEL" \
+    '. + {preMergeStatus:$pms, preMergeStatusLabel:$pml}') || exit 1
+  if [ "$PM_WRITE_WAIT" = 1 ]; then
+    block=$(printf '%s' "$block" | jq -c --argjson pmw "$PM_WAIT" \
+      '. + {preMergeStatusWaitMinutes:$pmw}') || exit 1
+  fi
+fi
 write_policy() {
   local file
   file=$(mktemp "$TARGET/.policy.XXXXXX") || return 1
@@ -423,6 +563,11 @@ echo "Target:           $TARGET"
 echo "Project:          $PROJECT_NAME ($GITHUB_REPO, Linear team $TEAM, workspace $LINEAR_WORKSPACE)"
 echo "Checkout:         $CHECKOUT_PATH"
 echo "Required checks:  $CHECKS_RE"
+if [ "$PM_CHOSEN" = 1 ]; then
+  echo "Extra test before merging: $PM_STATUS, started by the pull request label $PM_LABEL (wait $PM_WAIT minutes$PM_WAIT_NOTE)"
+else
+  echo "Extra test before merging: none (most projects)"
+fi
 if [ "$ADD" = 1 ]; then
   [ "$FORCE" = 0 ] || { echo "add-repo does not accept --force" >&2; exit 2; }
   [ -f "$POLICY" ] || { echo "run setup/init.sh first" >&2; exit 1; }

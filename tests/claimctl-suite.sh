@@ -308,7 +308,7 @@ ok "held with no held claim prints nothing and exits 0" "out=\$('$SFT/bin/claimc
 
 # 12. DEV-544: with two repositories and FACTORY_PROJECT unset, active --summary
 # aggregates every repository into one global line; setting it keeps one project.
-env PROJECT_NAME="Second App" GITHUB_REPO=acme/second-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo > "$T/log/add-repo" 2>&1 || { cat "$T/log/add-repo"; exit 1; }
+env PROJECT_NAME="Second App" GITHUB_REPO=acme/second-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo </dev/null > "$T/log/add-repo" 2>&1 || { cat "$T/log/add-repo"; exit 1; }
 mk_repo_claim() { # SLUG KEY STAGE [ONHOLD]
   mkdir -p "$SFT/state/claims/$1/$2"
   if [ "${4:-}" = true ]; then

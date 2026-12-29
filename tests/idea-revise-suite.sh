@@ -98,7 +98,7 @@ case "$*" in
 esac
 EOF
 chmod +x "$T/stub/"*
-env PROJECT_NAME=Base GITHUB_REPO=acme/app TEAM=ENG LINEAR_WORKSPACE=demo CHECKOUT_PATH="$T/co" CHECKS_RE=test "$D/setup/init.sh" >/dev/null
+env PROJECT_NAME=Base GITHUB_REPO=acme/app TEAM=ENG LINEAR_WORKSPACE=demo CHECKOUT_PATH="$T/co" CHECKS_RE=test "$D/setup/init.sh" </dev/null >/dev/null
 SF="$HOME/.orca/software-factory"; B="$SF/bin"; P="$SF/intake-policy.json"
 update() { jq "$2" "$1" > "$T/edit" && mv "$T/edit" "$1"; }
 reject() { if "$@" >/dev/null 2>&1; then echo "unexpected success: $*" >&2; exit 1; fi; }

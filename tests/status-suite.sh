@@ -1097,10 +1097,10 @@ exit 0
 STUB
 chmod +x "$T/psstub/ps"
 
-/bin/sleep 30 >/dev/null 2>&1 & ml_p1=$!
-/bin/sleep 30 >/dev/null 2>&1 & ml_p2=$!
-/bin/sleep 30 >/dev/null 2>&1 & ml_p3=$!
-/bin/sleep 30 >/dev/null 2>&1 & ml_p4=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p1=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p2=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p3=$!
+/bin/sleep 300 >/dev/null 2>&1 & ml_p4=$!
 ML_PIDS="$ml_p1 $ml_p2 $ml_p3 $ml_p4"
 cleanup_status_suite() {
   local p
@@ -1381,6 +1381,14 @@ run_ml "$FX"
 okj "owner that does not match the lock pattern gives mergeLine null" '.mergeLine == null' "$T/log/out"
 
 new_fx
+ml_entry "$FX" test-app-208 ENG-808 208 "$ml_p1" waiting "2026-12-21T13:05:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-808 208 Title"
+ml_lock "$FX" "cleanup-orphan-12345"
+run_ml "$FX"
+okj "cleanup owner that holds the lock still gives an array mergeLine carrying the waiting entry" '.mergeLine | type == "array" and length == 1 and .[0].issue == "ENG-808" and .[0].pr == 208 and .[0].status == "waiting"' "$T/log/out"
+okj "no row claims a merging holder while the cleanup owner holds the lock" '.mergeLine | map(select(.status == "merging")) | length == 0' "$T/log/out"
+
+new_fx
 mkdir -p "$FX/state/locks/merge-queue"
 run_ml "$FX"
 okj "fresh ownerless lock gives mergeLine null" '.mergeLine == null' "$T/log/out"
@@ -1613,6 +1621,35 @@ new_fx
 run_sf "$FX"
 okj "no manifest reports null" '.factory.version == null' "$T/log/out"
 ok "no manifest exits 0" "[ $RC = 0 ]"
+
+echo "--- 29. DEV-759 an extra review round is active work, while a parked stop stays held"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-141" "$FX/state/claims/test-app/ENG-142"
+jq -nc --arg t "$(ago 5)" '{
+  issue:"ENG-141",repo:"acme/test-app",stage:"fix",dispatchId:"disp-141",stageStartedAt:$t,
+  reviewRounds:{pr:141,stop:false,stopReason:null,ownerQuestionAt:null,resumedAtRound:0,
+    findings:[{id:"F1",blocking:true,status:"open",rounds:[1,2,3,4]}],
+    rounds:[
+      {round:1,verdict:"CHANGES_REQUESTED"},
+      {round:2,verdict:"CHANGES_REQUESTED"},
+      {round:3,verdict:"CHANGES_REQUESTED"},
+      {round:4,verdict:"CHANGES_REQUESTED"}
+    ]}
+}' > "$FX/state/claims/test-app/ENG-141/state.json"
+jq -nc --arg t "$(ago 5)" '{
+  issue:"ENG-142",repo:"acme/test-app",stage:"fix",onHold:true,stageStartedAt:$t,
+  reviewRounds:{pr:142,stop:true,stopReason:"budget",ownerQuestionAt:$t,resumedAtRound:0,
+    findings:[{id:"F1",blocking:true,status:"open",rounds:[1,2,3]}],
+    rounds:[
+      {round:1,verdict:"CHANGES_REQUESTED"},
+      {round:2,verdict:"CHANGES_REQUESTED"},
+      {round:3,verdict:"CHANGES_REQUESTED"}
+    ]}
+}' > "$FX/state/claims/test-app/ENG-142/state.json"
+run_sf "$FX"
+ok "a claim in an extra review round with stop false and no onHold still exits 0" "[ $RC = 0 ]"
+okj "an extra review round claim is active work counted in slotsUsed, not held and not waiting for the owner" '(.claims | any(.[]; .issue == "ENG-141" and .stage == "fix" and .status == "working" and .needsOwner == false and .ownerAction == null)) and (.limits.slotsUsed == 1) and (.limits.held == 1)' "$T/log/out"
+okj "the same review state with stop true and onHold true stays held and appears in ownerQueue as a decision" '(.claims | any(.[]; .issue == "ENG-142" and .status == "needs-you-decision" and .needsOwner == true and .ownerAction == "answer the open question on the ticket")) and (.ownerQueue | any(.[]; .issue == "ENG-142" and .type == "decision")) and (.ownerQueue | all(.[]; .issue != "ENG-141"))' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"

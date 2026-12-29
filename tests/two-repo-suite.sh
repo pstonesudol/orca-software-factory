@@ -38,14 +38,14 @@ esac
 EOF
 chmod +x "$T/stub/"*
 export LINEAR_WORKSPACE=acme
-PROJECT_NAME="App One" TEAM=ENG GITHUB_REPO=acme/one CHECKOUT_PATH="$T/one" CHECKS_RE=build "$D/setup/init.sh" >/dev/null
+PROJECT_NAME="App One" TEAM=ENG GITHUB_REPO=acme/one CHECKOUT_PATH="$T/one" CHECKS_RE=build "$D/setup/init.sh" </dev/null >/dev/null
 SF="$HOME/.orca/software-factory"; B="$SF/bin"; P="$SF/intake-policy.json"
 "$B/claimctl.sh" claim ENG-2
 mv "$SF/state/claims/one/ENG-2" "$SF/state/claims/"
 jq 'del(.repo)' "$SF/state/claims/ENG-2/state.json" > "$T/old"
 mv "$T/old" "$SF/state/claims/ENG-2/state.json"
 "$B/claimctl.sh" release ENG-2 released
-PROJECT_NAME="App Two" TEAM=OPS PROJECT_SLUG=custom GITHUB_REPO=acme/two CHECKOUT_PATH="$T/two" CHECKS_RE=test "$D/setup/init.sh" add-repo >/dev/null
+PROJECT_NAME="App Two" TEAM=OPS PROJECT_SLUG=custom GITHUB_REPO=acme/two CHECKOUT_PATH="$T/two" CHECKS_RE=test "$D/setup/init.sh" add-repo </dev/null >/dev/null
 jq '.enabled=true | .limits.maxConcurrentImplementations=2 |
   .repositories["App Two"] += {baseBranch:"next", checksRe:"^unit", requiredCheckCount:3,
     mergeMode:"auto",testCommands:["make verify"],prTitleRule:"Use OPS prefix"}' "$P" > "$T/pol"
