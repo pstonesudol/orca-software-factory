@@ -483,20 +483,17 @@ worker_live() { # DISPATCH -> 0 if worker is still running
 SF_HANDOVER_MAX_STEPS=${SF_HANDOVER_MAX_STEPS:-5}
 # Follow result.handedOnTo from DISPATCH to the latest dispatch, using worker_show_fields for each
 # hop and keeping a space-separated list of ids already visited. Sets SF_CHAIN_DISPATCH to the
-# last id read, SF_CHAIN_IDS to the space-separated ids walked (ending at SF_CHAIN_DISPATCH) and
-# leaves the WORKER_* variables describing the latest dispatch. Returns 0 when the latest dispatch
+# last id read and leaves the WORKER_* variables describing it. Returns 0 when the latest dispatch
 # was read (a confirmed-gone dispatch ends the walk as a terminal one), 1 when a read failed, and
 # 2 when an id repeats or the hop cap is passed. Never exits.
 worker_chain_fields() { # DISPATCH
   local D=$1 VISITED="" HOPS=0
   SF_CHAIN_DISPATCH=$1
   SF_CHAIN_HOPS=0
-  SF_CHAIN_IDS=""
   while [ -n "$D" ]; do
     case " $VISITED " in *" $D "*) return 2;; esac
     VISITED="$VISITED $D"
     SF_CHAIN_DISPATCH=$D
-    SF_CHAIN_IDS=$VISITED
     if ! worker_show_fields "$D"; then
       if [ "$WORKER_GONE" = 1 ]; then return 0; fi
       return 1
@@ -983,16 +980,13 @@ worker_stop_unstatused() { # DISPATCH
 # it can still stop a working worker, and falls back to worker_stop_unstatused when either the
 # first or a refreshed worker-show is unreadable (without stopping a worker twice). With
 # EXPECTED_DISPATCH, only that dispatch is closed: when the claim names a
-# different dispatch the call skips without touching it. With TARGET_DISPATCH, the call closes
-# that dispatch instead of the claim's dispatchId (the latest dispatch in a handedOnTo chain
-# while EXPECTED_DISPATCH still checks the recorded one) and records it as stoppedDispatchId
-# when the claim's dispatchId still equals either. On a confirmed stop or release
+# different dispatch the call skips without touching it. On a confirmed stop or release
 # (including a user-retained terminal) the claim records stoppedDispatchId and workerStoppedAt
 # and one line is logged; a failed action logs a warning and records nothing so a later sweep
 # can retry. Never fails its caller: stopping a worker must not break a release, a stage change
 # or a merge.
-stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH] [TARGET_DISPATCH]
-  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} EXPECTED_D=${5:-} TARGET_D=${6:-} F CUR_D D STOPPED NOW RC FAILSAFE=0
+stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH]
+  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} EXPECTED_D=${5:-} F D STOPPED NOW RC FAILSAFE=0
   STOP_STAGE_OUTCOME=""
   SF_IDLE_GUARD_RESET=0
   if [ "$ALLOW_LIVE" = 1 ] && [ "$IDLE_ONLY" != 1 ]; then FAILSAFE=1; fi
@@ -1000,12 +994,10 @@ stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH] 
   [ -f "$F" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || { STOP_STAGE_OUTCOME=skipped; return 0; }
   [ -n "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
-  CUR_D=$D
   if [ -n "$EXPECTED_D" ] && [ "$D" != "$EXPECTED_D" ]; then
     STOP_STAGE_OUTCOME=skipped
     return 0
   fi
-  [ -z "$TARGET_D" ] || D=$TARGET_D
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
   if ! worker_show_fields "$D"; then
@@ -1044,8 +1036,8 @@ stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH] 
     fi
   fi
   NOW=$(date -u +%FT%TZ)
-  if ! { jq --arg d "$D" --arg cur "$CUR_D" --arg t "$NOW" \
-    'if ((.dispatchId // "") == $d) or ((.dispatchId // "") == $cur) then .stoppedDispatchId=$d | .workerStoppedAt=$t else . end' "$F" > "$F.tmp.$$" \
+  if ! { jq --arg d "$D" --arg t "$NOW" \
+    'if (.dispatchId // "") == $d then .stoppedDispatchId=$d | .workerStoppedAt=$t else . end' "$F" > "$F.tmp.$$" \
     && mv "$F.tmp.$$" "$F"; }; then
     rm -f "$F.tmp.$$"
   fi
