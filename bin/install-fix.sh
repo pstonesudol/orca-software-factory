@@ -8,8 +8,9 @@
 # state/install-approvals/<TICKET>.json and a different head is refused.
 # Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
 # idea claim is active, while any merge-queue-<slug> (or legacy merge-queue), e2e, settings or per-PR lock is held, or
-# while any recorded factory script in state/running is running. Also re-checks claims, locks and running scripts
-# immediately before setup/init.sh upgrade. A running script refusal before any file changes exits 1, names the script,
+# while any recorded factory script in state/running is running, even when a compatibility number changes and
+# the scan falls back to strict mode. Also re-checks claims, locks and running scripts immediately before
+# setup/init.sh upgrade. A running script refusal before any file changes exits 1, names the script,
 # prints no failed upgrade or rollback, and leaves no install backup. claimctl.sh claim, the intake sweep and new
 # pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while
 # the install lock is held, and an acquire re-checks the install lock after creating its directory so it yields if an
@@ -22,7 +23,7 @@
 set -u
 HERE="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)"
 TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 ARG="${1:-}"
 case "$ARG" in
   -h|--help) usage; exit 0;;
@@ -373,7 +374,7 @@ scan_root="$TARGET/snapshot"
 for dst in "${DST_LIST[@]}"; do
   if [ "$dst" = "bin/lib.sh" ]; then scan_root="$HERE"; break; fi
 done
-scan_running_work "$TARGET" "$scan_root" 0
+scan_running_work "$TARGET" "$scan_root" 0 1
 if [ -n "${RUNNING_NAMES:-}" ]; then
   refuse "running work found: $RUNNING_NAMES; nothing was changed, run the install again when it has finished"
 fi
@@ -516,8 +517,13 @@ for i in "${!DST_LIST[@]}"; do
 done
 UPGRADE_ALLOW=$(printf '%s\n' "${DST_LIST[@]}")
 if PROBLEM=$(safety_problem); then refuse_unchanged "$PROBLEM"; fi
+# Re-check the script records just before the upgrade, whatever scan mode the compatibility numbers choose.
+scan_running_work "$TARGET" "$scan_root" 0 1
+if [ -n "${RUNNING_NAMES:-}" ]; then
+  refuse_unchanged "running work found: $RUNNING_NAMES"
+fi
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-before" || true
-UP_OUT=$(SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" SF_UPGRADE_INSTALL_LOCK_OWNER="$INSTALL_LOCK_OWNER" bash "$STAGE/setup/init.sh" upgrade 2>&1)
+UP_OUT=$(SF_UPGRADE_CHECK_RECORDS=1 SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" SF_UPGRADE_INSTALL_LOCK_OWNER="$INSTALL_LOCK_OWNER" bash "$STAGE/setup/init.sh" upgrade 2>&1)
 UP_RC=$?
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-after" || true
 while IFS= read -r d; do

@@ -329,7 +329,8 @@ if [ "$UPGRADE" = 1 ]; then
   # argument so matching compatibility numbers select the scripts mode that waits only for running
   # factory scripts and locks; otherwise the scan keeps the old full wait and prints why.
   if [ "$DRY" = 1 ]; then SCAN_PRUNE=0; else SCAN_PRUNE=1; fi
-  scan_running_work "$TARGET" "$HERE" "$SCAN_PRUNE"
+  SCAN_FORCE_RECORDS="${SF_UPGRADE_CHECK_RECORDS:-0}"
+  scan_running_work "$TARGET" "$HERE" "$SCAN_PRUNE" "$SCAN_FORCE_RECORDS"
   echo "upgrade: running work scan mode: ${RUNNING_MODE:-strict}"
   if [ -n "${RUNNING_FALLBACK_REASON:-}" ]; then
     echo "upgrade: fallback reason: $RUNNING_FALLBACK_REASON"
@@ -370,7 +371,7 @@ if [ "$UPGRADE" = 1 ]; then
         exit 1
       fi
     fi
-    scan_running_work "$TARGET" "$HERE" "$SCAN_PRUNE"
+    scan_running_work "$TARGET" "$HERE" "$SCAN_PRUNE" "$SCAN_FORCE_RECORDS"
     if [ -n "$RUNNING_NAMES" ]; then
       remove_replacing_marker_own || true
       echo "refusing: running work found; upgrade will not run while work is running: $RUNNING_NAMES" >&2

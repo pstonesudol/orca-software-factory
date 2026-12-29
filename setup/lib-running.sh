@@ -11,10 +11,13 @@
 # or removing state/replacing.json, so a script whose record publication overlapped a completed
 # replacement sees the changed generation after its record and restarts.
 #
-# scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE] takes a third argument PRUNE (default 1); 0 never
-# deletes dead records, which dry runs use. A scan lists records first and then reads processes with one
-# ps call. A failed or empty ps removes nothing and blocks a record while kill -0 still finds its pid or
-# refuses; a pid missing from a partial ps reply is not proof of death and blocks while kill -0 finds it.
+# scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE] [FORCE_RECORDS] takes a third argument PRUNE
+# (default 1); 0 never deletes dead records, which dry runs use. A fourth argument FORCE_RECORDS
+# (default 0) of 1 also checks the script records in strict mode, which install-fix uses so a
+# compatibility change cannot hide a running script. A scan lists records first and then reads
+# processes with one ps call. A failed or empty ps removes nothing and blocks a record while kill -0
+# still finds its pid or refuses; a pid missing from a partial ps reply is not proof of death and blocks
+# while kill -0 finds it.
 #
 # Scripts mode needs readable bin/lib.sh in TARGET and TEMPLATE_ROOT with equal FACTORY_COMPAT_CHAT and
 # FACTORY_COMPAT_RECORDS numbers, read with grep and sed and never by sourcing either file. In scripts mode
@@ -426,8 +429,8 @@ running_record_selftest() { # TARGET: 0 when a test record can be written and re
   return 1
 }
 
-scan_running_work() { # TARGET [TEMPLATE_ROOT] [PRUNE]
-  local target=$1 template_root=${2:-} prune=${3:-1} f stage onhold dispatch stopped stale_ids sid parked live_worker d name names workers skipped
+scan_running_work() { # TARGET [TEMPLATE_ROOT] [PRUNE] [FORCE_RECORDS]
+  local target=$1 template_root=${2:-} prune=${3:-1} force_records=${4:-0} f stage onhold dispatch stopped stale_ids sid parked live_worker d name names workers skipped
   local nullglob_was=0
   names=""; workers=""; skipped=""
   _SCAN_RECORD_NAMES=""
@@ -471,7 +474,7 @@ scan_running_work() { # TARGET [TEMPLATE_ROOT] [PRUNE]
       fi
     done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
   fi
-  if [ "$RUNNING_MODE" = scripts ]; then
+  if [ "$RUNNING_MODE" = scripts ] || [ "$force_records" = 1 ]; then
     _scan_running_records "$target" "$prune"
     names+="$_SCAN_RECORD_NAMES"
   fi
