@@ -1343,6 +1343,74 @@ for kind in released "done"; do
   ok "$kind single dispatch with no handover is read once by each gate and adds no chain hop" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-show --dispatch disp-X' '$STUB_LOG')\" = 2 ] && ! grep -q '^orca orchestration worker-release ' '$STUB_LOG'"
 done
 
+echo "--- DEV-791 fix round 1: idle stop targets the latest dispatch and stopped reads fail closed"
+DEV791_OLD_IDLE=$(( $(date -u +%s) - 7 * 3600 ))
+
+reset_fixtures
+make_ws dev-792-f1stale DEV-792 || exit 2
+set_claim_worker DEV-792 released "" 'del(.dispatchId) | .staleDispatchIds=["disp-f1-a"]'
+set_pr_list DEV-792 '[]'
+set_ticket DEV-792 "In Progress"
+set_worker_show disp-f1-a "$(worker_show_json_handed_on disp-f1-b)"
+set_worker_show disp-f1-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-792 disp-f1-a "$DEV791_OLD_IDLE"
+run_cleanup
+ok "stranded idle worker whose chain ends in a live dispatch stops the latest dispatch and clears the recorded id" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f1-b ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-release --dispatch disp-f1-a ' '$STUB_LOG' && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-792/state.json' >/dev/null"
+
+reset_fixtures
+make_ws dev-793-f1stalefail DEV-793 || exit 2
+set_claim_worker DEV-793 released "" 'del(.dispatchId) | .staleDispatchIds=["disp-f1s-a"]'
+set_pr_list DEV-793 '[]'
+set_ticket DEV-793 "In Progress"
+set_worker_show disp-f1s-a "$(worker_show_json_handed_on disp-f1s-b)"
+set_worker_show disp-f1s-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-793 disp-f1s-a "$DEV791_OLD_IDLE"
+mkdir -p "$STUB_CTRL/worker-stop"; : > "$STUB_CTRL/worker-stop/disp-f1s-b.fail"
+run_cleanup
+ok "a failed stop of the latest handed-on dispatch keeps the recorded stale id and the workspace" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f1s-b ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-release --dispatch disp-f1s-a ' '$STUB_LOG' && jq -e '.staleDispatchIds==[\"disp-f1s-a\"]' '$SF/state/claims/test-app/DEV-793/state.json' >/dev/null && [ -d '$WORKSPACES/dev-793-f1stalefail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-794-f1cur DEV-794 || exit 2
+set_claim_worker DEV-794 released disp-f1c-a
+set_pr_list DEV-794 '[]'
+set_ticket DEV-794 "In Progress"
+set_worker_show disp-f1c-a "$(worker_show_json_handed_on disp-f1c-b)"
+set_worker_show disp-f1c-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-794 disp-f1c-a "$DEV791_OLD_IDLE"
+run_cleanup
+ok "current idle worker whose chain ends in a live dispatch stops and records the latest dispatch" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f1c-b ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-release --dispatch disp-f1c-a ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-f1c-b\"' '$SF/state/claims/test-app/DEV-794/state.json' >/dev/null && printf '%s\n' '$out' | grep -q '^stopped worker disp-f1c-b for DEV-794 '"
+
+reset_fixtures
+make_ws dev-795-f2gone DEV-795 || exit 2
+set_claim_worker DEV-795 released "" 'del(.dispatchId) | .staleDispatchIds=["disp-f2-a"]'
+set_pr_list DEV-795 '[]'
+set_ticket DEV-795 "In Progress"
+set_worker_show disp-f2-a "$(worker_show_json_handed_on disp-f2-b)"
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-f2-b.gone"
+run_cleanup
+ok "a gone latest dispatch in a stale chain keeps the recorded id and the workspace with a chain reason" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -qF 'hold dev-795-f2gone: failed to read worker status for DEV-795 (worker disp-f2-a chain could not be read)' && jq -e '.staleDispatchIds==[\"disp-f2-a\"]' '$SF/state/claims/test-app/DEV-795/state.json' >/dev/null && [ -d '$WORKSPACES/dev-795-f2gone' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-796-f3stopped DEV-796 || exit 2
+set_claim_worker DEV-796 released disp-f3-a '.stoppedDispatchId="disp-f3-a"'
+set_pr_list DEV-796 '[]'
+set_ticket DEV-796 "In Progress"
+set_worker_show disp-f3-a "$(worker_show_json_handed_on disp-f3-b)"
+set_worker_show disp-f3-b "$(worker_show_json working "$(date -u +%FT%TZ)")"
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-f3-a.fail"
+run_cleanup
+ok "a failed read of a stoppedDispatchId is unreadable and keeps the workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-796-f3stopped: failed to read worker status for DEV-796$' && [ -d '$WORKSPACES/dev-796-f3stopped' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-797-f3chain DEV-797 || exit 2
+set_claim_worker DEV-797 released disp-f3c-a '.stoppedDispatchId="disp-f3c-a"'
+set_pr_list DEV-797 '[]'
+set_ticket DEV-797 "In Progress"
+set_worker_show disp-f3c-a "$(worker_show_json_handed_on disp-f3c-b)"
+set_worker_show disp-f3c-b "$(worker_show_json working "$(date -u +%FT%TZ)")"
+run_cleanup
+ok "a stoppedDispatchId that handed on to a live dispatch keeps the workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-797-f3chain: worker is still running for DEV-797$' && [ -d '$WORKSPACES/dev-797-f3chain' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
 reset_fixtures
 make_ws dev-361-dryrel DEV-361 || exit 2
 set_claim DEV-361 released

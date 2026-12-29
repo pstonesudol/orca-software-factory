@@ -1021,13 +1021,15 @@ idle_observe_live() { # KEY DISPATCH
 # claim marker can be cleared; a live worker is aged from its first-idle observation marker,
 # moved forward to WORKER_PROGRESS when that reports newer work, so a long turn cannot make it
 # look idle immediately and progress after an old observation protects it again. A missing or
-# unreadable progress time is ignored. Sets IDLE_DUE_D, IDLE_DUE_AGE_H, IDLE_LIVE_D (the
-# dispatch observed live and idle, due or not) and IDLE_LIVE_SINCE (the epoch its age is measured
-# from when live). Also resets WORKER_GONE=0 up front, before any early return that skips the
-# worker-show read, so a caller checking WORKER_GONE after a 1 never sees a leftover value from
-# an earlier dispatch or ticket. Pure read: takes no lock and changes nothing.
+# unreadable progress time is ignored. Judges the latest dispatch in D's handedOnTo chain and
+# sets IDLE_DUE_D to that latest dispatch (the one to stop or release), IDLE_DUE_AGE_H,
+# IDLE_LIVE_D (the recorded dispatch observed live and idle, due or not) and IDLE_LIVE_SINCE
+# (the epoch its age is measured from when live). Also resets WORKER_GONE=0 up front, before any
+# early return that skips the worker-show read, so a caller checking WORKER_GONE after a 1 never
+# sees a leftover value from an earlier dispatch or ticket. Pure read: takes no lock and changes
+# nothing.
 idle_dispatch_due() { # KEY DISPATCH
-  local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0 M SINCE PROG RC
+  local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0 M M2 SINCE PROG RC TGT
   IDLE_DUE_D=""
   IDLE_DUE_AGE_H=""
   IDLE_LIVE_D=""
@@ -1059,11 +1061,16 @@ idle_dispatch_due() { # KEY DISPATCH
   worker_chain_fields "$D"; RC=$?
   [ "$RC" = 0 ] || return 1
   [ "${WORKER_GONE:-0}" = 1 ] && return 1
+  TGT=${SF_CHAIN_DISPATCH:-$D}
   if ! worker_state_settled; then
     worker_activity_idle || return 1
     IDLE_LIVE_D=$D
     M=$(idle_marker_file "$K" "$D")
     SINCE=$(idle_marker_since "$M" 2>/dev/null) || SINCE=""
+    if [ -z "$SINCE" ] && [ "$TGT" != "$D" ]; then
+      M2=$(idle_marker_file "$K" "$TGT")
+      SINCE=$(idle_marker_since "$M2" 2>/dev/null) || SINCE=""
+    fi
     [ -n "$SINCE" ] || return 1
     if PROG=$(worker_progress_epoch); then
       if [ "$PROG" -gt "$SINCE" ]; then SINCE=$PROG; fi
@@ -1071,12 +1078,12 @@ idle_dispatch_due() { # KEY DISPATCH
     IDLE_LIVE_SINCE=$SINCE
     AGE=$(( NOW - SINCE ))
     if [ "$AGE" -le "$MAX_IDLE_SEC" ]; then return 1; fi
-    IDLE_DUE_D=$D
+    IDLE_DUE_D=$TGT
     IDLE_DUE_AGE_H=$(( AGE / 3600 ))
     return 0
   fi
   if [ "$WORKER_TERMINAL" = released ]; then
-    IDLE_DUE_D=$D
+    IDLE_DUE_D=$TGT
     IDLE_DUE_AGE_H=0
     return 0
   fi
@@ -1093,7 +1100,7 @@ idle_dispatch_due() { # KEY DISPATCH
   { [ "$BAD_TS" = 0 ] && [ "$NEWEST" -gt 0 ]; } || return 1
   AGE=$(( NOW - NEWEST ))
   if [ "$AGE" -le "$MAX_IDLE_SEC" ]; then return 1; fi
-  IDLE_DUE_D=$D
+  IDLE_DUE_D=$TGT
   IDLE_DUE_AGE_H=$(( AGE / 3600 ))
   return 0
 }
@@ -1107,6 +1114,9 @@ idle_path_wake_needed() { # KEY DISPATCH
   if idle_dispatch_due "$K" "$D"; then return 0; fi
   [ "${IDLE_LIVE_D:-}" = "$D" ] || return 1
   M=$(idle_marker_file "$K" "$D")
+  if [ ! -f "$M" ] && [ -n "${SF_CHAIN_DISPATCH:-}" ] && [ "$SF_CHAIN_DISPATCH" != "$D" ]; then
+    M=$(idle_marker_file "$K" "$SF_CHAIN_DISPATCH")
+  fi
   CUR=$(idle_marker_since "$M" 2>/dev/null) || CUR=""
   [ -z "$CUR" ] && return 0
   if [ -n "${IDLE_LIVE_SINCE:-}" ] && [ "$IDLE_LIVE_SINCE" -gt "$CUR" ]; then return 0; fi
@@ -1114,7 +1124,7 @@ idle_path_wake_needed() { # KEY DISPATCH
 }
 
 process_idle_worker() { # KEY [FIN_STATE]
-  local K=$1 FIN=${2:-} F D D2 STOPPED STOPPED2 STAGE OUTCOME M CUR LJ
+  local K=$1 FIN=${2:-} F D D2 TARGET STOPPED STOPPED2 STAGE OUTCOME M M2 CUR LJ
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
@@ -1188,27 +1198,37 @@ process_idle_worker() { # KEY [FIN_STATE]
   IDLE_LIVE_SINCE=""
   if claim_worker_not_at_stage "$K" "$FIN" && idle_dispatch_due "$K" "$D2"; then
     STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
+    TARGET=${IDLE_DUE_D:-$D2}
+    if [ "$STOPPED2" = "$TARGET" ]; then
+      cleanup_release_lock
+      trap - EXIT
+      return 0
+    fi
     if [ "$DRY" = 1 ]; then
-      echo "would stop worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
+      echo "would stop worker $TARGET for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
     else
       M=$(idle_marker_file "$K" "$D2")
+      if [ ! -f "$M" ] && [ "$TARGET" != "$D2" ]; then
+        M2=$(idle_marker_file "$K" "$TARGET")
+        [ -f "$M2" ] && M=$M2
+      fi
       CUR=$(idle_marker_since "$M" 2>/dev/null) || CUR=""
       if [ -n "$CUR" ] && [ -n "${IDLE_LIVE_SINCE:-}" ] && [ "$IDLE_LIVE_SINCE" -gt "$CUR" ]; then
-        idle_marker_write "$M" "$D2" "$IDLE_LIVE_SINCE"
+        idle_marker_write "$M" "$TARGET" "$IDLE_LIVE_SINCE"
       fi
       # shellcheck disable=SC2034 # read by bin/lib.sh idle_progress_guard
       SF_IDLE_GUARD_MARKER=$M
       SF_IDLE_GUARD_RESET=0
-      stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_DUE_AGE_H}h" 1 1 "$D2"
+      stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_DUE_AGE_H}h" 1 1 "$D2" "$TARGET"
       OUTCOME=${STOP_STAGE_OUTCOME:-}
       # shellcheck disable=SC2034 # read by bin/lib.sh idle_progress_guard
       SF_IDLE_GUARD_MARKER=""
-      if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$IDLE_DUE_D" ]; then
-        echo "stopped worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
+      if [ "$OUTCOME" = stopped ] && [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$TARGET" ]; then
+        echo "stopped worker $TARGET for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
         STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
       fi
       if [ "$OUTCOME" = stopped ] || [ "$OUTCOME" = skipped ]; then
-        rm -f "$M"
+        rm -f "$M" "$(idle_marker_file "$K" "$D2")" "$(idle_marker_file "$K" "$TARGET")"
       elif [ "$OUTCOME" = aborted ] && [ "${SF_IDLE_GUARD_RESET:-0}" != 1 ]; then
         rm -f "$M"
       fi
@@ -1240,11 +1260,13 @@ clear_stale_dispatch() { # KEY DISPATCH
 # A stale dispatch is a worker whose claim moved on to a new stage or a fresh claim while it was
 # not closed (a worker that had not reported stays alone at the transition, or a stop failed).
 # The claim is no longer at that worker's stage, so the idle sweep revisits each id with the same
-# guards and age threshold as the current dispatch. Every id stays recorded until its own close
-# succeeds, worker-show confirms its terminal is already released, or worker-show confirms the
-# dispatch is gone (dispatch_not_found); one failing id never blocks a retry of the others.
+# guards and age threshold as the current dispatch, closing the latest dispatch in its handedOnTo
+# chain and keeping the recorded id until that latest dispatch is confirmed closed. Every id
+# stays recorded until its own close succeeds, worker-show confirms its terminal is already
+# released, or worker-show confirms the recorded dispatch itself is gone (dispatch_not_found
+# with no chain hops); one failing id never blocks a retry of the others.
 retry_stale_dispatch() { # KEY
-  local K=$1 F ids D SRC M CUR
+  local K=$1 F ids D TARGET SRC M M2 CUR
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   ids=$(jq -r "$SF_STALE_IDS_FILTER | .[]" "$F" 2>/dev/null) || return 0
@@ -1265,7 +1287,7 @@ retry_stale_dispatch() { # KEY
       continue
     fi
     if ! idle_dispatch_due "$K" "$D"; then
-      if [ "${WORKER_GONE:-0}" = 1 ]; then
+      if [ "${WORKER_GONE:-0}" = 1 ] && [ "${SF_CHAIN_HOPS:-0}" -eq 0 ]; then
         if [ "$DRY" = 1 ]; then
           echo "would clear stale dispatch $D for $K"
         else
@@ -1274,34 +1296,44 @@ retry_stale_dispatch() { # KEY
         fi
         continue
       fi
+      if [ "${WORKER_GONE:-0}" = 1 ]; then
+        # A later dispatch in the chain is gone: the chain could not be read, so keep the
+        # recorded id and leave its marker alone for a later sweep.
+        continue
+      fi
       idle_observe_live "$K" "$D"
       continue
     fi
+    TARGET=${IDLE_DUE_D:-$D}
     if [ "$DRY" = 1 ]; then
-      echo "would stop stranded worker $D for $K"
+      echo "would stop stranded worker $TARGET for $K"
     else
       M=$(idle_marker_file "$K" "$D")
+      if [ ! -f "$M" ] && [ "$TARGET" != "$D" ]; then
+        M2=$(idle_marker_file "$K" "$TARGET")
+        [ -f "$M2" ] && M=$M2
+      fi
       CUR=$(idle_marker_since "$M" 2>/dev/null) || CUR=""
       if [ -n "$CUR" ] && [ -n "${IDLE_LIVE_SINCE:-}" ] && [ "$IDLE_LIVE_SINCE" -gt "$CUR" ]; then
-        idle_marker_write "$M" "$D" "$IDLE_LIVE_SINCE"
+        idle_marker_write "$M" "$TARGET" "$IDLE_LIVE_SINCE"
       fi
       # shellcheck disable=SC2034 # read by bin/lib.sh idle_progress_guard
       SF_IDLE_GUARD_MARKER=$M
       SF_IDLE_GUARD_RESET=0
-      stop_dispatch "$D" 1; SRC=$?
+      stop_dispatch "$TARGET" 1; SRC=$?
       # shellcheck disable=SC2034 # read by bin/lib.sh idle_progress_guard
       SF_IDLE_GUARD_MARKER=""
       if [ $SRC -eq 0 ]; then
         clear_stale_dispatch "$K" "$D"
-        rm -f "$M"
-        echo "stopped stranded worker $D for $K"
-        log "$K" worker "stopped stranded worker $D"
+        rm -f "$M" "$(idle_marker_file "$K" "$D")" "$(idle_marker_file "$K" "$TARGET")"
+        echo "stopped stranded worker $TARGET for $K"
+        log "$K" worker "stopped stranded worker $TARGET"
         STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
       elif [ $SRC -eq "$SF_STOP_ABORTED" ]; then
         [ "${SF_IDLE_GUARD_RESET:-0}" = 1 ] || rm -f "$M"
       else
-        echo "WARNING: stranded worker stop failed for $D" >&2
-        log "$K" worker "WARNING: stranded worker stop failed for $D"
+        echo "WARNING: stranded worker stop failed for $TARGET" >&2
+        log "$K" worker "WARNING: stranded worker stop failed for $TARGET"
       fi
     fi
   done <<< "$ids"
