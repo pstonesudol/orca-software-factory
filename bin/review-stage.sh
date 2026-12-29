@@ -111,8 +111,13 @@ case $CMD in
       "$SF/bin/claimctl.sh" set-field "$K" onHold true
     fi
     QF="$TMP/$K-review-rounds-question.md"
-    echo "STOP: $K is at the review round limit, no review requested (question: $QF)"
-    log "$K" review "STOP: $K is at the review round limit, no review requested (question: $QF)"
+    if early_owner_choice_stop "$F"; then
+      RS_LINE="STOP: $K stopped for an owner decision, no review requested (question: $QF)"
+    else
+      RS_LINE="STOP: $K is at the review round limit, no review requested (question: $QF)"
+    fi
+    echo "$RS_LINE"
+    log "$K" review "$RS_LINE"
     exit 6
   fi
   MST_INFO=$(merge_state_pr_detail "$REPO_GH" "$PR")
@@ -161,7 +166,7 @@ Line 3: MODEL: <the exact model id you ran on>
 Then list every blocking finding in one pass, blocking issues first, one finding per line in exactly one of these shapes:
 FINDING <n> [blocking]: <finding text>
 FINDING <n> [non-blocking]: <finding text>
-Mark each finding as blocking or non-blocking. Include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated. Keep it short. Do not use em dashes.
+Mark each finding as blocking or non-blocking. Include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. If a finding needs an owner decision about scope, behaviour, policy or cost, add a continuation line indented by two spaces in exactly this shape: owner-choice: <what the owner must decide>. A finding without that line means no owner choice; with limits.autoExtraReviewRounds above 0 such a finding stops and asks the owner at any round, while an APPROVED review never stops. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated. Keep it short. Do not use em dashes.
 EOT
   R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$HEAD" "$PR" 2>/dev/null || true)
   if [ -n "$R_BLOCK" ]; then printf '\n%s\n' "$R_BLOCK" >> "$BODY"; fi
