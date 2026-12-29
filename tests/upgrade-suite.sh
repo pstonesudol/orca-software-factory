@@ -474,7 +474,7 @@ case "$*" in *sf-upgrade.*merged*) echo "simulated cp failure" >&2; exit 1;; esa
 exec /bin/cp "$@"
 EOF
 chmod +x "$T/failcp/cp"
-PATH="$T/failcp:$PATH" "$T/template/setup/init.sh" upgrade >"$T/u8" 2>&1; rc=$?
+PATH="$T/failcp:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/u8" 2>&1; rc=$?
 ok "failed replace exits nonzero" "[ $rc != 0 ]"
 ok "failed replace leaves installed file intact" "cmp '$T/merge8.before' '$SFT/bin/merge.sh'"
 ok "failed replace leaves no temp file behind" "[ -z \"\$(find '$SFT/bin' -name '.merge.sh.tmp.*' -print)\" ]"
