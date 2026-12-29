@@ -1256,7 +1256,11 @@ while [ "$i" -lt "$COUNT" ]; do
   # with state due prints the WOULD line and writes nothing.
   SNAP_FILE=$(mktemp "$TMP/remediate-snap.XXXXXX" 2>/dev/null) || SNAP_FILE="$TMP/remediate-snap-$$.json"
   fix_open_snapshot "$K" "$PR" > "$SNAP_FILE" 2>/dev/null || true
-  RC_CAUSE=$(fix_round_cause "$F" "$PR" "$SNAP_FILE")
+  if [ "$ROUND_KIND" = clash ]; then
+    RC_CAUSE=conflict
+  else
+    RC_CAUSE=$(fix_round_cause "$F" "$PR" "$SNAP_FILE")
+  fi
   RC_STATE=$(root_cause_state "$F" "$PR" "$RC_CAUSE")
   rm -f "$SNAP_FILE"
   if [ "$RC_STATE" = failed ]; then
