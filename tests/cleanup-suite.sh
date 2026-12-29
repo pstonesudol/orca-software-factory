@@ -259,6 +259,10 @@ worker_show_json() { # KIND TIMESTAMP
       printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"%s"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"paused"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d" "$at";;
   esac
 }
+worker_show_json_handed_on() { # NEXT [TIMESTAMP]
+  local next=$1 at=${2:-2026-01-01T00:00:00Z} d=disp-fixture
+  printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"%s","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"%s"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"handedOnTo":"%s","terminalResource":{"releaseState":"not_requested"}},"_meta":{"runtimeId":"stub"}}' "$d" "$at" "$d" "$at" "$d" "$next"
+}
 set_pr_list() { # KEY JSON
   local f
   f="$STUB_CTRL/list/$(printf '%s' "factory/$1" | tr '/' '_').json"
@@ -1254,6 +1258,89 @@ EOS
   printf 'fail\n' > "$STUB_CTRL/list/factory_${key}.json.fail"
   run_cleanup
   ok "$kind workspace with an unreadable change request list is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: failed to read change requests for factory/$key$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+done
+
+echo "--- DEV-791: cleanup follows a worker whose dispatch handed on to a later one"
+for kind in released "done"; do
+  if [ "$kind" = released ]; then KN=791; else KN=811; fi
+
+  num=$KN; key="DEV-$num"; name="dev-$num-livechain"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-A
+  set_worker_show disp-A "$(worker_show_json_handed_on disp-B)"
+  set_worker_show disp-B "$(worker_show_json working 2026-01-01T00:01:00Z)"
+  run_cleanup
+  ok "$kind workspace with a live handed-on worker is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: worker is still running for $key$' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && ! printf '%s\n' '$out' | grep -q '^removed ' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+  num=$((KN + 1)); key="DEV-$num"; name="dev-$num-livechain2"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-A
+  set_worker_show disp-A "$(worker_show_json_handed_on disp-B)"
+  set_worker_show disp-B "$(worker_show_json_handed_on disp-C)"
+  set_worker_show disp-C "$(worker_show_json working 2026-01-01T00:01:00Z)"
+  run_cleanup
+  ok "$kind workspace with a live worker two hops into the chain is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: worker is still running for $key$' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && ! printf '%s\n' '$out' | grep -q '^removed ' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+  num=$((KN + 2)); key="DEV-$num"; name="dev-$num-settledchain"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-A
+  set_worker_show disp-A "$(worker_show_json_handed_on disp-B)"
+  set_worker_show disp-B "$(worker_show_json settled 2026-01-01T00:01:00Z)"
+  run_cleanup
+  ok "$kind workspace with a settled handed-on chain is removed with its branch" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed $name ' && [ ! -e '$WORKSPACES/$name' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key"
+
+  num=$((KN + 3)); key="DEV-$num"; name="dev-$num-chainfail"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-A
+  set_worker_show disp-A "$(worker_show_json_handed_on disp-B)"
+  mkdir -p "$STUB_CTRL/worker-show"
+  : > "$STUB_CTRL/worker-show/disp-B.fail"
+  run_cleanup
+  ok "$kind workspace with an unreadable handed-on chain is held and names the chain" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -qF 'hold $name: failed to read worker status for $key (worker disp-A chain could not be read)' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 4)); key="DEV-$num"; name="dev-$num-chainloop"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-A
+  set_worker_show disp-A "$(worker_show_json_handed_on disp-B)"
+  set_worker_show disp-B "$(worker_show_json_handed_on disp-A)"
+  run_cleanup
+  ok "$kind workspace with a looping handed-on chain is held and names the chain" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -qF 'hold $name: failed to read worker status for $key (worker disp-A chain could not be read)' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 5)); key="DEV-$num"; name="dev-$num-chaincap"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-A
+  for hop in A B C D E F; do
+    case "$hop" in
+      A) nxt=B;; B) nxt=C;; C) nxt=D;; D) nxt=E;; E) nxt=F;; F) nxt=G;;
+    esac
+    set_worker_show "disp-$hop" "$(worker_show_json_handed_on "disp-$nxt")"
+  done
+  run_cleanup
+  ok "$kind workspace with a handed-on chain past the hop cap is held and names the chain" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -qF 'hold $name: failed to read worker status for $key (worker disp-A chain could not be read)' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 6)); key="DEV-$num"; name="dev-$num-chaingone"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-A
+  set_worker_show disp-A "$(worker_show_json_handed_on disp-B)"
+  mkdir -p "$STUB_CTRL/worker-show"
+  : > "$STUB_CTRL/worker-show/disp-B.gone"
+  run_cleanup
+  ok "$kind workspace with a gone latest dispatch in the chain is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -qF 'hold $name: failed to read worker status for $key (worker disp-A chain could not be read)' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 7)); key="DEV-$num"; name="dev-$num-stalechain"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" "" 'del(.dispatchId) | .staleDispatchIds=["disp-S"]'
+  set_worker_show disp-S "$(worker_show_json_handed_on disp-S2)"
+  set_worker_show disp-S2 "$(worker_show_json working 2026-01-01T00:01:00Z)"
+  run_cleanup
+  ok "$kind stranded dispatch id chain to a live worker is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: worker is still running for $key$' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 8)); key="DEV-$num"; name="dev-$num-nohandover"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" disp-X
+  set_worker_show disp-X "$(worker_show_json settled 2026-01-01T00:01:00Z)"
+  run_cleanup
+  ok "$kind single dispatch with no handover is read exactly once" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-show --dispatch disp-X' '$STUB_LOG')\" = 1 ]"
 done
 
 reset_fixtures

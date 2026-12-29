@@ -87,6 +87,21 @@ case "$1 $2" in
         if [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ]; then exit 1; fi
         d=""; shift 2
         while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+        case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in
+          *" $d "*) echo "simulated worker-show failure for $d" >&2; exit 1;;
+        esac
+        for pair in ${STUB_HANDOVER_MAP:-}; do
+          if [ "${pair%%=*}" = "$d" ]; then
+            to=${pair#*=}
+            printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"handedOnTo":"%s","terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d" "$to"
+            exit 0
+          fi
+        done
+        case " ${STUB_HANDOVER_LIVE:-} " in
+          *" $d "*)
+            printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d"
+            exit 0;;
+        esac
         if [ "${STUB_WORKER_WORKING:-0}" = 1 ]; then
           printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d"
         else
@@ -524,6 +539,41 @@ ok "branch-only identical tree logs a clear kept reason" "grep -qF 'branch facto
 reset_claim_worker_fields
 run_finish; rc=$?
 ok "branch-only identical tree removes both branches with no running worker and no open change request" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
+echo "--- DEV-791: finish follows a worker whose dispatch handed on to a later one"
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev791-current"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_HANDOVER_MAP="dev791-current=dev791-next" STUB_HANDOVER_LIVE="dev791-next"; rc=$?
+kept_identity_asserts "identical-tree finish with a live handed-on worker" "a worker is still running for ENG-1"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev791-current"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_HANDOVER_MAP="dev791-current=dev791-next"; rc=$?
+ok "identical-tree finish with a settled handed-on chain removes the worktree and both branches" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_ID' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev791-current"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_HANDOVER_MAP="dev791-current=dev791-next" STUB_WORKER_SHOW_FAIL_IDS="dev791-next"; rc=$?
+kept_identity_asserts "identical-tree finish with an unreadable handed-on chain" "worker status for ENG-1 could not be read (worker dev791-current chain could not be read)"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.staleDispatchIds=["dev791-stale"]' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_HANDOVER_MAP="dev791-stale=dev791-stale-next" STUB_HANDOVER_LIVE="dev791-stale-next"; rc=$?
+kept_identity_asserts "identical-tree finish with a live handed-on stale id" "a worker is still running for ENG-1"
+
+git -C "$T/co" worktree remove --force "$WS_ID" >/dev/null 2>&1 || rm -rf "$WS_ID"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+mk_branch_only_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev791-current"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_HANDOVER_MAP="dev791-current=dev791-next" STUB_HANDOVER_LIVE="dev791-next"; rc=$?
+ok "branch-only identical tree keeps both branches for a live handed-on worker" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_ID' ] && git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+ok "branch-only identical tree logs a clear kept reason for a live handed-on worker" "grep -qF 'branch factory/ENG-1 kept because a worker is still running for ENG-1' '$SF/logs/factory.jsonl'"
 git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 WS_WB="$HOME/orca/workspaces/test-app/eng-1-wschanged"

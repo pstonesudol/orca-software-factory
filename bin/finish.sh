@@ -208,6 +208,9 @@ if [ "$BRANCH_UNSAFE" = 0 ] && [ -z "$WS_UNSAFE" ] && { [ "$CONTENT_IDENTITY" = 
   claim_worker_running "$K"; IDENTITY_WORKER=$?
   if [ "$IDENTITY_WORKER" -eq 2 ]; then
     IDENTITY_HOLD="worker status for $K could not be read"
+    if [ "${SF_CLAIM_WORKER_CHAIN_UNREADABLE:-0}" = 1 ]; then
+      IDENTITY_HOLD="$IDENTITY_HOLD (worker $SF_CLAIM_WORKER_CHAIN_DISPATCH chain could not be read)"
+    fi
   elif [ "$IDENTITY_WORKER" -eq 0 ]; then
     IDENTITY_HOLD="a worker is still running for $K"
   else

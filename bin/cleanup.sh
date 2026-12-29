@@ -242,6 +242,14 @@ remove_workspace() { # NAME DIR KEY REASON
   return 0
 }
 
+claim_worker_status_reason() { # KEY
+  local r="failed to read worker status for $1"
+  if [ "${SF_CLAIM_WORKER_CHAIN_UNREADABLE:-0}" = 1 ]; then
+    r="$r (worker ${SF_CLAIM_WORKER_CHAIN_DISPATCH} chain could not be read)"
+  fi
+  printf '%s\n' "$r"
+}
+
 assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|error), WS_REASON, WS_ERR
   local name=$1 W=$2 KEY=$3 F STAGE CRS CRC OPEN LATEST_N LATEST_S VIEW VRC VSTATE
   local SRC COUNT TJ CANCELED DONE PR_HEAD TIP READONLY=0 CR_COUNT CLAIM_PR CANDIDATE DIRTY WORKER
@@ -320,7 +328,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
         if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
           claim_worker_running "$KEY"; WORKER=$?
           if [ "$WORKER" -eq 2 ]; then
-            WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+            WS_DECISION=hold; WS_REASON="$(claim_worker_status_reason "$KEY")"
             return 0
           fi
           if [ "$WORKER" -eq 0 ]; then
@@ -367,7 +375,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
       if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
         claim_worker_running "$KEY"; WORKER=$?
         if [ "$WORKER" -eq 2 ]; then
-          WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+          WS_DECISION=hold; WS_REASON="$(claim_worker_status_reason "$KEY")"
           return 0
         fi
         if [ "$WORKER" -eq 0 ]; then
@@ -466,7 +474,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
     fi
     claim_worker_running "$KEY"; WORKER=$?
     if [ "$WORKER" -eq 2 ]; then
-      WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+      WS_DECISION=hold; WS_REASON="$(claim_worker_status_reason "$KEY")"
       return 0
     fi
     if [ "$WORKER" -eq 0 ]; then

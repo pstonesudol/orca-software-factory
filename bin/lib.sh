@@ -731,11 +731,20 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
 }
 # 0 a worker is running for KEY, 1 none, 2 unreadable. Check the current dispatch and every
 # stranded dispatch id (staleDispatchIds and the legacy single staleDispatchId); an id equal to
-# stoppedDispatchId is already stopped. Any unreadable status fails closed. Shared by
-# bin/cleanup.sh and bin/finish.sh so both scripts gate a workspace or branch removal that
-# rests on tree identity rather than ancestry on the same running-worker check.
+# stoppedDispatchId is already stopped. Follows result.handedOnTo from each recorded dispatch to
+# the latest dispatch with the shared worker_live_chain hop cap and loop check, so a worker that
+# was given more to do still counts as running while its latest dispatch is live. Any unreadable
+# status or chain fails closed, and sets SF_CLAIM_WORKER_CHAIN_UNREADABLE to 1 and
+# SF_CLAIM_WORKER_CHAIN_DISPATCH to the recorded id whose chain failed when the unreadable
+# verdict came from a chain rather than a plain single-dispatch read. Shared by bin/cleanup.sh
+# and bin/finish.sh so both scripts gate a workspace or branch removal that rests on tree
+# identity rather than ancestry on the same running-worker check.
+SF_CLAIM_WORKER_CHAIN_UNREADABLE=0
+SF_CLAIM_WORKER_CHAIN_DISPATCH=""
 claim_worker_running() { # KEY
-  local F STOPPED IDS D
+  local F STOPPED IDS D RC
+  SF_CLAIM_WORKER_CHAIN_UNREADABLE=0
+  SF_CLAIM_WORKER_CHAIN_DISPATCH=""
   F="$(claim_dir "$1")/state.json"
   [ -e "$F" ] || return 1
   [ -f "$F" ] || return 2
@@ -749,8 +758,15 @@ claim_worker_running() { # KEY
   while IFS= read -r D; do
     [ -n "$D" ] || continue
     [ "$STOPPED" != "$D" ] || continue
-    worker_show_fields "$D" || return 2
-    if ! worker_state_settled; then return 0; fi
+    worker_live_chain "$D"; RC=$?
+    if [ "$RC" -eq 0 ]; then return 0; fi
+    if [ "$RC" -eq 2 ] || [ "${WORKER_GONE:-0}" = 1 ]; then
+      if [ "${SF_CHAIN_HOPS:-0}" -gt 0 ] || [ "${SF_CHAIN_DISPATCH:-}" != "$D" ]; then
+        SF_CLAIM_WORKER_CHAIN_UNREADABLE=1
+        SF_CLAIM_WORKER_CHAIN_DISPATCH=$D
+      fi
+      return 2
+    fi
   done <<< "$IDS"
   return 1
 }
