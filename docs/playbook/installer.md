@@ -21,6 +21,9 @@ Runbook and checklist:
    The scan judges each on-disk lock name itself (lock.sh show-dir) with no project selected, and any lock state that cannot be read counts as held.
    The settings lock is judged with its 5 minute max age, matching bin/settings.sh.
    Re-check claims and locks immediately before setup/init.sh upgrade.
+   The scan skips a record that is gone when it is read, blocks on a record that exists but cannot be read, and blocks on a `state/running` folder that cannot be listed or searched, naming it.
+   The install also refuses while any recorded factory script is running, naming the script, including one that starts before the upgrade.
+   That refusal happens before any file changes, prints no failed upgrade or rollback and leaves the live factory untouched.
    The install lock is released by an EXIT trap.
    New pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, so another actor cannot start during the upgrade, checks or rollback.
    Never release another actor's claim or lock; wait until the factory is idle.

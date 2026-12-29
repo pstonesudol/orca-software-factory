@@ -478,4 +478,74 @@ ok "a fix changing a path outside the ownership list is refused" "[ $rc != 0 ] &
 restore_template
 git -C "$T/template" branch -q -D factory/DEV-9
 
+echo "--- a dead leftover record does not block the install"
+reset_home
+restore_template
+STUB_PR_JSON="$PR_JSON_ORIG"
+printf '%s\n' '{"pid":5000095,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead-leftover.sh","at":"x"}' > "$SFT/state/running/5000095.json"
+run_install 1; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a dead leftover record does not block the install" "[ $rc = 0 ] && grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh'"
+rm -f "$SFT/state/running/5000095.json"
+
+echo "--- a live recorded script refuses the install before any change"
+reset_home
+restore_template
+STUB_PR_JSON="$PR_JSON_ORIG"
+cp "$SFT/bin/merge.sh" "$T/merge.runbefore"
+sleep 30 & wpid=$!
+wstart=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$wpid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+jq -nc --argjson pid "$wpid" --arg startedAt "$wstart" --arg script "watchdog.sh" --arg at "$(date -u +%FT%TZ)" \
+  '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$SFT/state/running/$wpid.json"
+run_install 1; rc=$?
+kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
+rm -f "$SFT/state/running/$wpid.json"
+ok "a live recorded watchdog.sh refuses the install with exit 1 and names it" "[ $rc = 1 ] && grep -q 'running work found' '$T/err' && grep -q 'watchdog.sh' '$T/err'"
+ok "the live script refusal prints no FAILED, restored or Rollback line and leaves no install backup" "! grep -Eq 'FAILED|restored|Rollback:' '$T/out' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+ok "the live script refusal writes no approval record and leaves bin/merge.sh unchanged" "[ ! -e '$SFT/state/install-approvals/DEV-1.json' ] && cmp -s '$T/merge.runbefore' '$SFT/bin/merge.sh' && [ ! -e '$SFT/state/replacing.json' ]"
+ok "the live script refusal releases the install lock" "[ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- a script that starts before the upgrade refuses the install without a rollback"
+reset_home
+restore_template
+STUB_PR_JSON="$PR_JSON_ORIG"
+cp "$SFT/bin/merge.sh" "$T/merge.racebefore"
+cp "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl.real"
+cat > "$T/claimctl-wrap.sh" <<'EOF'
+#!/bin/bash
+if [ "$1" = "active" ] && [ "$2" = "all" ]; then
+  n=0
+  [ -f "$RACE_COUNT" ] && n=$(cat "$RACE_COUNT")
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$RACE_COUNT"
+  if [ "$n" = 2 ]; then
+    sleep 30 &
+    rp=$!
+    rs=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$rp" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    printf '%s\n' "$rp" > "$RACE_PID"
+    jq -nc --argjson pid "$rp" --arg startedAt "$rs" --arg script "cleanup.sh" --arg at "$(date -u +%FT%TZ)" \
+      '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$RACE_SFT/state/running/$rp.json"
+  fi
+fi
+exec "$RACE_REAL_CLAIMCTL" "$@"
+EOF
+cp "$T/claimctl-wrap.sh" "$SFT/bin/claimctl.sh"
+chmod +x "$SFT/bin/claimctl.sh"
+rm -f "$T/race.count" "$T/race.pid"
+RACE_COUNT="$T/race.count" RACE_PID="$T/race.pid" RACE_SFT="$SFT" RACE_REAL_CLAIMCTL="$SFT/bin/claimctl.real" run_install 1; rc=$?
+race_pid=$(cat "$T/race.pid" 2>/dev/null || true)
+ok "a script started before the upgrade makes the install refuse with exit 1 and name it" "[ $rc = 1 ] && grep -q 'running work found' '$T/err' && grep -q 'cleanup.sh' '$T/err'"
+ok "the late script refusal prints no FAILED, restored or Rollback line and leaves no install or upgrade backup" "! grep -Eq 'FAILED|restored|Rollback:' '$T/out' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1 && ! ls -d '$SFT'/backups/upgrade-* >/dev/null 2>&1"
+ok "the late script refusal leaves bin/merge.sh unchanged, no marker and releases the install lock" "cmp -s '$T/merge.racebefore' '$SFT/bin/merge.sh' && [ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+if [ -n "$race_pid" ]; then kill "$race_pid" 2>/dev/null || true; fi
+i=0; while [ -n "$race_pid" ] && kill -0 "$race_pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+if [ -f "$SFT/bin/claimctl.real" ]; then
+  cp -p "$SFT/bin/claimctl.real" "$SFT/bin/claimctl.sh" || exit 2
+  chmod +x "$SFT/bin/claimctl.sh"
+  rm -f "$SFT/bin/claimctl.real"
+fi
+run_install 1; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "after the late script ends and with the dead leftover record gone a second run installs the fix" "[ $rc = 0 ] && grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
