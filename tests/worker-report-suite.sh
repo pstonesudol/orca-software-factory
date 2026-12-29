@@ -89,5 +89,13 @@ cp "$D/bin/worker-report.sh" "$T/failbin/worker-report.sh"; chmod +x "$T/failbin
 printf '#!/bin/bash\nexit 1\n' > "$T/failbin/usage.sh"; chmod +x "$T/failbin/usage.sh"
 rc=0; FAILOUT=$(FACTORY_LOG="$UL" "$T/failbin/worker-report.sh" 2>&1) || rc=$?
 ok "a failing usage.sh keeps the report" "[ $rc = 0 ] && echo \"\$FAILOUT\" | grep -q 'tokens: not reported (usage.sh failed)' && echo \"\$FAILOUT\" | grep -q 'workers per merged pull request: 1'"
+{
+  echo '{"time":"'$NOW_ISO'","issue":"ENG-1","stage":"dev","event":"worker_start","dispatch":"ctx_ui"}'
+  echo '{"time":"'$NOW_ISO'","issue":"ENG-1","stage":"dev","event":"merged","pr":7}'
+  echo '{"time":"'$NOW_ISO'","issue":"ENG-1","stage":"dev","event":"merged","pr":8}'
+} > "$T/twomerge.jsonl"
+# shellcheck disable=SC2034 # TWOMERGE is read inside eval
+TWOMERGE=$(FACTORY_LOG="$T/twomerge.jsonl" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$UDB" "$D/bin/worker-report.sh")
+ok "stage token lines are per merged pull request" "echo \"\$TWOMERGE\" | grep -q 'tokens per merged pull request: 0.5 fresh input, 1 cache write, 1.5 cache read, 50 output, 53 total' && echo \"\$TWOMERGE\" | grep -q 'dev claude-sonnet-5: 0.5 fresh input, 1 cache write, 1.5 cache read, 50 output, 53 total'"
 : "$FAILOUT"
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

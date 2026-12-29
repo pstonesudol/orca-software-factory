@@ -73,6 +73,13 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
 if [ "$JSON" = 1 ]; then echo "$DATA"; exit 0; fi
 echo "$DATA" | jq -r --arg usage_status "$USAGE_STATUS" '
   def tok: "\(.fresh_input) fresh input, \(.cache_write) cache write, \(.cache_read) cache read, \(.output) output, \(.total) total";
+  def per($n): {
+    fresh_input: (((.fresh_input / $n) * 100 | round) / 100),
+    cache_write: (((.cache_write / $n) * 100 | round) / 100),
+    cache_read: (((.cache_read / $n) * 100 | round) / 100),
+    output: (((.output / $n) * 100 | round) / 100),
+    total: (((.total / $n) * 100 | round) / 100)
+  };
   def sources_not_ok($u):
     $u.sources[]? | select(.status != "ok")
     | "token source \(.name): \(.status)\(if .message != null then " - " + .message else "" end)";
@@ -91,7 +98,7 @@ echo "$DATA" | jq -r --arg usage_status "$USAGE_STATUS" '
        else
          "tokens per merged pull request: \($u.per_merged_pr.all | tok)",
          "tokens per merged pull request by stage and model:",
-         ($u.rows[] | select(.group == "merged") | "  \(.stage) \(.model): \(. | tok)"),
+         ($u.rows[] | select(.group == "merged") | "  \(.stage) \(.model): \(per($u.merged_prs) | tok)"),
          "tokens per merged pull request not merged: \($u.per_merged_pr.not_merged | tok)",
          "tokens per merged pull request Factory Lead: \($u.per_merged_pr.coordination | tok)",
          "tokens per merged pull request unmatched: \($u.per_merged_pr.unmatched | tok)"
