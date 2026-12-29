@@ -1107,7 +1107,7 @@ export STUB_BOT_SET_FAIL_BOT='Developer' STUB_BOT_SET_RC=1 STUB_BOT_SET_OUT='orc
 rc=$(run_setup "$T/modelfail.out" --yes --offline)
 unset STUB_BOT_SET_FAIL_BOT STUB_BOT_SET_RC STUB_BOT_SET_OUT
 ok "a failing bot set prints its output and exit code, records nothing for it and still sets the others" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && grep -qxF "orca: model not found" "$T/modelfail.out" && grep -q "orca bot set failed for Developer: exited 1; setup continues" "$T/modelfail.out" && [ "$(state_json ".models | length")" = 8 ] && [ "$(state_json ".models[\"developer\"] // \"missing\"")" = missing ] && [ "$(state_json ".models[\"architect\"].model")" = opencode-go/deepseek-v4.1-flash ]'
-ok "after a failing bot set step 4 stays not done and lists it what is left" 'grep -q "^4\. Models: not done" "$T/modelfail.out" && grep -q -- "- 4\. Models: not done; next: fix the orca bot set failure" "$T/modelfail.out" && policy_same && allowed_calls'
+ok "after a failing bot set step 4 stays not done and lists it what is left" 'grep -q "   models are now not done" "$T/modelfail.out" && grep -q -- "- 4\. Models: not done; next: fix the orca bot set failure" "$T/modelfail.out" && policy_same && allowed_calls'
 
 new_home modelmissing; dashboard_ready; set_policy_models
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
