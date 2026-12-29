@@ -1687,15 +1687,20 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 
 echo "--- DEV-818: root-cause start marks and hand-back fields"
 rm -f "$STUB_LINEAR_LABELS_FILE"
-unset STUB_WORKER_LIST_RAW STUB_WORKER_LIST_FAIL STUB_WORKER_LIST_EMPTY STUB_HANDOVER_LIVE STUB_HANDOVER_MAP
+unset STUB_WORKER_LIST_RAW STUB_WORKER_LIST_FAIL STUB_WORKER_LIST_EMPTY STUB_WORKER_LIST STUB_HANDOVER_LIVE STUB_HANDOVER_MAP STUB_HANDOVER_COMPLETED STUB_WORKER_SHOW_FAIL STUB_WORKER_SHOW_FAIL_IDS
+rm -rf "$SFT/state/locks/claim-test-app-ENG-1" "$SFT/state/locks/pr-test-app-5"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
+mkdir -p "$WT"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 "$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-1-1",pr:5,cause:"failed_check",head:"def456"}')"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_LIST="$(marker_list '[]')" "$SFT/bin/recover.sh" > "$T/log/recover-rootcause-dead" 2>&1; rc=$?
-ok "a dead root-cause mark is cleared and handed to bin/remediate.sh at stage fix, with no worker started" "[ $rc = 0 ] && grep -q 'stage root-cause start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step' '$T/log/recover-rootcause-dead' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and (has(\"startInProgress\")|not) and (has(\"rootCause\")|not)' '$F' >/dev/null"
+ok "a dead root-cause mark: recover exits 0" "[ $rc = 0 ]"
+ok "a dead root-cause mark: is handed to bin/remediate.sh at stage fix" "grep -q 'stage root-cause start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step' '$T/log/recover-rootcause-dead'"
+ok "a dead root-cause mark: starts no worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "a dead root-cause mark: leaves the claim at stage fix with the mark cleared and no rootCause" "jq -e '.stage==\"fix\" and (has(\"startInProgress\")|not) and (has(\"rootCause\")|not)' '$F' >/dev/null"
 
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
