@@ -230,6 +230,16 @@ else
         elif (($smap[$id].parent // "") == "") then $id
         elif $smap[$id].parent == $id then $id
         else root_of($smap[$id].parent; $smap; ($depth + 1)) end;
+      def dispatch_of($id; $smap; $dmap; $ts; $depth):
+        if $depth > 20 or ($id // "") == "" then null
+        else
+          (([ ($dmap[$id] // [])[] | select(.ts <= $ts) ] | last | .id) // null) as $own
+          | if $own != null then $own
+            elif ($smap[$id] // null) == null then null
+            elif (($smap[$id].parent // "") == "") then null
+            elif $smap[$id].parent == $id then null
+            else dispatch_of($smap[$id].parent; $smap; $dmap; $ts; ($depth + 1)) end
+        end;
       ($s[0] // []) as $sessions
       | ($r[0] // []) as $rows
       | ($u // []) as $dispatches
@@ -258,7 +268,7 @@ else
           cache_write: (($tok.cache.write // 0) | num),
           cache_read: (($tok.cache.read // 0) | num),
           output: ((($tok.output // 0) | num) + (($tok.reasoning // 0) | num)),
-          dispatch: (([ ($dmap[$root] // [])[] | select(.ts <= ($row.time_created | num)) ] | last | .id) // null)
+          dispatch: dispatch_of($sid; $smap; $dmap; ($row.time_created | num); 0)
         }
     ' > "$TMP/db-usage.jsonl" || jq_fail
   fi

@@ -363,6 +363,21 @@ log_merged "$LOG" "$(at 20)" DEV-22 22
 check_jq "--days 09 is decimal 9" "$(usage_run --days 09)" '.days == 9 and .totals.total == 10'
 check_jq "--days 010 is decimal 10" "$(usage_run --days 010)" '.days == 10 and .totals.total == 10'
 
+# 20. An OpenCode child session prefers its own dispatch over its parent's, and inherits when it has none yet.
+new_fix t20
+oc_session "$DB" root1 "" "$WS" '{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}'
+oc_message "$DB" root1 user "$(ms_at 0)" "$(oc_user_data "$(dispatch_text ctx_t20a)")"
+oc_session "$DB" child1 root1 "$WS" '{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}'
+oc_message "$DB" child1 user "$(ms_at 100)" "$(oc_user_data "$(dispatch_text ctx_t20b)")"
+oc_message "$DB" child1 assistant "$(ms_at 10)" "$(oc_data deepseek-v4.1-flash opencode-go 1 0 0 9 0)"
+oc_message "$DB" child1 assistant "$(ms_at 110)" "$(oc_data deepseek-v4.1-flash opencode-go 10 0 0 90 0)"
+log_worker_start "$LOG" "$(at 0)" DEV-30 dev ctx_t20a
+log_worker_start "$LOG" "$(at 100)" DEV-31 qa ctx_t20b
+log_merged "$LOG" "$(at 20)" DEV-30 30
+log_merged "$LOG" "$(at 120)" DEV-31 31
+OUT=$(usage_run)
+check_jq "child session prefers its own dispatch and inherits parent before it" "$OUT" '.totals.total == 110 and (.rows | map(select(.group == "merged" and .stage == "dev" and .total == 10)) | length) == 1 and (.rows | map(select(.group == "merged" and .stage == "qa" and .total == 100)) | length) == 1 and (.rows | map(select(.group == "not_merged")) | length) == 0 and (.rows | map(select(.group == "unmatched")) | length) == 0'
+
 # 21. A Claude file that fails to read after the readability check makes the source partial.
 new_fix t21
 F1="$FIX/claude/a.jsonl"
