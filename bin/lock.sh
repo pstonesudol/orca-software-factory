@@ -11,6 +11,14 @@
 # state/locks/merge-queue directory: a held one refuses every repository, and an in-flight old holder can still refresh and release it.
 # While the install lock is held, acquiring a pr-<N>, merge-queue or merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock refuses
 # and re-checks after creating its directory, releasing it if an install started in between, so no new lock holder starts during an installation.
+# show and show-dir are read-only queries: they answer with their normal exit codes during file replacement, write no running record and never
+# wait on state/replacing.json. Decide this from the first argument before sourcing lib.sh; they are the only queries that skip the marker.
+case "${1:-}" in
+  show|show-dir)
+    FACTORY_READONLY=1
+    export FACTORY_READONLY
+    _FACTORY_QUERY_ONLY=1;;
+esac
 . "$(dirname "$0")/lib.sh"
 if [ "${1:-}" = show-dir ]; then
   case "${2:-}" in
