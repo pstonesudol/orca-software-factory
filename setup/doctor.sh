@@ -374,7 +374,7 @@ if [ -n "$BL" ]; then
 else wrn "could not read 'orca bot list'"; fi
 ALJ=$(ro_orca automations list --json 2>/dev/null)
 if printf '%s' "$ALJ" | jq -e '(.result.automations? // .result // null) | type == "array"' >/dev/null 2>&1; then
-  NAMESJ=$(printf '%s' "$ALJ" | jq -r '((.result.automations? // .result) // []) | .[]? | select(type=="object" and (.name|type)=="string") | [(.name), ((.precheck.command // "")|tostring)] | @tsv' 2>/dev/null)
+  NAMESJ=$(printf '%s' "$ALJ" | jq -r '((.result.automations? // .result) // []) | .[]? | select(type=="object" and (.name|type)=="string") | [(.name), ((.precheck | if type == "object" then (.command // "") elif type == "string" then . else "" end) | tostring)] | @tsv' 2>/dev/null)
   miss=""
   for a in "Factory intake sweep" "Factory health sweep" "Factory idea sweep" "Factory approval sweep" "Factory score summary"; do printf '%s\n' "$NAMESJ" | cut -f1 | grep -qxF "$a" || miss="$miss [$a]"; done
   [ -z "$miss" ] && ok "the five scheduled sweeps exist" || { wrn "automations not found:$miss"; hint "run setup or prompts/create-automations.sh from the install folder"; }

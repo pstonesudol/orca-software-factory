@@ -132,7 +132,8 @@ while IFS= read -r line; do
   CLAIM_STATE=$(jq -r '.linear.claimState // "In Progress"' "$P")
   RESET_TO=$(jq -r '.linear.eligibleStates[0] // "Todo"' "$P")
   STATUS_ERR=$(retry orca linear status set "$K" --to "$CLAIM_STATE" 2>&1); SRC=$?
-  COMMENT_ERR=$(retry orca linear comment add "$K" --body "Claimed by Software Factory. Authored by AI" 2>&1); CMC=$?
+  COMMENT_ERR=$(retry orca linear comment add "$K" --body "Claimed by Software Factory.
+Authored by AI" 2>&1); CMC=$?
   if [ "$SRC" != 0 ] || [ "$CMC" != 0 ]; then
     [ "$SRC" = 0 ] || fail "$K: could not set Linear status to $CLAIM_STATE (exit $SRC): $(printf '%s' "$STATUS_ERR" | head -c 200)"
     [ "$CMC" = 0 ] || fail "$K: could not post the claim comment (exit $CMC): $(printf '%s' "$COMMENT_ERR" | head -c 200)"

@@ -127,7 +127,6 @@ if [ "$HELD" -ge "$MAXHELD" ]; then
   exit 1
 fi
 command -v orca >/dev/null 2>&1 || err "orca not found in PATH ($PATH); add the Orca bin directory"
-command -v orca >/dev/null 2>&1 || err "orca not found in PATH ($PATH); add the Orca bin directory"
 . "$SF/bin/eligible.sh" || err "cannot load eligible.sh"
 ELIGIBLE=$(eligible_tickets 2>"$ERRF"); ERC=$?
 if [ "$ERC" = 2 ]; then

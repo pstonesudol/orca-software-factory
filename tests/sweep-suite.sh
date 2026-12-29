@@ -231,7 +231,7 @@ fi
 wait "$RPID"
 reset_status
 FACTORY_SWEEP_WAIT_SECONDS=0 "$SF/bin/sweep.sh" score-summary > "$T/w1" 2>&1; w1=$?
-sleep 1.3
+i=0; while [ $i -lt 100 ] && [ ! -f "$SF/state/sweeps/score-summary/report.json" ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
 run score-summary
 ok "a job longer than the wait is quiet first and collected next tick without starting twice" "[ $w1 = 1 ] && [ $rc = 0 ] && grep -q 'long decision line' '$T/out' && [ \$(grep -c 'sleep 1' '$SF/bin/score-summary.sh') = 1 ]"
 echo "RESULT: $pass passed, $fail failed"

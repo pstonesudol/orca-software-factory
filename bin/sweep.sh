@@ -94,6 +94,8 @@ job_main() {
   local work="$dir/work.$$" outs fails decs seq=0 claimed_count=0 started_count=0
   local LAST_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg
   unset FACTORY_PROJECT
+  # Keep the __job arguments so a replacement restart stays in the job process.
+  set -- __job "$kind" "$dir" "$id" "$started_at"
   # The job itself holds a running record; the then-waited precheck process holds none.
   FACTORY_DEFER_PROJECT=1 . "$SF/bin/lib.sh" || true
   unset FACTORY_DEFER_PROJECT
@@ -305,7 +307,7 @@ job_main() {
           local cl found=0
           while IFS= read -r cl || [ -n "$cl" ]; do
             case "$cl" in
-              held\ *|failed\ *) add_decision "$cl"; found=1;;
+              hold\ *|held\ *|failed\ *) add_decision "$cl"; found=1;;
             esac
           done < "$work/cleanup.keep"
           if [ "$LAST_RC" = 1 ]; then
@@ -318,7 +320,7 @@ job_main() {
             local first
             first=$(grep -m1 -v '^[[:space:]]*$' "$LAST_OUT" 2>/dev/null || true)
             case "$first" in
-              "No new scoring failures"|"") ;;
+              "no new scoring failures"|"No new scoring failures"|"") ;;
               *) add_decisions_plain "$LAST_OUT";;
             esac
           else
@@ -563,7 +565,10 @@ main() {
     local jpid jstarted jage jep
     jpid=$(jq -r '.pid // empty' "$dir/job.json" 2>/dev/null)
     jstarted=$(jq -r '.startedAt // empty' "$dir/job.json" 2>/dev/null)
-    jep=$(iso_to_epoch "$jstarted" 2>/dev/null) || jep=0
+    jep=$(iso_to_epoch "$jstarted" 2>/dev/null) || jep=""
+    if [ -z "$jep" ]; then
+      jep=$(stat -f '%m' "$dir/job.json" 2>/dev/null || stat -c '%Y' "$dir/job.json" 2>/dev/null) || jep="$now"
+    fi
     jage=$(( now - jep )); [ "$jage" -ge 0 ] || jage=0
     if process_alive "$jpid"; then
       if [ "$jage" -gt "$JOB_TIMEOUT" ]; then
@@ -603,9 +608,14 @@ main() {
     exit 1
   fi
   if ! mkdir "$dir/job.lock" 2>/dev/null; then
-    local lpid
+    local lpid lmt lnow
     lpid=$(cat "$dir/job.lock/pid" 2>/dev/null || true)
     if process_alive "$lpid"; then exit 1; fi
+    if [ -z "$lpid" ]; then
+      lmt=$(stat -f '%m' "$dir/job.lock" 2>/dev/null || stat -c '%Y' "$dir/job.lock" 2>/dev/null) || lmt=""
+      lnow=$(now_epoch)
+      if [ -n "$lmt" ] && [ $(( lnow - lmt )) -lt 10 ]; then exit 1; fi
+    fi
     rm -rf "$dir/job.lock" 2>/dev/null || true
     mkdir "$dir/job.lock" 2>/dev/null || exit 1
   fi

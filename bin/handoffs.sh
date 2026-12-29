@@ -59,8 +59,10 @@ has_pending_question() { # DISPATCH -> 0 when inbox has an unanswered question f
         ((.from // "") | type) == "string" and (((.from // "") == $d) or ((.from // "") == ("dispatch:" + $d)) or ((.from // "") | endswith(":" + $d)) or ((.from // "") | contains($d)))
         or ((.dispatchId // "") == $d)
         or ((.fromDispatch // "") == $d)
+        or ((.fromDispatchId // "") == $d)
         or ((.fromHandle // "") == $d)
         or ((.from_handle // "") == $d)
+        or ((.dispatch // "") == $d)
       ))
     end
   ' >/dev/null 2>&1
