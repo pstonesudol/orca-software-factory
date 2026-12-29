@@ -1024,6 +1024,13 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "stage fix: waiting on CI for PR $PR ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"
       unlock_claim; continue
     fi
+    # A finished root-cause worker reads only and never changed the head, so it must not be taken
+    # for a finished fix and start a review of the unchanged head.
+    if [ "$(jq -r '.dispatchStage // empty' "$F" 2>/dev/null)" = root-cause ]; then
+      echo "report $K PR $PR: the root-cause step finished with no fixable blocker; not starting a review"
+      log "$K" remediate "root-cause step for PR $PR finished with no fixable blocker; not starting a review of the unchanged head"
+      unlock_claim; continue
+    fi
     # A finished fix that nobody can move on to review or merge uses the limit and counter of the
     # round that just finished: a clash round moves on within limits.maxClashRounds and clashRounds,
     # a real-problem round, a hand-started fix or an older claim without the record, within
@@ -1439,7 +1446,7 @@ while [ "$i" -lt "$COUNT" ]; do
     # for the later fix start after the note is written.
     "$SF/bin/lock.sh" release "pr-$PR"
     [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
-    log "$K" remediate "started the root-cause step for PR $PR: blocker $BLOCKER_DESC; no fix round charged"
+    log "$K" remediate "started the root-cause step for PR $PR; no fix round charged"
     echo "started the root-cause step for $K PR $PR: blocker $BLOCKER_DESC"
     continue
   fi

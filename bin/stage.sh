@@ -3,6 +3,8 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; X=$3
 F="$TMP/$K-$S.md"
+# The root-cause stage spec must not share a path with the note that worker writes.
+[ "$S" = root-cause ] && F="$TMP/$K-root-cause-spec.md"
 OWNER_CHOICE_GUIDE="If a finding needs an owner decision about scope, behaviour, policy or cost, add a continuation line indented by two spaces in exactly this shape: owner-choice: <what the owner must decide>. A finding without that line means no owner choice; with limits.autoExtraReviewRounds above 0 such a finding stops and asks the owner at any round, while an APPROVED review never stops."
 for _ in 1 2 3 4 5; do ISSUE=$(orca linear issue "$K" --json 2>/dev/null | jq -r '.result.issue|.title+"\n\n"+.description' 2>/dev/null); [ ${#ISSUE} -gt 40 ] && break; sleep 3; done
 [ ${#ISSUE} -gt 40 ] || { echo "issue text empty for $K" >&2; exit 1; }
