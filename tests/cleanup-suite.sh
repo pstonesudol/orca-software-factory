@@ -1353,7 +1353,7 @@ set_pr_list DEV-792 '[]'
 set_ticket DEV-792 "In Progress"
 set_worker_show disp-f1-a "$(worker_show_json_handed_on disp-f1-b)"
 set_worker_show disp-f1-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
-set_idle_marker DEV-792 disp-f1-a "$DEV791_OLD_IDLE"
+set_idle_marker DEV-792 disp-f1-b "$DEV791_OLD_IDLE"
 run_cleanup
 ok "stranded idle worker whose chain ends in a live dispatch stops the latest dispatch and clears the recorded id" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f1-b ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-release --dispatch disp-f1-a ' '$STUB_LOG' && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-792/state.json' >/dev/null"
 
@@ -1364,7 +1364,7 @@ set_pr_list DEV-793 '[]'
 set_ticket DEV-793 "In Progress"
 set_worker_show disp-f1s-a "$(worker_show_json_handed_on disp-f1s-b)"
 set_worker_show disp-f1s-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
-set_idle_marker DEV-793 disp-f1s-a "$DEV791_OLD_IDLE"
+set_idle_marker DEV-793 disp-f1s-b "$DEV791_OLD_IDLE"
 mkdir -p "$STUB_CTRL/worker-stop"; : > "$STUB_CTRL/worker-stop/disp-f1s-b.fail"
 run_cleanup
 ok "a failed stop of the latest handed-on dispatch keeps the recorded stale id and the workspace" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f1s-b ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-release --dispatch disp-f1s-a ' '$STUB_LOG' && jq -e '.staleDispatchIds==[\"disp-f1s-a\"]' '$SF/state/claims/test-app/DEV-793/state.json' >/dev/null && [ -d '$WORKSPACES/dev-793-f1stalefail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
@@ -1376,7 +1376,7 @@ set_pr_list DEV-794 '[]'
 set_ticket DEV-794 "In Progress"
 set_worker_show disp-f1c-a "$(worker_show_json_handed_on disp-f1c-b)"
 set_worker_show disp-f1c-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
-set_idle_marker DEV-794 disp-f1c-a "$DEV791_OLD_IDLE"
+set_idle_marker DEV-794 disp-f1c-b "$DEV791_OLD_IDLE"
 run_cleanup
 ok "current idle worker whose chain ends in a live dispatch stops and records the latest dispatch" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f1c-b ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-release --dispatch disp-f1c-a ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-f1c-b\"' '$SF/state/claims/test-app/DEV-794/state.json' >/dev/null && printf '%s\n' '$out' | grep -q '^stopped worker disp-f1c-b for DEV-794 '"
 
@@ -1410,6 +1410,37 @@ set_worker_show disp-f3c-a "$(worker_show_json_handed_on disp-f3c-b)"
 set_worker_show disp-f3c-b "$(worker_show_json working "$(date -u +%FT%TZ)")"
 run_cleanup
 ok "a stoppedDispatchId that handed on to a live dispatch keeps the workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-797-f3chain: worker is still running for DEV-797$' && [ -d '$WORKSPACES/dev-797-f3chain' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+echo "--- DEV-791 fix round 2: an earlier dispatch's idle marker never ages a handed-on dispatch"
+reset_fixtures
+make_ws dev-798-f2cur DEV-798 || exit 2
+set_claim_worker DEV-798 released disp-f2c-a
+set_pr_list DEV-798 '[]'
+set_ticket DEV-798 "In Progress"
+set_worker_show disp-f2c-a "$(worker_show_json_handed_on disp-f2c-b)"
+set_worker_show disp-f2c-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-798 disp-f2c-a "$DEV791_OLD_IDLE"
+DEV791_SWEEP_START=$(date -u +%s)
+run_cleanup
+ok "current idle handover ignores the recorded dispatch's old marker and starts a new observation for the latest dispatch" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && [ -f '$SF/state/claims/test-app/DEV-798/idle-worker-disp-f2c-b.json' ] && [ ! -e '$SF/state/claims/test-app/DEV-798/idle-worker-disp-f2c-a.json' ] && jq -e '.dispatchId==\"disp-f2c-b\" and (.firstIdleAt|type)==\"number\" and .firstIdleAt >= $DEV791_SWEEP_START' '$SF/state/claims/test-app/DEV-798/idle-worker-disp-f2c-b.json' >/dev/null"
+set_idle_marker DEV-798 disp-f2c-b "$DEV791_OLD_IDLE"
+run_cleanup
+ok "current idle handover stops the latest dispatch once its own observation is past the idle limit" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f2c-b ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-f2c-b\"' '$SF/state/claims/test-app/DEV-798/state.json' >/dev/null && printf '%s\n' '$out' | grep -q '^stopped worker disp-f2c-b for DEV-798 ' && [ ! -e '$SF/state/claims/test-app/DEV-798/idle-worker-disp-f2c-a.json' ] && [ ! -e '$SF/state/claims/test-app/DEV-798/idle-worker-disp-f2c-b.json' ]"
+
+reset_fixtures
+make_ws dev-799-f2stale DEV-799 || exit 2
+set_claim_worker DEV-799 released "" 'del(.dispatchId) | .staleDispatchIds=["disp-f2s-a"]'
+set_pr_list DEV-799 '[]'
+set_ticket DEV-799 "In Progress"
+set_worker_show disp-f2s-a "$(worker_show_json_handed_on disp-f2s-b)"
+set_worker_show disp-f2s-b "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-799 disp-f2s-a "$DEV791_OLD_IDLE"
+DEV791_SWEEP_START=$(date -u +%s)
+run_cleanup
+ok "stranded idle handover ignores the recorded dispatch's old marker and starts a new observation for the latest dispatch" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && [ -f '$SF/state/claims/test-app/DEV-799/idle-worker-disp-f2s-b.json' ] && [ ! -e '$SF/state/claims/test-app/DEV-799/idle-worker-disp-f2s-a.json' ] && jq -e '.dispatchId==\"disp-f2s-b\" and (.firstIdleAt|type)==\"number\" and .firstIdleAt >= $DEV791_SWEEP_START' '$SF/state/claims/test-app/DEV-799/idle-worker-disp-f2s-b.json' >/dev/null && jq -e '.staleDispatchIds==[\"disp-f2s-a\"]' '$SF/state/claims/test-app/DEV-799/state.json' >/dev/null"
+set_idle_marker DEV-799 disp-f2s-b "$DEV791_OLD_IDLE"
+run_cleanup
+ok "stranded idle handover stops the latest dispatch once its own observation is past the idle limit" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-f2s-b ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped stranded worker disp-f2s-b for DEV-799$' && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-799/state.json' >/dev/null && [ ! -e '$SF/state/claims/test-app/DEV-799/idle-worker-disp-f2s-a.json' ] && [ ! -e '$SF/state/claims/test-app/DEV-799/idle-worker-disp-f2s-b.json' ]"
 
 reset_fixtures
 make_ws dev-361-dryrel DEV-361 || exit 2
