@@ -41,7 +41,7 @@ for bf in "$BOTS"/*/bot.json; do
     echo "memory-size: warning: cannot read bot file: $bf" >&2
     continue
   fi
-  if ! name=$(jq -r 'if type == "object" then (if (.name | type) == "string" then .name else "" end) else error("not an object") end' "$bf" 2>/dev/null); then
+  if ! name=$(jq -e -r 'if type == "object" then (if (.name | type) == "string" then .name else "" end) else error("not an object") end' "$bf" 2>/dev/null); then
     echo "memory-size: warning: invalid bot file: $bf" >&2
     continue
   fi

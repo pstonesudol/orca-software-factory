@@ -55,6 +55,10 @@ ok "an invalid bot.json of another bot warns, is skipped, and the check still wo
 mkdir -p "$BOTS/unreadable/bot.json"
 run; rc=$?
 ok "an unreadable bot.json of another bot warns and is skipped" "[ $rc = 1 ] && grep -qi 'warning' '$T/err' && grep -qF '$BOTS/unreadable/bot.json' '$T/err'"
+reset; bot factory-lead-2 "Factory Lead"; mkfile "$BOTS/factory-lead-2/MEMORY.md" 20481
+mkdir -p "$BOTS/empty"; : > "$BOTS/empty/bot.json"
+run; rc=$?
+ok "an empty bot.json warns, is skipped, and the check still works" "[ $rc = 1 ] && grep -qi 'warning' '$T/err' && grep -qF '$BOTS/empty/bot.json' '$T/err' && grep -qF 'is over the 20 KB limit: 20481 bytes in $BOTS/factory-lead-2/MEMORY.md' '$T/out'"
 
 echo "--- arguments"
 reset
