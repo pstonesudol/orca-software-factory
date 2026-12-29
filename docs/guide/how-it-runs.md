@@ -2,12 +2,16 @@
 
 ## How it runs
 
-1. **Intake sweep** (every 10 minutes) and **health sweep** (every 30 minutes) are Orca automations with the precheck scripts as gates.
-   Event automations (CI failed, review comment, Linear issue created or moved, merged pull request) wake the Factory Lead as well.
+1. **Intake sweep** (every 10 minutes) and **health sweep** (every 30 minutes) are Orca automations whose precheck is `bin/sweep.sh <kind>`.
+   The sweep runs its routine scripts directly and exits 1 when no decision or failure needs a session.
+   An AI session starts only for a decision or failure report in `state/sweeps/<kind>/report.md`, acknowledges it once and never reruns the sweep.
+   Event automations (CI failed, review comment, Linear issue created or moved, merged pull request) keep their AI sessions and wake the Factory Lead as well.
 2. **Claim**: eligible ticket (team, project, state Todo, label `agent-ready`, assignee per policy, no excluded label, title without an excluded prefix), under the concurrency limit on claims that can progress.
    A claim with `onHold` true uses no implementation slot and counts against `limits.maxHeldClaims`; the sweep stops at either cap and reports both counts (for example, `2 active, 3 held`).
    Claim = `bin/claimctl.sh claim <KEY>`, Linear to In Progress, a comment.
 3. **Pipeline**: `bin/run.sh <KEY> <stage> <model>` starts one worker per stage in the ticket's worktree.
+   `bin/intake-start.sh` claims eligible tickets and starts the first stage worker by script through the idle Factory script runner terminal, with no session.
+   That worker's result waits in `leadPending` for one session through `bin/handoffs.sh list` and `bin/handoffs.sh take`; recovery and remediation skip it without charging a round.
    Workers get the ticket text as untrusted data.
 4. **PR**: `bin/pr.sh`.
    Title must follow `prTitleRule` (default Conventional Commits), body must follow the repo's PR template.

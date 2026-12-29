@@ -33,7 +33,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | owner approval | The owner's signal in onApproval mode, adding the merge-approved label or commenting exactly the approval command on the pull request. | [Merge mode and owner approval](PLAYBOOK.md#merge-mode-and-owner-approval) |
 | playbook | The procedure the Factory Lead follows, installed as PLAYBOOK.md and playbook/ from docs/PLAYBOOK.md and docs/playbook/. | [the playbook](PLAYBOOK.md) |
 | policy | The factory's intake-policy.json settings file, installed from policy/intake-policy.example.json. | [Edit the policy](../setup/INSTALL.md#3-edit-the-policy) |
-| precheck | A cheap gate script that decides whether an AI sweep needs to wake at all. | [Precheck exit codes](PLAYBOOK.md#release-rule-ops-only-tickets-linear-access-precheck-codes) |
+| precheck | A cheap gate script that decides whether an AI sweep needs to wake at all; a scheduled sweep now runs its routine scripts through bin/sweep.sh and exits 0 only for a decision or failure report. | [Precheck exit codes](PLAYBOOK.md#release-rule-ops-only-tickets-linear-access-precheck-codes) |
 | project mode | The idea lane path chosen with approve-project that creates a Linear project with milestones and groomed tickets instead of child tickets. | [Idea lane](GUIDE.md#idea-lane) |
 | qa | The stage where the QA Validator re-runs the checks and reports the command, result and PASS or FAIL for every acceptance criterion. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | review | The stage where the Code Reviewer reviews the diff against the base branch and reports a verdict. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
@@ -44,7 +44,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | SOUL.md | The instructions file for each Orca bot, copied from the template in bots/ into ~/.orca/bots/<bot folder>/SOUL.md. | [Bot setup](GUIDE.md#bot-setup-one-time-manual) |
 | spec | The stage where the Spec Validator checks the plan against the ticket and can reject it back to the Architect once. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | stage | One step of a ticket's pipeline, run as a worker in the ticket's worktree. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
-| sweep | A scheduled check the factory runs. | [How it runs](GUIDE.md#how-it-runs) |
+| sweep | A scheduled check the factory runs; scheduled sweeps run their routine scripts first and start a session only for a decision or failure report. | [How it runs](GUIDE.md#how-it-runs) |
 | template | This repository, a template extracted from one working setup that you install into ~/.orca/software-factory. | [Read this first](../README.md#read-this-first) |
 | triage | The first stage, where Lightweight Triage screens the ticket before any build. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests](GUIDE.md#watched-pull-requests) |

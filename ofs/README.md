@@ -61,7 +61,7 @@ Worker names and the bots behind them:
 
 - **Governance.** OFS 0.1 has no governance block. Its human controls are blueprint gates, `secrets`, `networkPolicy` and `cloudProviders`. We use gates, and we declare no secrets (credentials live in `gh` and Orca on this Mac). Everything else is under the extension key `x-governance`, copied from `intake-policy.json`.
 - **Model failover.** A worker has one model in OFS. Our ordered failover list is under `x-orca.modelFailover` in each `worker.md`.
-- **Prechecks.** Our sweeps are gated by `precheck-*.sh` scripts that decide whether the AI wakes at all (exit 0 work, 1 nothing, 2 broken). Under `x-orca.precheck` in each `automation.md`.
+- **Prechecks.** Scheduled sweeps run `bin/sweep.sh <kind>` (exit 0 decision or failure report, 1 quiet, never 2) and the older `precheck-*.sh` gates stay installed as read-only checks. Under `x-orca.precheck` in each scheduled `automation.md`; event automations keep no precheck and their AI session.
 - **Where a run lands.** `x-orca.runsIn` and `x-orca.resultsTo` on automations.
 - **Master switch and merge.** `intake-policy.json` `enabled` is the master switch. Bots may merge in `<github-owner>/<repo>` only under the carve-out in the global agent rules: `allowBotMerge` true, `enabled` true, every `merge.requires` condition holds, squash only. This tree does not grant that permission, it only describes it.
 

@@ -24,3 +24,9 @@ Rule: `bin/docker-ok.sh` probes docker with a 10 second default timeout (overrid
 When that probe reports `hung`, `down` or `missing`, `bin/run.sh` appends one line to the QA and fix (pr-maintenance) worker specs telling the worker not to run any docker command, to use the local `shellcheck` and `actionlint` binaries instead, and to note the docker-based checks as not run in its report.
 If the probe itself is missing or broken and gives no verdict, `bin/run.sh` does not add that line and logs the probe failure instead.
 `setup/doctor.sh` reports docker as usable or hung; a missing or hung daemon is a WARN, not a FAIL, because the factory itself does not need docker.
+
+## Script-first sweep locks and caller terminal
+`bin/sweep.sh` takes an atomic per-kind job lock under `state/sweeps/<kind>/` for the job it starts in its own process group and keeps the job alive past the precheck wait so a later tick collects it.
+The caller terminal is created under the `sweep-caller` lock and reused while `orca terminal show` reports it live; its handle lives in `state/sweeps/caller.json`.
+The job lock is released by its own job or cleared by the next tick when its pid is dead; an acknowledgement of a report takes an atomic `ack.lock` so one session wins and a second gets exit 1.
+The waiting precheck process sources no `lib.sh`, so only the job and the scripts it runs hold running records and an install waits for real work rather than for the wait.

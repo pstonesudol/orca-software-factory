@@ -30,6 +30,7 @@ See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/
 - The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `needs-revision`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use.
 - Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [Bot setup](docs/guide/bot-setup.md#bot-setup-one-time-manual).
 - The Orca automations created (four scheduled sweeps and four event automations, which are automatic wake-ups triggered by an event such as a failed check or a review comment), as described in [How it runs](docs/guide/how-it-runs.md#how-it-runs) and [Event chats and text rules](docs/guide/events.md#event-chats-and-text-rules).
+- Scheduled sweeps run their routine scripts first through `bin/sweep.sh <kind>` and start a Factory Lead session only for a decision or failure report; event automations keep their AI session.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ticket-journey.dark.svg">
@@ -266,6 +267,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `bots/<name>/SOUL.md` | Ten bot templates (Factory Lead plus eight pipeline roles and the Installer maintenance role). Copy each into its Orca bot folder |
 | `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring, live-fix installer |
 | `prechecks/` | Cheap gates that decide whether an AI sweep wakes at all (exit 0 work, 1 nothing, 2 broken) |
+| `bin/sweep.sh` and `bin/handoffs.sh` | Run scheduled sweeps by script first, write `state/sweeps/<kind>/report.md`, acknowledge reports once, and hand finished script-started workers to one session |
 | `shim/` | `gh`, `glab` and `orca` wrappers that rewrite em and en dashes in posted text |
 | `automations/` | The Orca automation prompts as plain text, plus a script with the create commands |
 | `ofs/` | Open Factory Spec v0.1 description (see above), including three scorer rubrics |

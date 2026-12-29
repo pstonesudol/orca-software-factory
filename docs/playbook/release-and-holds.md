@@ -40,3 +40,9 @@ That order matters because `set-field onHold true` clears any stale `overlapPr`,
 The report then shows `waiting-other-work` with reason `on hold, waiting for a recorded pull request or ticket` and names what it waits for in `blockedBy`, not `needs-you-decision`.
 This covers the "waits for pull request 144, then gets a conflict fix" case, and no sweep lifts this hold, so the owner or Factory Lead does the conflict fix by hand and resumes the claim with `bin/claimctl.sh set-field <KEY> onHold false`, which deletes `waitingForPr` and `waitingForIssue` so the resumed claim is no longer reported as waiting on other work.
 - `bin/stage.sh` puts `heldAnswer` in the spec of every stage, including triage and fix, in a labelled block that wins over the ticket text where they differ but never overrides the stage instructions or the Rules line, and stops the stage with an error when the recorded answer cannot be read.
+
+## Script-first prechecks and handoffs
+The intake and health prechecks still exit 0 for work, 1 for nothing and 2 for a broken read, and every exit 0 prints one `wake` line naming a reason and the key or pull request, such as `eligible KEY`.
+`bin/sweep.sh` never exits 2: a missing `jq` or unreadable policy prints the reason and exits 0 so a session sees it, and a script failure becomes a report with the script name, exit code and last 20 lines.
+A script-started worker with `leadPending` equal to its dispatch waits for one session; `bin/recover.sh` and `bin/remediate.sh` skip it with no attempt charged, and `bin/watchdog.sh` keeps it for `limits.stageTimeoutMinutes` from `leadReadyAt` or until the hard cap before releasing it with needs-human.
+An unreadable worker in `bin/handoffs.sh list` is reported as kept, never as settled, and `bin/handoffs.sh take` fails when the claim moved on or a take happened less than 30 minutes ago.

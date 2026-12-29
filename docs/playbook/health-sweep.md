@@ -161,3 +161,10 @@ Use these commands:
 - `bin/claimctl.sh claim <KEY>`: claim a new ticket, or re-claim a released or done ticket in place, keeping its history.
 - `bin/claimctl.sh lock <KEY>` / `bin/claimctl.sh unlock <KEY>`: acquire or release the per-ticket claim lock (exit 0 acquired, 1 held).
 - `bin/claimctl.sh skip <KEY>`: resolve the effective skip list fresh from the policy and the ticket's current label and record it.
+
+## Script-first health sweep (DEV-816)
+The scheduled health sweep runs `bin/sweep.sh health` as its precheck: on a quiet factory it exits 1 and starts no session.
+When the health gate wakes it, the job runs `bin/approvals.sh`, `bin/release-holds.sh`, `bin/watchdog.sh`, `bin/recover.sh`, `bin/remediate.sh`, `bin/cleanup.sh` and `bin/score-failures.sh` in order, continuing after a failure and running the gate again.
+A second gate that still reports work is a decision line, except an `eligible` reason that the next tick handles, and new scoring failures and held or failed cleanups are decision lines too.
+A script failure, a gate that exits 2 twice, a dead job or a job over 30 minutes becomes a failure report, which always starts a session and is never silent.
+The session reads the report and acknowledges it once, and for a failure it sends the owner one short plain note in chat naming the script, what failed and what is affected.

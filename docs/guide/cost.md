@@ -13,3 +13,8 @@ It writes no factory file or external service, removes its temporary scratch dir
 A failed or timed-out Orca read marks the `orca` source `failed` with message `orca not reachable` while keeping partial data.
 Without `--remote`, the `linear` and `forge` sources report `not-requested` and no Linear or forge call is made.
 Environment settings are `FACTORY_STATUS_ORCA_TIMEOUT` (default 8 seconds), `FACTORY_STATUS_REMOTE_TIMEOUT` (default 25 seconds), `FACTORY_STATUS_MAX_LINEAR_LOOKUPS` (default 40) and `FACTORY_STATUS_MAX_FORGE_LOOKUPS` (default 20).
+
+## Sweep cost comparison
+`bin/sweep-report.sh [--days N] [--since DATE --until DATE] [--json]` is read only and prints Factory Lead sessions and tokens per day for Claude and OpenCode plus `sweep_run` outcomes from `logs/factory.jsonl`.
+It selects only counters, dates and identifiers, never message text, and it counts one Claude message per message id; a missing source prints `not reported`, never 0.
+Use `--since 2026-12-22 --until 2026-12-28` for the before figure and compare it with a later week after the script-first sweeps are live.

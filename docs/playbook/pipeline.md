@@ -111,3 +111,11 @@ Before the PR, verify the worker's claims yourself (git diff --stat origin/<base
 Compare against origin/<baseBranch>, never the stale local base.
 Escalate to the escalation model once if a stage fails twice.
 After that label needs-human, comment, release claim, stop.
+
+## Sweeps and script-started workers (DEV-816)
+Scheduled sweeps run their routine scripts through `bin/sweep.sh <kind>` and start a Factory Lead session only when the script produces a decision line or a failure report.
+The session reads `state/sweeps/<kind>/report.md` and acknowledges it once with `bin/sweep.sh ack <kind> <id>`, and it never reruns the sweep or rereads every project.
+`bin/eligible.sh` holds the shared ticket selection, ordered by priority with none last and then createdAt, and `bin/intake-start.sh` claims eligible tickets under the capacity lock and starts their first non-skipped stage with `bin/run.sh` without a session.
+The sweep job starts its workers through the idle terminal titled Factory script runner, whose handle is kept in `state/sweeps/caller.json`, and it runs only `exec tail -f /dev/null` so mailed text can never run as a command.
+A worker started by script carries `leadPending` equal to its dispatch and its `worker_done` or question waits for one session through `bin/handoffs.sh list` and `bin/handoffs.sh take <KEY> <DISPATCH>`.
+`bin/recover.sh` and `bin/remediate.sh` skip a waiting handoff without charging a round, and `bin/watchdog.sh` keeps it for `limits.stageTimeoutMinutes` from `leadReadyAt` or until the hard cap before releasing it with needs-human as today.
