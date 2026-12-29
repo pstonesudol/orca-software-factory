@@ -17,8 +17,8 @@ Environment settings are `FACTORY_STATUS_ORCA_TIMEOUT` (default 8 seconds), `FAC
 ## Memory size
 
 The Factory Lead `MEMORY.md` file loads into every session, so its size is paid on every run.
-Keep it within 20 KB (20480 bytes) and put lasting history in files under `memory/` that are read only when needed.
-`bin/memory-size.sh` is read only and prints one line for each Factory Lead folder that has a `MEMORY.md`, either `Factory Lead memory is <n> bytes, within the 20 KB limit: <path>` or `Factory Lead memory is over the 20 KB limit: <n> bytes in <path>; move history to files under memory/ and remove lines with orca bot memory forget`.
+Keep it within 20 KB (20480 bytes) and move existing history to files under `memory/` that are read only when needed; new run results from sweeps go to the factory log, not to memory.
+`bin/memory-size.sh` is read only and prints one line for each Factory Lead folder that has a `MEMORY.md`, either `Factory Lead memory is <n> bytes, within the 20 KB limit: <path>` or `Factory Lead memory is over the 20 KB limit: <n> bytes in <path>; move existing history to files under memory/ and remove lines with orca bot memory forget`.
 It exits 0 when nothing is over the limit, 1 when at least one file is over the limit (over lines are still printed, and a 2 wins over a 1) and 2 when it cannot check, with the reason on stderr.
 The health sweep runs the check and reports an oversized file without editing memory.
 It never wakes the sweep on its own: the health precheck is unchanged, so the next sweep that wakes for real work reports it.

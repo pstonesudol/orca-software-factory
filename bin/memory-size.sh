@@ -71,7 +71,7 @@ for bf in "$BOTS"/*/bot.json; do
   checked=$((checked + 1))
   if [ "$size" -gt "$LIMIT" ]; then
     over=$((over + 1))
-    echo "Factory Lead memory is over the 20 KB limit: $size bytes in $mem; move history to files under memory/ and remove lines with orca bot memory forget"
+    echo "Factory Lead memory is over the 20 KB limit: $size bytes in $mem; move existing history to files under memory/ and remove lines with orca bot memory forget"
   else
     echo "Factory Lead memory is $size bytes, within the 20 KB limit: $mem"
   fi

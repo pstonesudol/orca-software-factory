@@ -20,7 +20,7 @@ run; rc=$?
 ok "exactly 20480 bytes exits 0 and prints the within line" "[ $rc = 0 ] && grep -qxF 'Factory Lead memory is 20480 bytes, within the 20 KB limit: $BOTS/factory-lead-2/MEMORY.md' '$T/out'"
 reset; bot factory-lead-2 "Factory Lead"; mkfile "$BOTS/factory-lead-2/MEMORY.md" 20481
 run; rc=$?
-ok "20481 bytes exits 1 and prints the size and path" "[ $rc = 1 ] && grep -qxF 'Factory Lead memory is over the 20 KB limit: 20481 bytes in $BOTS/factory-lead-2/MEMORY.md; move history to files under memory/ and remove lines with orca bot memory forget' '$T/out'"
+ok "20481 bytes exits 1 and prints the size and path" "[ $rc = 1 ] && grep -qxF 'Factory Lead memory is over the 20 KB limit: 20481 bytes in $BOTS/factory-lead-2/MEMORY.md; move existing history to files under memory/ and remove lines with orca bot memory forget' '$T/out'"
 
 echo "--- bot lookup by bot.json name"
 reset; bot factory-lead-2 "Factory Lead"; mkfile "$BOTS/factory-lead-2/MEMORY.md" 100
