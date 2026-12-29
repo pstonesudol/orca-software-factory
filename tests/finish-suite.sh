@@ -566,6 +566,18 @@ jq '.staleDispatchIds=["dev791-stale"]' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T
 run_finish STUB_HANDOVER_MAP="dev791-stale=dev791-stale-next" STUB_HANDOVER_LIVE="dev791-stale-next"; rc=$?
 kept_identity_asserts "identical-tree finish with a live handed-on stale id" "a worker is still running for ENG-1"
 
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev791-stopped" | .stoppedDispatchId="dev791-stopped"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_SHOW_FAIL_IDS="dev791-stopped"; rc=$?
+kept_identity_asserts "identical-tree finish with a failed read of the stopped dispatch" "worker status for ENG-1 could not be read"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev791-stopped-live" | .stoppedDispatchId="dev791-stopped-live"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_HANDOVER_MAP="dev791-stopped-live=dev791-stopped-next" STUB_HANDOVER_LIVE="dev791-stopped-next"; rc=$?
+kept_identity_asserts "identical-tree finish with a stopped dispatch that handed on to a live dispatch" "a worker is still running for ENG-1"
+
 git -C "$T/co" worktree remove --force "$WS_ID" >/dev/null 2>&1 || rm -rf "$WS_ID"
 git -C "$T/co" worktree prune >/dev/null 2>&1
 mk_branch_only_identity_fixture

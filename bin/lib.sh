@@ -731,14 +731,16 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
 }
 # 0 a worker is running for KEY, 1 none, 2 unreadable. Check the current dispatch and every
 # stranded dispatch id (staleDispatchIds and the legacy single staleDispatchId); an id equal to
-# stoppedDispatchId is already stopped. Follows result.handedOnTo from each recorded dispatch to
-# the latest dispatch with the shared worker_live_chain hop cap and loop check, so a worker that
-# was given more to do still counts as running while its latest dispatch is live. Any unreadable
-# status or chain fails closed, and sets SF_CLAIM_WORKER_CHAIN_UNREADABLE to 1 and
-# SF_CLAIM_WORKER_CHAIN_DISPATCH to the recorded id whose chain failed when the unreadable
-# verdict came from a chain rather than a plain single-dispatch read. Shared by bin/cleanup.sh
-# and bin/finish.sh so both scripts gate a workspace or branch removal that rests on tree
-# identity rather than ancestry on the same running-worker check.
+# stoppedDispatchId is skipped only when its read succeeded with a settled or confirmed-gone
+# worker and it did not hand on, so a failed read fails closed instead of hiding the chain.
+# Follows result.handedOnTo from each recorded dispatch to the latest dispatch with the shared
+# worker_live_chain hop cap and loop check, so a worker that was given more to do still counts as
+# running while its latest dispatch is live. Any unreadable status or chain fails closed, and sets
+# SF_CLAIM_WORKER_CHAIN_UNREADABLE to 1 and SF_CLAIM_WORKER_CHAIN_DISPATCH to the recorded id
+# whose chain failed when the unreadable verdict came from a chain rather than a plain
+# single-dispatch read. Shared by bin/cleanup.sh and bin/finish.sh so both scripts gate a
+# workspace or branch removal that rests on tree identity rather than ancestry on the same
+# running-worker check.
 SF_CLAIM_WORKER_CHAIN_UNREADABLE=0
 SF_CLAIM_WORKER_CHAIN_DISPATCH=""
 claim_worker_running() { # KEY
@@ -763,8 +765,9 @@ claim_worker_running() { # KEY
     if [ "$STOPPED_ID" = 1 ]; then
       # An id equal to stoppedDispatchId is already stopped unless it handed on to a later
       # dispatch: claim release records the old settled dispatch as stopped right before
-      # finish and cleanup run this gate, and the latest dispatch may still be live.
-      if [ "${SF_CHAIN_HOPS:-0}" -eq 0 ] && [ "${SF_CHAIN_DISPATCH:-}" = "$D" ]; then
+      # finish and cleanup run this gate, and the latest dispatch may still be live. A failed
+      # read (RC 2) is not confirmation that it stopped and must fail closed with its chain.
+      if [ "$RC" -eq 1 ] && [ "${SF_CHAIN_HOPS:-0}" -eq 0 ] && [ "${SF_CHAIN_DISPATCH:-}" = "$D" ]; then
         continue
       fi
     fi
