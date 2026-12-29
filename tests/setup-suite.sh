@@ -1076,7 +1076,7 @@ ok "models with an unfilled policy sets nothing even with --yes" 'no_bot_set_cal
 new_home modelsok; dashboard_ready; set_policy_models
 rc=$(run_setup "$T/modelsok.out" --yes --offline)
 ok "models --yes sets all nine non-Installer bots with exact arguments in role order" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && [ "$(grep "^orca bot set " "$STUB_LOG" | sed -n 1p)" = "orca bot set --bot Factory Lead --agent opencode --model opencode-go/deepseek-v4.1-flash" ] && [ "$(grep "^orca bot set " "$STUB_LOG" | sed -n 4p)" = "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" ] && [ "$(grep "^orca bot set " "$STUB_LOG" | sed -n 9p)" = "orca bot set --bot Complex Escalation --agent opencode --model opencode-go/deepseek-v4.1-flash" ] && ! grep -q "^orca bot set --bot Installer " "$STUB_LOG"'
-ok "models --yes lists the Installer as a manual choice and ends step 4 done" 'grep -q "Installer: manual choice: the Installer has no models entry in the policy; set its agent and model by hand, see docs/guide/bot-setup.md" "$T/modelsok.out" && grep -q "^4\. Models: done" "$T/modelsok.out" && grep -q "   next: none" "$T/modelsok.out"'
+ok "models --yes lists the Installer as a manual choice and ends step 4 done" 'grep -q "Installer: manual choice: the Installer has no models entry in the policy; set its agent and model by hand, see docs/guide/bot-setup.md" "$T/modelsok.out" && grep -q "   models are now done" "$T/modelsok.out" && grep -q "   next: none" "$T/modelsok.out"'
 ok "models --yes records nine entries with bot id, agent, model and UTC time in state/setup.json" '[ "$(state_json ".models | length")" = 9 ] && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ] && [ "$(state_json ".models[\"developer\"].agent")" = opencode ] && [ "$(state_json ".models[\"developer\"].model")" = opencode-go/deepseek-v4.1-flash ] && printf "%s" "$(state_json ".models[\"developer\"].at")" | grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" && [ "$(state_json ".version")" = 1 ]'
 ok "models state file gets the new-file mode, leaves no temp file and keeps the policy byte-identical" '[ "$(file_mode "$SFT/state/setup.json")" = "$expected_new_mode" ] && ! find "$SFT/state" -name ".setup.json.*" | grep -q . && policy_same && allowed_calls'
 
@@ -1100,14 +1100,14 @@ cp "$SFT/intake-policy.json" "$T/policy.before"
 rc=$(run_setup "$T/modelchange2.out" --offline)
 ok "models after a policy change show step 4 not done with the stale record" '[ "$rc" = 1 ] && grep -q "^4\. Models: not done" "$T/modelchange2.out" && grep -q "Developer: not done (record has agent opencode, model opencode-go/deepseek-v4.1-flash; policy asks for agent opencode, model opencode-go/other-model)" "$T/modelchange2.out" && no_bot_set_calls'
 rc=$(run_setup "$T/modelchange3.out" --yes --offline)
-ok "models after a policy change with --yes set only the changed bot and end done" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/other-model" "$STUB_LOG" && grep -q "^4\. Models: done" "$T/modelchange3.out" && [ "$(state_json ".models[\"developer\"].model")" = opencode-go/other-model ] && [ "$(state_json ".models[\"architect\"].model")" = opencode-go/deepseek-v4.1-flash ] && policy_same && allowed_calls'
+ok "models after a policy change with --yes set only the changed bot and end done" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/other-model" "$STUB_LOG" && grep -q "   models are now done" "$T/modelchange3.out" && [ "$(state_json ".models[\"developer\"].model")" = opencode-go/other-model ] && [ "$(state_json ".models[\"architect\"].model")" = opencode-go/deepseek-v4.1-flash ] && policy_same && allowed_calls'
 
 new_home modelfail; dashboard_ready; set_policy_models
 export STUB_BOT_SET_FAIL_BOT='Developer' STUB_BOT_SET_RC=1 STUB_BOT_SET_OUT='orca: model not found'
 rc=$(run_setup "$T/modelfail.out" --yes --offline)
 unset STUB_BOT_SET_FAIL_BOT STUB_BOT_SET_RC STUB_BOT_SET_OUT
 ok "a failing bot set prints its output and exit code, records nothing for it and still sets the others" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && grep -qxF "orca: model not found" "$T/modelfail.out" && grep -q "orca bot set failed for Developer: exited 1; setup continues" "$T/modelfail.out" && [ "$(state_json ".models | length")" = 8 ] && [ "$(state_json ".models[\"developer\"] // \"missing\"")" = missing ] && [ "$(state_json ".models[\"architect\"].model")" = opencode-go/deepseek-v4.1-flash ]'
-ok "after a failing bot set step 4 stays not done and lists it what is left" 'grep -q "^4\. Models: not done" "$T/modelfail.out" && grep -q -- "- 4\. Models: not done; next: fix the orca bot set failure" "$T/modelfail.out" && policy_same && allowed_calls'
+ok "after a failing bot set step 4 stays not done and lists it what is left" 'grep -q "   models are now not done" "$T/modelfail.out" && grep -q -- "- 4\. Models: not done; next: fix the orca bot set failure" "$T/modelfail.out" && policy_same && allowed_calls'
 
 new_home modelmissing; dashboard_ready; set_policy_models
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
@@ -1121,7 +1121,7 @@ make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS
 rc=$(run_setup "$T/modelnewid2.out" --offline)
 ok "a model record for another bot id shows unknown and sets nothing without --yes" '[ "$rc" = 1 ] && grep -q "^4\. Models: unknown" "$T/modelnewid2.out" && grep -q "Developer: unknown (record is for bot id id-dev; orca bot list has bot id id-dev-new" "$T/modelnewid2.out" && no_bot_set_calls && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ]'
 rc=$(run_setup "$T/modelnewid3.out" --yes --offline)
-ok "a changed bot id with --yes sets that bot again and records the new id" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" "$STUB_LOG" && grep -q "^4\. Models: done" "$T/modelnewid3.out" && [ "$(state_json ".models[\"developer\"].botId")" = id-dev-new ] && [ "$(state_json ".models[\"architect\"].botId")" = id-arch ] && policy_same && allowed_calls'
+ok "a changed bot id with --yes sets that bot again and records the new id" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" "$STUB_LOG" && grep -q "   models are now done" "$T/modelnewid3.out" && [ "$(state_json ".models[\"developer\"].botId")" = id-dev-new ] && [ "$(state_json ".models[\"architect\"].botId")" = id-arch ] && policy_same && allowed_calls'
 
 new_home modelnoid; dashboard_ready; set_policy_models
 run_setup "$T/modelnoid1.out" --yes --offline >/dev/null
@@ -1130,7 +1130,7 @@ jq 'del(.models.developer.botId)' "$SFT/state/setup.json" > "$T/modelnoid.state"
 rc=$(run_setup "$T/modelnoid2.out" --offline)
 ok "a model record without a bot id shows unknown and sets nothing without --yes" '[ "$rc" = 1 ] && grep -q "^4\. Models: unknown" "$T/modelnoid2.out" && grep -q "Developer: unknown (no record with a bot id in state/setup.json" "$T/modelnoid2.out" && no_bot_set_calls && [ "$(state_json ".models[\"developer\"].botId // \"missing\"")" = missing ]'
 rc=$(run_setup "$T/modelnoid3.out" --yes --offline)
-ok "a record without a bot id with --yes sets that bot again and records the id" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" "$STUB_LOG" && grep -q "^4\. Models: done" "$T/modelnoid3.out" && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ] && policy_same && allowed_calls'
+ok "a record without a bot id with --yes sets that bot again and records the id" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" "$STUB_LOG" && grep -q "   models are now done" "$T/modelnoid3.out" && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ] && policy_same && allowed_calls'
 
 echo "--- automations step (step 5)"
 new_home autosall; ready_no_models
@@ -1138,7 +1138,7 @@ rc=$(run_setup "$T/autosall.out" --yes --offline)
 grep '^orca automations create ' "$STUB_LOG" > "$T/autosall.log" || true
 ok "automations --yes creates exactly the four general sweeps and never the approval sweep" '[ "$(grep -c . "$T/autosall.log")" = 4 ] && grep -qF -- "--name Factory intake sweep --trigger */10 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-intake.sh --prompt " "$T/autosall.log" && grep -qF -- "--name Factory health sweep --trigger */30 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-health.sh --prompt " "$T/autosall.log" && grep -qF -- "--name Factory idea sweep --trigger */30 * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosall.log" && grep -qF -- "/precheck-ideas.sh --prompt " "$T/autosall.log" && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG"'
 ok "the score summary sweep has its weekly trigger and no precheck, and prompts come from the prompt files" 'grep -qF -- "--name Factory score summary --trigger 0 9 * * 1 --bot Factory Lead --agent opencode --runs-in new --results-to chat --prompt " "$T/autosall.log" && ! grep -F -- "--name Factory score summary" "$T/autosall.log" | grep -q -- "--precheck" && grep -qF -- "--prompt $(cat "$SFT/prompts/intake-sweep.txt")" "$T/autosall.log" && grep -qF -- "--prompt $(cat "$SFT/prompts/score-summary-sweep.txt")" "$T/autosall.log"'
-ok "automations --yes records four entries, says --yes never creates the approval sweep, lists event automations as manual and leaves step 5 not done with the terminal question next" '[ "$(state_json ".automations | length")" = 4 ] && [ "$(state_json ".automations[\"Factory intake sweep\"].at | length")" -gt 0 ] && grep -q "not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved" "$T/autosall.out" && grep -q "manual: the four event automations" "$T/autosall.out" && grep -q "automations/README.md" "$T/autosall.out" && grep -q "Orca UI" "$T/autosall.out" && grep -q "^5\. Automations: not done" "$T/autosall.out" && grep -q "next: run setup at a terminal and answer the question to create the Factory approval sweep" "$T/autosall.out" && policy_same && allowed_calls'
+ok "automations --yes records four entries, says --yes never creates the approval sweep, lists event automations as manual and leaves step 5 not done with the terminal question next" '[ "$(state_json ".automations | length")" = 4 ] && [ "$(state_json ".automations[\"Factory intake sweep\"].at | length")" -gt 0 ] && grep -q "not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved" "$T/autosall.out" && grep -q "manual: the four event automations" "$T/autosall.out" && grep -q "automations/README.md" "$T/autosall.out" && grep -q "Orca UI" "$T/autosall.out" && grep -q "   automations are now not done" "$T/autosall.out" && grep -q "next: run setup again without --yes at a terminal and answer the question to create the Factory approval sweep" "$T/autosall.out" && policy_same && allowed_calls'
 
 new_home autospart; ready_no_models
 write_automations "Factory intake sweep" "Factory health sweep"
@@ -1156,17 +1156,22 @@ printf 'y\ny\nn\n' > "$T/autosapprove5.ans"
 rc=$(run_setup_pty "$T/autosapprove5.out" "$T/autosapprove5.ans" --offline)
 grep '^orca automations create ' "$STUB_LOG" > "$T/autosapprove5.log" || true
 ok "a terminal run with yes to both questions creates all five including the approval sweep with its exact arguments" '[ "$(grep -c . "$T/autosapprove5.log")" = 5 ] && grep -qF -- "--name Factory approval sweep --trigger * * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck " "$T/autosapprove5.log" && grep -qF -- "/precheck-approvals.sh --prompt " "$T/autosapprove5.log" && grep -qF -- "--prompt $(cat "$SFT/prompts/approval-sweep.txt")" "$T/autosapprove5.log"'
-ok "yes to both ends step 5 done and records five entries" '[ "$rc" = 1 ] && grep -q "^5\. Automations: done" "$T/autosapprove5.out" && [ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".automations[\"Factory approval sweep\"].at | length")" -gt 0 ] && policy_same && allowed_calls'
+ok "yes to both ends step 5 done and records five entries" '[ "$rc" = 1 ] && grep -q "   automations are now done" "$T/autosapprove5.out" && [ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".automations[\"Factory approval sweep\"].at | length")" -gt 0 ] && policy_same && allowed_calls'
 
 new_home autosapprovalexists; ready_no_models
 write_automations "Factory approval sweep"
 rc=$(run_setup "$T/autosapprovalexists.out" --yes --offline)
-ok "an existing approval sweep counts as present and is never created again while --yes creates only the four general sweeps" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 4 ] && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && grep -q "^5\. Automations: done" "$T/autosapprovalexists.out" && [ "$(state_json ".automations | length")" = 4 ] && policy_same && allowed_calls'
+ok "an existing approval sweep counts as present and is never created again while --yes creates only the four general sweeps" '[ "$(grep -c "^orca automations create " "$STUB_LOG")" = 4 ] && ! grep -q "^orca automations create --name Factory approval sweep " "$STUB_LOG" && grep -q "   automations are now done" "$T/autosapprovalexists.out" && [ "$(state_json ".automations | length")" = 4 ] && policy_same && allowed_calls'
 
 new_home autosnotty; ready_no_models
 cp "$SFT/state/setup.json" "$T/autosnotty.state"
 rc=$(run_setup "$T/autosnotty.out" --offline)
 ok "no terminal and no --yes creates no scheduled sweep and prints that the approval sweep needs its own terminal answer" '[ "$rc" = 1 ] && no_automations_create_calls && grep -q "not creating scheduled sweeps without a terminal or --yes" "$T/autosnotty.out" && grep -q "not creating the Factory approval sweep without a terminal: it runs every minute and carries out merges the owner has approved" "$T/autosnotty.out" && grep -q "^5\. Automations: not done" "$T/autosnotty.out" && grep -q "next: run setup at a terminal and answer the question to create the Factory approval sweep" "$T/autosnotty.out" && no_write_calls && cmp -s "$T/autosnotty.state" "$SFT/state/setup.json" && policy_same && allowed_calls'
+
+new_home autosapprovenoyes; steps123_done; set_policy_models
+write_automations "Factory intake sweep" "Factory health sweep" "Factory idea sweep" "Factory score summary"
+rc=$(run_setup "$T/autosapprovenoyes.out" --yes --offline)
+ok "with only the approval sweep missing, --yes says to run setup again without --yes and creates nothing" '[ "$rc" = 1 ] && grep -q "not creating the Factory approval sweep: --yes never creates it; it runs every minute and carries out merges the owner has approved, so run setup again without --yes at a terminal and answer its own question" "$T/autosapprovenoyes.out" && grep -q "   next: run setup again without --yes at a terminal and answer the question to create the Factory approval sweep" "$T/autosapprovenoyes.out" && ! grep -q "next: run setup at a terminal and answer the question to create the Factory approval sweep" "$T/autosapprovenoyes.out" && ! grep -q "approved, so run setup at a terminal" "$T/autosapprovenoyes.out" && no_automations_create_calls && allowed_calls && policy_same'
 
 new_home autosrerun; ready_no_models; write_all_automations
 cp "$SFT/state/setup.json" "$T/autosrerun.state"
@@ -1181,6 +1186,11 @@ new_home autosnolead; ready_no_models
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
 rc=$(run_setup "$T/autosnolead.out" --yes --offline)
 ok "automations with no Factory Lead creates nothing, prints the reason and points at step 2" 'no_automations_create_calls && grep -q "not creating scheduled sweeps: exactly one Factory Lead bot is required; fix step 2 (Bots) first" "$T/autosnolead.out" && grep -q "^5\. Automations: not done" "$T/autosnolead.out" && grep -q "next: fix step 2 (Bots) so exactly one Factory Lead bot exists, then run setup again" "$T/autosnolead.out" && [ "$(state_json ".automations // {} | length")" = 0 ] && policy_same && allowed_calls'
+
+new_home autosbotlistfail; steps123_done; set_policy_models
+: > "$STUB_BOT_FAIL"
+rc=$(run_setup "$T/autosbotlistfail.out" --yes --offline)
+ok "an unreadable bot list leaves the Factory Lead count unknown and creates nothing" '[ "$rc" = 1 ] && grep -q "not creating scheduled sweeps: the bot list could not be read, so the number of Factory Lead bots is unknown; fix step 2 (Bots) first" "$T/autosbotlistfail.out" && ! grep -q "exactly one Factory Lead bot is required" "$T/autosbotlistfail.out" && grep -q "   automations are now unknown" "$T/autosbotlistfail.out" && grep -q "   next: check the Orca CLI and bot list so setup can confirm one Factory Lead bot, then run setup again" "$T/autosbotlistfail.out" && no_automations_create_calls && allowed_calls && policy_same'
 
 new_home autosprompt; ready_no_models
 rm -f "$SFT/prompts/idea-sweep.txt"
@@ -1200,7 +1210,7 @@ set_dryrun_out recover 'recover says: nothing to restart'
 set_dryrun_out precheck 'precheck says: nothing to do'
 rc=$(run_setup "$T/drypass.out" --yes --offline)
 ok "first dry run --yes runs all three commands in order from the install folder with unchanged output" '[ "$(wc -l < "$DRYRUN_FIX/called" | tr -d " ")" = 3 ] && sed -n 1p "$DRYRUN_FIX/called" | grep -q "^watchdog --dry pwd=.*/software-factory$" && sed -n 2p "$DRYRUN_FIX/called" | grep -q "^recover --dry pwd=.*/software-factory$" && sed -n 3p "$DRYRUN_FIX/called" | grep -q "^precheck  pwd=.*/software-factory$" && grep -qxF "watchdog says: no stuck claims" "$T/drypass.out" && grep -qxF "recover says: nothing to restart" "$T/drypass.out" && grep -qxF "precheck says: nothing to do" "$T/drypass.out"'
-ok "a passing first dry run prints pass lines with exit codes and ends step 6 done" 'grep -q "bin/watchdog.sh --dry: exit 0, pass" "$T/drypass.out" && grep -q "bin/recover.sh --dry: exit 0, pass" "$T/drypass.out" && grep -q "precheck-intake.sh: exit 1, pass" "$T/drypass.out" && grep -q "first dry run: pass" "$T/drypass.out" && grep -q "^6\. First dry run: done" "$T/drypass.out"'
+ok "a passing first dry run prints pass lines with exit codes and ends step 6 done" 'grep -q "bin/watchdog.sh --dry: exit 0, pass" "$T/drypass.out" && grep -q "bin/recover.sh --dry: exit 0, pass" "$T/drypass.out" && grep -q "precheck-intake.sh: exit 1, pass" "$T/drypass.out" && grep -q "first dry run: pass" "$T/drypass.out" && grep -q "   the first dry run is now done" "$T/drypass.out"'
 ok "a passing first dry run records result pass and the three exit codes in state/setup.json" '[ "$(state_json ".dryRun.result")" = pass ] && [ "$(state_json ".dryRun.watchdog")" = 0 ] && [ "$(state_json ".dryRun.recover")" = 0 ] && [ "$(state_json ".dryRun.precheckIntake")" = 1 ] && printf "%s" "$(state_json ".dryRun.at")" | grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" && policy_same && allowed_calls'
 
 new_home dryfail; steps123_done; write_all_automations
@@ -1252,7 +1262,12 @@ ok "answering n to models, automations, approval, and first dry run asks each an
 new_home ptyyes; steps123_done; set_policy_models
 printf 'y\ny\ny\ny\nn\n' > "$T/ptyyes.ans"
 rc=$(run_setup_pty "$T/ptyyes.out" "$T/ptyyes.ans" --offline)
-ok "answering y to models, both automation questions and first dry run does all of it and records state" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && [ "$(grep -c "^orca automations create " "$STUB_LOG")" = 5 ] && [ "$(wc -l < "$DRYRUN_FIX/called" | tr -d " ")" = 3 ] && grep -q "^4\. Models: done" "$T/ptyyes.out" && grep -q "^5\. Automations: done" "$T/ptyyes.out" && grep -q "^6\. First dry run: done" "$T/ptyyes.out" && [ "$(state_json ".models | length")" = 9 ] && [ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".dryRun.result")" = pass ] && policy_same && allowed_calls'
+ok "answering y to models, both automation questions and first dry run does all of it and records state" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && [ "$(grep -c "^orca automations create " "$STUB_LOG")" = 5 ] && [ "$(wc -l < "$DRYRUN_FIX/called" | tr -d " ")" = 3 ] && grep -q "   models are now done" "$T/ptyyes.out" && grep -q "   automations are now done" "$T/ptyyes.out" && grep -q "   the first dry run is now done" "$T/ptyyes.out" && [ "$(state_json ".models | length")" = 9 ] && [ "$(state_json ".automations | length")" = 5 ] && [ "$(state_json ".dryRun.result")" = pass ] && policy_same && allowed_calls'
+
+new_home headingorder; steps123_done; set_policy_models
+write_automations "Factory approval sweep"
+rc=$(run_setup "$T/headingorder.out" --yes --offline)
+ok "steps 4 to 6 print their numbered heading before their detail lines and each step has one numbered line" 'n4=$(grep -n "^4\. Models: " "$T/headingorder.out" | cut -d: -f1); d4=$(grep -n "^   Developer:" "$T/headingorder.out" | awk -F: -v h="$n4" "\$1 > h { print \$1; exit }"); n5=$(grep -n "^5\. Automations: " "$T/headingorder.out" | cut -d: -f1); d5=$(grep -n "^   Factory intake sweep:" "$T/headingorder.out" | awk -F: -v h="$n5" "\$1 > h { print \$1; exit }"); n6=$(grep -n "^6\. First dry run: " "$T/headingorder.out" | cut -d: -f1); d6=$(grep -n "^   bin/watchdog.sh --dry:" "$T/headingorder.out" | awk -F: -v h="$n6" "\$1 > h { print \$1; exit }"); [ -n "$n4" ] && [ -n "$d4" ] && [ "$n4" -lt "$d4" ] && [ -n "$n5" ] && [ -n "$d5" ] && [ "$n5" -lt "$d5" ] && [ -n "$n6" ] && [ -n "$d6" ] && [ "$n6" -lt "$d6" ] && [ "$(grep -cE "^[1-7]\. " "$T/headingorder.out")" = 7 ]'
 
 echo "--- no terminal and no --yes for the three new steps"
 new_home nottynew; steps123_done; set_policy_models
@@ -1295,6 +1310,43 @@ if [ "$(id -u)" != 0 ]; then
   ok "an unreadable state file stays byte for byte, names its path and next step, and shows steps 4 to 6 unknown" '[ "$rc" = 1 ] && cmp -s "$T/stateunreadable.before" "$SFT/state/setup.json" && grep -qF "cannot use state file $SFT/state/setup.json" "$T/stateunreadable.out" && grep -qF "it is not a readable regular file" "$T/stateunreadable.out" && grep -qF "next: make $SFT/state/setup.json a readable JSON object" "$T/stateunreadable.out" && grep -q "^4\. Models: unknown" "$T/stateunreadable.out" && grep -q "^5\. Automations: unknown" "$T/stateunreadable.out" && grep -q "^6\. First dry run: unknown" "$T/stateunreadable.out"'
   ok "an unreadable state file runs no bot set, no sweep create and no dry-run script" 'no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && policy_same && allowed_calls && ! find "$SFT/state" -name ".setup.json.*" | grep -q . && [ "$(find "$SFT/state" -type f | wc -l | tr -d " ")" = 1 ]'
 fi
+
+new_home statesymlink; steps123_done; set_policy_models
+rm -rf "$SFT/state"
+mkdir -p "$T/outside-state-dir"
+ln -s "$T/outside-state-dir" "$SFT/state"
+rc=$(run_setup "$T/statesymlink.out" --yes --offline)
+ok "a symlinked state folder is unusable before any action in steps 4 to 6" '[ "$rc" = 1 ] && grep -qF "its folder $SFT/state is a symlink, so setup will not read or write through it" "$T/statesymlink.out" && grep -qF "next: make $SFT/state a real directory that setup can read and write" "$T/statesymlink.out" && grep -q "^4\. Models: unknown" "$T/statesymlink.out" && grep -q "^5\. Automations: unknown" "$T/statesymlink.out" && grep -q "^6\. First dry run: unknown" "$T/statesymlink.out" && no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && [ -L "$SFT/state" ] && [ -z "$(ls -A "$T/outside-state-dir")" ] && allowed_calls && policy_same'
+
+if [ "$(id -u)" != 0 ]; then
+  new_home statefoldernoperm; steps123_done; set_policy_models
+  mkdir -p "$SFT/state"
+  printf '%s\n' '{"version":1,"dryRun":{"at":"2026-01-01T00:00:00Z","result":"pass","watchdog":0,"recover":0,"precheckIntake":1}}' > "$SFT/state/setup.json"
+  chmod 000 "$SFT/state"
+  rc=$(run_setup "$T/statefoldernoperm.out" --yes --offline)
+  chmod 700 "$SFT/state"
+  ok "a state folder without access is unusable before any action and names the folder" '[ "$rc" = 1 ] && grep -qF "setup cannot read or write inside its folder $SFT/state" "$T/statefoldernoperm.out" && grep -qF "next: make $SFT/state a real directory that setup can read and write" "$T/statefoldernoperm.out" && grep -q "^4\. Models: unknown" "$T/statefoldernoperm.out" && grep -q "^5\. Automations: unknown" "$T/statefoldernoperm.out" && grep -q "^6\. First dry run: unknown" "$T/statefoldernoperm.out" && no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && allowed_calls && policy_same'
+fi
+
+new_home statepathfile; steps123_done; set_policy_models
+rm -rf "$SFT/state"
+printf 'not a directory\n' > "$SFT/state"
+cp "$SFT/state" "$T/statepathfile.before"
+rc=$(run_setup "$T/statepathfile.out" --yes --offline)
+ok "a state path that is a regular file is unusable before any action in steps 4 to 6" '[ "$rc" = 1 ] && grep -qF "cannot use state file $SFT/state/setup.json" "$T/statepathfile.out" && grep -qF "its folder $SFT/state is not a directory" "$T/statepathfile.out" && grep -qF "next: make $SFT/state a real directory that setup can read and write" "$T/statepathfile.out" && grep -q "^4\. Models: unknown" "$T/statepathfile.out" && grep -q "^5\. Automations: unknown" "$T/statepathfile.out" && grep -q "^6\. First dry run: unknown" "$T/statepathfile.out" && no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && [ -f "$SFT/state" ] && [ ! -d "$SFT/state" ] && cmp -s "$T/statepathfile.before" "$SFT/state" && allowed_calls && policy_same'
+
+for field in models automations dryRun; do
+  new_home "statebadtype-$field"; steps123_done; set_policy_models
+  mkdir -p "$SFT/state"
+  printf '{"version":1,"%s":[]}\n' "$field" > "$SFT/state/setup.json"
+  cp "$SFT/state/setup.json" "$T/statebadtype-$field.before"
+  rc=$(run_setup "$T/statebadtype-$field.out" --yes --offline)
+  ok "a state file whose $field field is not a JSON object is unusable and names the field" '[ "$rc" = 1 ] && cmp -s "$T/statebadtype-$field.before" "$SFT/state/setup.json" && grep -qF "its $field field is not a JSON object" "$T/statebadtype-$field.out" && grep -qF "next: make the models, automations and dryRun fields in $SFT/state/setup.json JSON objects" "$T/statebadtype-$field.out" && grep -q "^4\. Models: unknown" "$T/statebadtype-$field.out" && grep -q "^5\. Automations: unknown" "$T/statebadtype-$field.out" && grep -q "^6\. First dry run: unknown" "$T/statebadtype-$field.out" && no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && ! find "$SFT/state" -name ".setup.json.*" | grep -q . && allowed_calls && policy_same'
+done
+
+new_home dryrundonealready; dashboard_ready
+rc=$(run_setup "$T/dryrundonealready.out" --dry-run --offline)
+ok "a dry run with step 6 done lists no first dry run commands" '[ "$rc" = 1 ] && grep -q "^6\. First dry run: done" "$T/dryrundonealready.out" && ! grep -q "dry run: would run: bash bin/watchdog.sh --dry" "$T/dryrundonealready.out" && [ ! -s "$DRYRUN_FIX/called" ] && allowed_calls && policy_same'
 
 new_home dryfulldone; dashboard_ready; set_policy_models
 run_setup "$T/dryfulldone-seed.out" --yes --offline >/dev/null
