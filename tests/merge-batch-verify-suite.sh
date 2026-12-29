@@ -125,5 +125,42 @@ cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
 rc=$(run_mb_signal STUB_MAIN_TREE=tree-different)
 ok "TERM after the last merge with different trees exits 143, reports NEEDS HUMAN and comments for both" "[ $rc = 143 ] && [ \$(grep -c 'NEEDS HUMAN: .* differs from the tested batch tree' '$T/out') = 2 ] && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 2 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && grep -q 'orca linear comment add ENG-2 ' '$STUB_LOG' && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
 
+echo "--- approval reads: exit 2 is an API error, a real missing approval still discards the batch"
+recheck_setup
+printf '0' > "$STUB_CTRL/approval-exit2-6"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "an approval read failure at the first check drops PR 6 with a reason naming the failed read" "[ $rc = 0 ] && grep -q 'could not read the owner approval signal for PR 6' '$T/out' && ! grep -q 'no owner approval signal for PR 6' '$T/out'"
+ok "the first-check approval read failure merges the other two and starts only the dropped candidate single" "[ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q '^pr merge 7 ' '$STUB_LOG.merges' && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 1 ] && refs_cleaned && locks_free"
+
+recheck_setup
+printf '1' > "$STUB_CTRL/approval-exit2-6"
+rc=$(run_mb)
+ok "an approval read failure during re-verification exits 6 with an api error and merges nothing" "[ $rc = 6 ] && [ ! -s '$STUB_LOG.merges' ] && grep -q 'api error, will retry on next sweep' '$T/out' && grep -q 'could not read the owner approval signal for PR 6' '$T/out'"
+ok "the re-verification approval read failure cleans the branches and releases the locks" "refs_cleaned && locks_free && [ ! -e '$STUB_LOG.single' ] && ! grep -q 'approval signal disappeared' '$T/out'"
+
+recheck_setup
+printf '2' > "$STUB_CTRL/approval-exit2-6"
+rc=$(run_mb)
+ok "an approval read failure at the final re-read exits 6 with an api error and merges nothing" "[ $rc = 6 ] && [ ! -s '$STUB_LOG.merges' ] && grep -q 'api error, will retry on next sweep' '$T/out' && grep -q 'could not read the owner approval signal for PR 6' '$T/out'"
+ok "the final re-read approval read failure cleans the branches and releases the locks without saying the approval disappeared" "refs_cleaned && locks_free && [ ! -e '$STUB_LOG.single' ] && ! grep -q 'approval signal disappeared' '$T/out'"
+
+recheck_setup
+mv "$SF/bin/approval.sh" "$SF/bin/approval.sh.pre"
+cat > "$SF/bin/approval.sh" <<'EOS'
+#!/bin/bash
+if [ "${2:-}" = 6 ]; then
+  n=0
+  [ -f "$STUB_CTRL/approval-6-real-calls" ] && n=$(cat "$STUB_CTRL/approval-6-real-calls" 2>/dev/null)
+  case "$n" in ''|*[!0-9]*) n=0;; esac
+  n=$((n + 1))
+  printf '%s' "$n" > "$STUB_CTRL/approval-6-real-calls"
+  if [ "$n" -ge 3 ]; then printf '[]' > "$STUB_CTRL/pr-6.labels"; fi
+fi
+exec "$(dirname "$0")/approval.sh.pre" "$@"
+EOS
+chmod +x "$SF/bin/approval.sh"
+rc=$(run_mb)
+mv "$SF/bin/approval.sh.pre" "$SF/bin/approval.sh"
+recheck_assert "a real missing approval at the final re-read" "approval signal disappeared for PR 6"
 
 finish_suite

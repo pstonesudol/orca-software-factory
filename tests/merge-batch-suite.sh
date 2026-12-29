@@ -42,6 +42,7 @@ ok "only the two merged tickets are finished" "[ \$(wc -l < '$STUB_LOG.finish' |
 ok "the conflicting pull request is logged as left out" "grep -q 'PR 6 conflicts, left out' '$T/out'"
 ok "branches, locks and queue entries are cleaned up" "refs_cleaned && locks_free"
 ok "the conflicted candidate claim lock is released for the single path" "! find '$SF/state/locks' -mindepth 1 -maxdepth 1 -name '*ENG-2*' | grep -q ."
+ok "the batch log line counts only the two merged pull requests, not the clashing candidate" "grep -q 'batch merged 2 pull requests on main' '$SF/logs/factory.jsonl' && ! grep -q 'batch merged 3 pull requests' '$SF/logs/factory.jsonl'"
 
 echo "--- a base tip change after the checks pass discards the batch"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z

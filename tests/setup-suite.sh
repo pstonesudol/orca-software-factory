@@ -13,7 +13,7 @@ pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/fixtures/labels" "$T/log"
-git init -q -b main "$T/co" && git -C "$T/co" remote add origin https://github.com/acme/test-app.git
+git_init_fast "$T/co" && git -C "$T/co" remote add origin https://github.com/acme/test-app.git
 REAL_JQ=$(command -v jq) || { echo "jq is needed for tests" >&2; exit 2; }
 REAL_AWK=$(command -v awk) || { echo "awk is needed for tests" >&2; exit 2; }
 REAL_STAT=$(command -v stat) || { echo "stat is needed for tests" >&2; exit 2; }
@@ -282,7 +282,7 @@ set_dryrun_out() { # NAME TEXT
 new_home() { # NAME
   CASEHOME="$T/home-$1"
   mkdir -p "$CASEHOME/.orca"
-  cp -R "$BASESF" "$CASEHOME/.orca/software-factory" || exit 2
+  copy_tree "$BASESF" "$CASEHOME/.orca/software-factory" || exit 2
   SFT="$CASEHOME/.orca/software-factory"
   cp "$SFT/intake-policy.json" "$T/policy.before"
   : > "$STUB_LOG"; rm -f "$STUB_LOG.bad" "$STUB_BOT_FAIL" "$STUB_LABELS_FAIL" "$STUB_PLUGIN_LIST_FAIL" "$STUB_AUTOMATIONS_FAIL"

@@ -38,6 +38,7 @@ cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
 : > "$STUB_CTRL/refuse-merge-6"; : > "$STUB_CTRL/merged-despite-refuse-6"
 rc=$(run_mb)
 ok "F3 a refused merge call whose pull request is merged after all is counted as merged and the batch continues" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges') = 3 ] && [ \$(wc -l < '$STUB_LOG.finish') = 3 ] && ! grep -q 'NEEDS HUMAN' '$T/out' && [ ! -e '$STUB_LOG.single' ] && refs_cleaned && locks_free"
+ok "F3 the batch log line still counts all three merged pull requests" "grep -q 'batch merged 3 pull requests on main' '$SF/logs/factory.jsonl' && ! grep -q 'batch merged 2 pull requests' '$SF/logs/factory.jsonl'"
 
 echo "--- F4: unreadable tree after the merges reports NEEDS HUMAN, finishes all tickets and exits 2"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z

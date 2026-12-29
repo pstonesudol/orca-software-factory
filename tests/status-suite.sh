@@ -1381,6 +1381,14 @@ run_ml "$FX"
 okj "owner that does not match the lock pattern gives mergeLine null" '.mergeLine == null' "$T/log/out"
 
 new_fx
+ml_entry "$FX" test-app-208 ENG-808 208 "$ml_p1" waiting "2026-12-21T13:05:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-808 208 Title"
+ml_lock "$FX" "cleanup-orphan-12345"
+run_ml "$FX"
+okj "cleanup owner that holds the lock still gives an array mergeLine carrying the waiting entry" '.mergeLine | type == "array" and length == 1 and .[0].issue == "ENG-808" and .[0].pr == 208 and .[0].status == "waiting"' "$T/log/out"
+okj "no row claims a merging holder while the cleanup owner holds the lock" '.mergeLine | map(select(.status == "merging")) | length == 0' "$T/log/out"
+
+new_fx
 mkdir -p "$FX/state/locks/merge-queue"
 run_ml "$FX"
 okj "fresh ownerless lock gives mergeLine null" '.mergeLine == null' "$T/log/out"

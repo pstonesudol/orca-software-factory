@@ -34,6 +34,11 @@ ACTIVE=()
 BATCH_JSON=""
 WAIT_CI_MSG=""
 BATCH_FAIL_MSG=""
+BATCH_FAIL_SIDE=""
+BATCH_PM_DONE=0
+BATCH_PM_RUN=""
+BATCH_CANCEL_PM=0
+BATCH_PMS_GATED=0
 
 # delete_temp_branch BRANCH: retry the delete with the normal retry helper and return 0 when the branch is gone
 # (deleted, or confirmed missing by the forge). The caller clears its creation flag only on 0.
@@ -156,6 +161,12 @@ refresh_all_locks() {
   return 0
 }
 
+# Keep every held lock and claim heartbeat fresh while waiting for the macOS pending job to post the run url before
+# cancelling a batch run this batch started.
+cancel_wait_refresh() {
+  refresh_all_locks || api_error "lost a batch lock while waiting for the macOS run url"
+}
+
 launch_fallbacks() {
   local i k pr subj
   [ "${FACTORY_BATCH_NO_FALLBACK:-0}" = 1 ] && return 0
@@ -259,7 +270,7 @@ read_batch_trees() {
 # and one Linear comment per ticket on a difference or unreadable tree, and start dropped candidates. Returns 0 when
 # the trees match and 2 otherwise.
 report_batch_tree() {
-  local i k pr
+  local i k pr merged_n=0
   if [ "${TREE_REPORTED:-0}" = 1 ]; then return "$TREE_RESULT_RC"; fi
   TREE_REPORTED=1
   BATCH_REPORTED=1
@@ -272,7 +283,13 @@ report_batch_tree() {
       i=$((i+1))
     done
     launch_dropped
-    log "" merge-batch "batch merged ${#ACTIVE[@]} pull requests on $BASE_BRANCH, tree $MAIN_TREE matches the tested batch"
+    merged_n=0
+    i=0
+    while [ "$i" -lt "$N" ]; do
+      [ "${C_MERGED[$i]:-0}" = 1 ] && merged_n=$((merged_n+1))
+      i=$((i+1))
+    done
+    log "" merge-batch "batch merged $merged_n pull requests on $BASE_BRANCH, tree $MAIN_TREE matches the tested batch"
     TREE_RESULT_RC=0
     return 0
   fi
@@ -460,7 +477,7 @@ done
 
 # Verify every candidate against its latest head. Each runs in a subshell whose fail/api_error drop only that candidate.
 verify_candidate() { # KEY PR (runs in a subshell with its own fail/api_error)
-  local K=$1 PR=$2 F want want_pid want_shape want_head prc cur_head ck crc lines st st_raw unknown_reads
+  local K=$1 PR=$2 F want want_pid want_shape want_head prc cur_head ck crc lines st st_raw unknown_reads arc
   F="$(claim_dir "$K")/state.json"
   [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
   ck=$(retry cr_checks "$R" "$PR" 2>/dev/null); crc=$?
@@ -483,7 +500,13 @@ verify_candidate() { # KEY PR (runs in a subshell with its own fail/api_error)
     esac
   done
   verify_common
-  "$B/approval.sh" "$K" "$PR" >/dev/null || fail "no owner approval signal for PR $PR"
+  "$B/approval.sh" "$K" "$PR" >/dev/null
+  arc=$?
+  case "$arc" in
+    0) ;;
+    1) fail "no owner approval signal for PR $PR";;
+    *) api_error "could not read the owner approval signal for PR $PR";;
+  esac
   diff_sha_checked || api_error "could not read the diff of PR $PR"
   want=$(jq -r '.awaitingDiffSha // empty' "$F" 2>/dev/null)
   want_pid=$(jq -r '.awaitingPatchId // empty' "$F" 2>/dev/null)
@@ -784,9 +807,11 @@ OV_COUNT=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.requiredCheckCount|type)=="nu
 
 CI_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-checks.XXXXXX") || api_error "could not create a temporary file"
 
-wait_batch_checks() {
+wait_batch_gates() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
-  local s="" rc out lasterr=""
+  local s="" rc out lasterr="" ci_done=0
+  local gated=0 mac_done=1 ctx="${PMS_CTX:-}" wait_min=0 rounds=0 round=0 st detail url run_id
+  WAIT_CI_MSG=""; BATCH_FAIL_MSG=""; BATCH_FAIL_SIDE=""; BATCH_CANCEL_PM=0; BATCH_PM_DONE=0; BATCH_PM_RUN=""
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))
@@ -795,78 +820,111 @@ wait_batch_checks() {
   [ "$total_budget" -ge $((active_budget + 1)) ] || total_budget=$((active_budget + 1))
   total_minutes=$(( total_budget * poll / 60 ))
   [ "$total_minutes" -ge 1 ] || total_minutes=1
-  while [ "$active" -lt "$active_budget" ] && [ "$total" -lt "$total_budget" ]; do
-    total=$((total+1))
-    refresh_all_locks || api_error "lost a batch lock while waiting for required checks"
-    out=$(retry cr_commit_checks "$R" "$BATCH_SHA" 2>"$CI_ERR_FILE"); rc=$?
-    if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | jq -e 'type=="array"' >/dev/null 2>&1; then
-      rc=1
-      echo "invalid check-runs response" > "$CI_ERR_FILE"
-    fi
-    if [ "$rc" -eq 0 ]; then
-      s=$(printf '%s' "$out" | checks_by_name)
-    else
-      active=$((active+1))
-      last_queued=0
-      lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
-      if [ "$rc" -eq 3 ]; then WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; return 1; fi
-      [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
-      continue
-    fi
-    if printf '%s\n' "$s" | grep -q $'^fail\t'; then
-      WAIT_CI_MSG="CI failed: $(checks_brief "$s")"
-      echo "$WAIT_CI_MSG"
-      return 1
-    fi
-    checks_ok "$s" && { WAIT_CI_MSG=""; return 0; }
-    if checks_queued_wait "$s"; then last_queued=1; else active=$((active+1)); last_queued=0; fi
-    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
-  done
-  if [ "$active" -ge "$active_budget" ]; then
-    if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
-  elif [ "$last_queued" = 1 ]; then
-    WAIT_CI_MSG="CI queue timeout after $total_minutes minutes: required jobs never got a machine: $(checks_brief "$s")"
-  elif [ -n "$s" ]; then
-    WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"
-  else
-    WAIT_CI_MSG="CI timeout, last error: $lasterr"
+  if [ "${BATCH_PMS_GATED:-0}" = 1 ]; then
+    gated=1; mac_done=0
+    wait_min=$(pre_merge_status_wait_minutes)
+    rounds=$(( wait_min * 2 ))
+    [ "$rounds" -ge 1 ] || rounds=1
   fi
-  echo "$WAIT_CI_MSG"
-  return 1
-}
-
-wait_batch_status() { # CONTEXT
-  local ctx=$1 wait_min rounds round st rc
-  wait_min=$(pre_merge_status_wait_minutes)
-  rounds=$(( wait_min * 2 ))
-  [ "$rounds" -ge 1 ] || rounds=1
-  round=1
-  while [ "$round" -le "$rounds" ]; do
-    refresh_all_locks || api_error "lost a batch lock while waiting for $ctx"
-    st=$(retry cr_commit_status "$R" "$BATCH_SHA" "$ctx" 2>/dev/null); rc=$?
-    [ "$rc" -eq 0 ] || api_error "could not read commit status $ctx on ${BATCH_SHA:0:12}"
-    case "$st" in
-      pass)
-        log "" merge-batch "preMergeStatus $ctx passed on ${BATCH_SHA:0:12}"
-        return 0;;
-      fail)
-        BATCH_FAIL_MSG="preMergeStatus $ctx failed on ${BATCH_SHA:0:12}"
-        return 1;;
-      pending|none) ;;
-      *)
-        api_error "could not read commit status $ctx on ${BATCH_SHA:0:12} (unexpected state $st)";;
-    esac
+  while :; do
+    [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
+    if [ "$ci_done" = 0 ]; then
+      refresh_all_locks || api_error "lost a batch lock while waiting for required checks"
+    else
+      refresh_all_locks || api_error "lost a batch lock while waiting for $ctx"
+    fi
+    if [ "$ci_done" = 0 ]; then
+      total=$((total+1))
+      out=$(retry cr_commit_checks "$R" "$BATCH_SHA" 2>"$CI_ERR_FILE"); rc=$?
+      if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+        rc=1
+        echo "invalid check-runs response" > "$CI_ERR_FILE"
+      fi
+      if [ "$rc" -eq 0 ]; then
+        s=$(printf '%s' "$out" | checks_by_name)
+        if printf '%s\n' "$s" | grep -q $'^fail\t'; then
+          WAIT_CI_MSG="CI failed: $(checks_brief "$s")"
+          echo "$WAIT_CI_MSG"
+          BATCH_FAIL_SIDE=ci
+          if [ "$gated" = 1 ] && [ "$BATCH_PM_DONE" != 1 ]; then BATCH_CANCEL_PM=1; fi
+          return 1
+        fi
+        if checks_ok "$s"; then ci_done=1; WAIT_CI_MSG=""
+        elif checks_queued_wait "$s"; then last_queued=1
+        else active=$((active+1)); last_queued=0
+        fi
+      else
+        active=$((active+1))
+        last_queued=0
+        lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
+        if [ "$rc" -eq 3 ]; then
+          WAIT_CI_MSG="CI error: $lasterr"
+          echo "$WAIT_CI_MSG"
+          BATCH_FAIL_SIDE=ci
+          if [ "$gated" = 1 ] && [ "$BATCH_PM_DONE" != 1 ]; then BATCH_CANCEL_PM=1; fi
+          return 1
+        fi
+      fi
+      if [ "$ci_done" = 0 ] && { [ "$active" -ge "$active_budget" ] || [ "$total" -ge "$total_budget" ]; }; then
+        if [ "$active" -ge "$active_budget" ]; then
+          if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
+        elif [ "$last_queued" = 1 ]; then
+          WAIT_CI_MSG="CI queue timeout after $total_minutes minutes: required jobs never got a machine: $(checks_brief "$s")"
+        elif [ -n "$s" ]; then
+          WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"
+        else
+          WAIT_CI_MSG="CI timeout, last error: $lasterr"
+        fi
+        echo "$WAIT_CI_MSG"
+        BATCH_FAIL_SIDE=ci
+        if [ "$gated" = 1 ] && [ "$BATCH_PM_DONE" != 1 ]; then BATCH_CANCEL_PM=1; fi
+        return 1
+      fi
+    fi
+    if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
+      round=$((round+1))
+      detail=$(retry cr_commit_status_detail "$R" "$BATCH_SHA" "$ctx" 2>/dev/null); rc=$?
+      [ "$rc" -eq 0 ] || api_error "could not read commit status $ctx on ${BATCH_SHA:0:12}"
+      st=$(printf '%s\n' "$detail" | sed -n '1p')
+      url=$(printf '%s\n' "$detail" | sed -n '2p')
+      case "$st" in
+        pass)
+          BATCH_PM_DONE=1; mac_done=1
+          log "" merge-batch "preMergeStatus $ctx passed on ${BATCH_SHA:0:12}";;
+        fail)
+          BATCH_FAIL_MSG="preMergeStatus $ctx failed on ${BATCH_SHA:0:12}"
+          BATCH_FAIL_SIDE=pm
+          return 1;;
+        pending)
+          # Record the run id as soon as the status names the run started for this batch commit, so a later run that
+          # replaced it behind the status is never cancelled as this batch's own.
+          if [ -z "${BATCH_PM_RUN:-}" ] && [ -n "$url" ]; then
+            run_id=$(pre_merge_run_id "$url") || run_id=""
+            [[ "$run_id" =~ ^[0-9]+$ ]] && BATCH_PM_RUN="$run_id"
+          fi;;
+        none) ;;
+        *)
+          api_error "could not read commit status $ctx on ${BATCH_SHA:0:12} (unexpected state $st)";;
+      esac
+      if [ "$mac_done" = 0 ] && [ "$round" -ge "$rounds" ]; then
+        BATCH_FAIL_MSG="preMergeStatus $ctx timed out after $wait_min minutes on ${BATCH_SHA:0:12}"
+        BATCH_FAIL_SIDE=pm
+        return 1
+      fi
+    fi
+    [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
     [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
-    round=$((round+1))
   done
-  BATCH_FAIL_MSG="preMergeStatus $ctx timed out after $wait_min minutes on ${BATCH_SHA:0:12}"
-  return 1
 }
 
 batch_check_failed() { # REASON
   local reason=$1 i k
   echo "batch checks failed: $reason"
   log "" merge-batch "batch checks failed on ${BATCH_SHA:0:12}: $reason"
+  if [ "${BATCH_CANCEL_PM:-0}" = 1 ] && [ -n "${PMS_CTX:-}" ]; then
+    cancel_pre_merge_run "" "$R" "$BATCH_SHA" "$PMS_CTX" cancel_wait_refresh "" "$BATCH_PM_RUN"
+    BATCH_CANCEL_PM=0
+  fi
   teardown_all
   i=0
   while [ "$i" -lt "$N" ]; do
@@ -899,17 +957,30 @@ discard_batch() { # REASON
   exit 9
 }
 
-if ! wait_batch_checks; then
-  batch_check_failed "$WAIT_CI_MSG"
-fi
 PMS_CTX=$(pre_merge_status)
+BATCH_PMS_GATED=0
 if [ -n "$PMS_CTX" ]; then
   if [ "$FORGE" = gitlab ]; then
     log "" merge-batch "preMergeStatus ignored on GitLab"
   else
-    if ! wait_batch_status "$PMS_CTX"; then
-      batch_check_failed "${BATCH_FAIL_MSG:-preMergeStatus $PMS_CTX failed}"
-    fi
+    BATCH_PMS_GATED=1
+  fi
+fi
+if ! wait_batch_gates; then
+  if [ "$BATCH_FAIL_SIDE" = pm ]; then
+    batch_check_failed "${BATCH_FAIL_MSG:-preMergeStatus $PMS_CTX failed}"
+  fi
+  batch_check_failed "$WAIT_CI_MSG"
+fi
+# Once both sides finished, read the configured status again on the exact batch commit about to be merged. An early
+# pass remembered while the Linux checks were still running must not hide a later failed, pending, missing or unreadable
+# status on that same commit.
+if [ "$BATCH_PMS_GATED" = 1 ]; then
+  pm_final=$(confirm_pre_merge_status "$R" "$BATCH_SHA" "$PMS_CTX"); pm_final_rc=$?
+  if [ "$pm_final_rc" -eq 6 ]; then api_error "$pm_final"; fi
+  if [ "$pm_final_rc" -ne 0 ]; then
+    BATCH_FAIL_SIDE=pm
+    batch_check_failed "$pm_final"
   fi
 fi
 
@@ -949,7 +1020,13 @@ for idx in "${ACTIVE[@]}"; do
   cur=$(printf '%s' "$hv" | jq -r '.headSha // empty' 2>/dev/null)
   [ -n "$cur" ] || api_error "could not read the head of PR $pr"
   [ "$cur" = "${C_HEADS[$idx]}" ] || discard_batch "PR $pr head moved from ${C_HEADS[$idx]:0:12} to ${cur:0:12}"
-  "$B/approval.sh" "$k" "$pr" >/dev/null || discard_batch "approval signal disappeared for PR $pr"
+  "$B/approval.sh" "$k" "$pr" >/dev/null
+  arc=$?
+  case "$arc" in
+    0) ;;
+    1) discard_batch "approval signal disappeared for PR $pr";;
+    *) api_error "could not read the owner approval signal for PR $pr";;
+  esac
 done
 NEW_BASE=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not re-read the tip of $BASE_BRANCH"
 [[ "$NEW_BASE" =~ ^[0-9a-f]+$ ]] || api_error "could not re-read the tip of $BASE_BRANCH"

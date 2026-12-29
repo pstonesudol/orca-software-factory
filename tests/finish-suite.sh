@@ -5,6 +5,7 @@
 # (per-rubric duplicate guard, lock, SIGTERM) and that no merge or approval script reads scores.jsonl.
 # Real tools and the real HOME untouched.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-finish-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co"; export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 SF="$HOME/.orca/software-factory"; pass=0; fail=0
@@ -110,7 +111,7 @@ chmod +x "$T/stub/"*
 export STUB_LOG="$T/calls" SCORE_STUB_LOG="$T/score-calls" SCORE_STUB_STARTED="$T/score-started" SCORE_SIGINT_FILE="$T/score-sigint" STUB_COMMENTS="$T/linear-comments"
 : > "$STUB_COMMENTS"
 
-git init -q -b main "$T/co"
+git_init_fast "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 mkdir -p "$SF/state/claims/test-app/ENG-1"
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true,"botModel":"vendor/alpha-1"}' > "$SF/state/claims/test-app/ENG-1/state.json"
@@ -144,22 +145,28 @@ chmod +x "$SF/bin/score-pr.sh"
 
 set_policy() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 wait_for() { local i=0 max=${2:-50}; while [ "$i" -lt "$max" ]; do eval "$1" && return 0; i=$((i+1)); sleep 0.2; done; return 1; }
-run_finish() {
+run_finish_to() { # OUT ENV...
+  local out="$1"; shift
   : > "$STUB_LOG"; : > "$SCORE_STUB_LOG"; rm -f "$SCORE_STUB_STARTED" "$SCORE_SIGINT_FILE"; : > "$SF/logs/factory.jsonl"
-  env "$@" "$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1
+  env "$@" "$SF/bin/finish.sh" ENG-1 5 > "$out" 2>&1
 }
+run_finish() { run_finish_to "$T/out" "$@"; }
 
 echo "--- switch off: a merge starts no judge"
 set_policy '.scoring.enabled=false | .scoring.repositories=["Test App"]'
-run_finish; rc=$?; sleep 1
-ok "enabled false, repo listed: finish succeeds and never invokes the scorer" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -q 'scorer started' '$SF/logs/factory.jsonl' && [ ! -s '$SCORE_STUB_LOG' ]"
+run_finish_to "$T/off1.out" SCORE_STUB_LOG="$T/off1.score"; rc1=$?
+cp "$SF/logs/factory.jsonl" "$T/off1.factory"
 set_policy '.scoring.enabled=true | .scoring.repositories=[]'
-run_finish; rc=$?; sleep 1
-ok "enabled true, repositories empty: finish succeeds and never invokes the scorer" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -q 'scorer started' '$SF/logs/factory.jsonl' && [ ! -s '$SCORE_STUB_LOG' ]"
+run_finish_to "$T/off2.out" SCORE_STUB_LOG="$T/off2.score"; rc2=$?
+cp "$SF/logs/factory.jsonl" "$T/off2.factory"
 set_policy '.scoring.enabled=true | .scoring.repositories=["Other App"]'
-run_finish; rc=$?; sleep 1
-ok "enabled true, repository not listed: finish succeeds and never invokes the scorer" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -q 'scorer started' '$SF/logs/factory.jsonl' && [ ! -s '$SCORE_STUB_LOG' ]"
-ok "no scorer log file is created while the switch is off" "[ ! -e '$SF/logs/score-pr.log' ]"
+run_finish_to "$T/off3.out" SCORE_STUB_LOG="$T/off3.score"; rc3=$?
+cp "$SF/logs/factory.jsonl" "$T/off3.factory"
+wait_for "test -s '$T/off1.score' || test -s '$T/off2.score' || test -s '$T/off3.score'" 15; w=$?
+ok "enabled false, repo listed: finish succeeds and never invokes the scorer" "[ $rc1 = 0 ] && grep -q 'ENG-1 done' '$T/off1.out' && ! grep -q 'scorer started' '$T/off1.factory' && [ ! -s '$T/off1.score' ]"
+ok "enabled true, repositories empty: finish succeeds and never invokes the scorer" "[ $rc2 = 0 ] && grep -q 'ENG-1 done' '$T/off2.out' && ! grep -q 'scorer started' '$T/off2.factory' && [ ! -s '$T/off2.score' ]"
+ok "enabled true, repository not listed: finish succeeds and never invokes the scorer" "[ $rc3 = 0 ] && grep -q 'ENG-1 done' '$T/off3.out' && ! grep -q 'scorer started' '$T/off3.factory' && [ ! -s '$T/off3.score' ]"
+ok "no scorer log file is created while the switch is off" "[ $w = 1 ] && [ ! -e '$SF/logs/score-pr.log' ]"
 
 echo "--- switch on: background scorer once with the PR number"
 set_policy '.scoring.enabled=true | .scoring.repositories=["Test App"]'

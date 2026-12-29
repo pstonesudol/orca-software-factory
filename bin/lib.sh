@@ -305,6 +305,20 @@ worker_show_missing() { # JSON
   [ -n "$1" ] || return 1
   printf '%s' "$1" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1
 }
+# One-shot reuse slot for worker_show_fields, filled by worker_probe_chain when the watchdog has
+# already read the latest dispatch in a handover chain, so a release that follows does not spend
+# one more worker-show call on the same dispatch. Cleared between claims and once the gate reuses
+# the chain probe, so refreshed reads on the stop path still reach Orca as they did before.
+SF_WS_REUSE_DISPATCH=""
+SF_WS_REUSE_JSON=""
+SF_WS_REUSE_RC=0
+SF_WS_REUSE_LEFT=0
+worker_show_reuse_clear() {
+  SF_WS_REUSE_DISPATCH=""
+  SF_WS_REUSE_JSON=""
+  SF_WS_REUSE_RC=0
+  SF_WS_REUSE_LEFT=0
+}
 # Read one worker through worker-show --json --full and fill the WORKER_* variables from both
 # the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
 # and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,
@@ -314,9 +328,16 @@ worker_show_fields() { # DISPATCH
   local o line rc=0
   WORKER_STATE=""; WORKER_STAGE=""; WORKER_DETAIL=""; WORKER_ACTIVITY=""
   WORKER_TERMINAL=""; WORKER_LIVENESS=""; WORKER_UPDATED=""; WORKER_COMPLETED=""; WORKER_PROGRESS=""
+  WORKER_HANDED_ON=""
   WORKER_GONE=0
   [ -n "$1" ] || return 1
-  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  if [ "$SF_WS_REUSE_LEFT" = 1 ] && [ "$SF_WS_REUSE_DISPATCH" = "$1" ]; then
+    SF_WS_REUSE_LEFT=0
+    o=$SF_WS_REUSE_JSON
+    rc=$SF_WS_REUSE_RC
+  else
+    o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  fi
   if [ -n "$o" ] && worker_show_missing "$o"; then
     WORKER_GONE=1
     return 1
@@ -333,9 +354,10 @@ worker_show_fields() { # DISPATCH
       (.result.projection.liveness.verdict // .result.liveness // ""),
       (.result.worker.updatedAt // ""),
       (.result.dispatch.completedAt // ""),
-      (.result.dispatch.progressUpdatedAt // "")
+      (.result.dispatch.progressUpdatedAt // ""),
+      (.result.handedOnTo // "")
     ] | map(if . == null then "" else tostring end) | join("|")' 2>/dev/null) || return 1
-  IFS='|' read -r WORKER_STATE WORKER_STAGE WORKER_DETAIL WORKER_ACTIVITY WORKER_TERMINAL WORKER_LIVENESS WORKER_UPDATED WORKER_COMPLETED WORKER_PROGRESS <<< "$line"
+  IFS='|' read -r WORKER_STATE WORKER_STAGE WORKER_DETAIL WORKER_ACTIVITY WORKER_TERMINAL WORKER_LIVENESS WORKER_UPDATED WORKER_COMPLETED WORKER_PROGRESS WORKER_HANDED_ON <<< "$line"
   return 0
 }
 # True when the values from worker_show_fields describe a settled worker. Real Orca reports
@@ -351,6 +373,144 @@ worker_state_settled() {
 worker_live() { # DISPATCH -> 0 if worker is still running
   worker_show_fields "$1" || return 1
   ! worker_state_settled
+}
+# Cap on handedOnTo hops a chain reader follows, so a loop cannot hang a sweep.
+SF_HANDOVER_MAX_STEPS=${SF_HANDOVER_MAX_STEPS:-5}
+# Follow result.handedOnTo from DISPATCH to the latest dispatch, using worker_show_fields for each
+# hop and keeping a space-separated list of ids already visited. Sets SF_CHAIN_DISPATCH to the
+# last id read and leaves the WORKER_* variables describing it. Returns 0 when the latest dispatch
+# was read (a confirmed-gone dispatch ends the walk as a terminal one), 1 when a read failed, and
+# 2 when an id repeats or the hop cap is passed. Never exits.
+worker_chain_fields() { # DISPATCH
+  local D=$1 VISITED="" HOPS=0
+  SF_CHAIN_DISPATCH=$1
+  SF_CHAIN_HOPS=0
+  while [ -n "$D" ]; do
+    case " $VISITED " in *" $D "*) return 2;; esac
+    VISITED="$VISITED $D"
+    SF_CHAIN_DISPATCH=$D
+    if ! worker_show_fields "$D"; then
+      if [ "$WORKER_GONE" = 1 ]; then return 0; fi
+      return 1
+    fi
+    [ -n "$WORKER_HANDED_ON" ] || return 0
+    HOPS=$((HOPS + 1))
+    SF_CHAIN_HOPS=$HOPS
+    [ "$HOPS" -le "$SF_HANDOVER_MAX_STEPS" ] || return 2
+    D=$WORKER_HANDED_ON
+  done
+  return 0
+}
+# True (0) when TARGET appears after DISPATCH in its handedOnTo chain, so TARGET is a later step
+# of a recorded chain rather than a new worker. Returns 1 otherwise, including when the chain
+# cannot be read, loops or reaches the hop cap before TARGET. Never exits.
+worker_chain_has_later() { # DISPATCH TARGET
+  local D=$1 TARGET=$2 VISITED="" HOPS=0
+  [ -n "$D" ] && [ -n "$TARGET" ] && [ "$D" != "$TARGET" ] || return 1
+  while [ -n "$D" ]; do
+    case " $VISITED " in *" $D "*) return 1;; esac
+    VISITED="$VISITED $D"
+    worker_show_fields "$D" || return 1
+    [ -n "$WORKER_HANDED_ON" ] || return 1
+    HOPS=$((HOPS + 1))
+    [ "$HOPS" -le "$SF_HANDOVER_MAX_STEPS" ] || return 1
+    D=$WORKER_HANDED_ON
+    [ "$D" = "$TARGET" ] && return 0
+  done
+  return 1
+}
+# Follow result.handedOnTo from DISPATCH using worker_probe for each hop, leaving WORKER_STATUS,
+# WORKER_ACTIVITY, WORKER_SILENT_MIN, WORKER_BG_WAIT and WORKER_DISPATCH_STATUS for the latest
+# dispatch and SF_CHAIN_DISPATCH set to it. Returns 0 when the latest reply was readable (live,
+# exited, or ok true with unknown liveness), 1 when a call failed or its reply could not be
+# parsed, and 2 when an id repeats or the hop cap is passed. A readable reply whose liveness is
+# unknown still follows handedOnTo when present; on the latest dispatch the unknown status is
+# left to the caller's existing workerProbeFails path. Never exits.
+worker_probe_chain() { # DISPATCH
+  local D=$1 VISITED="" HOPS=0 RC=0 PRC=0
+  SF_CHAIN_DISPATCH=$1
+  SF_CHAIN_HOPS=0
+  while [ -n "$D" ]; do
+    case " $VISITED " in *" $D "*) RC=2; break;; esac
+    VISITED="$VISITED $D"
+    SF_CHAIN_DISPATCH=$D
+    worker_probe "$D"; PRC=$?
+    if [ "$PRC" != 0 ] && [ "${WORKER_PROBE_READABLE:-0}" != 1 ]; then RC=1; break; fi
+    [ -n "$WORKER_HANDED_ON" ] || break
+    HOPS=$((HOPS + 1))
+    SF_CHAIN_HOPS=$HOPS
+    if [ "$HOPS" -gt "$SF_HANDOVER_MAX_STEPS" ]; then RC=2; break; fi
+    D=$WORKER_HANDED_ON
+  done
+  SF_WS_REUSE_DISPATCH=$SF_CHAIN_DISPATCH
+  SF_WS_REUSE_JSON=$WORKER_RAW_JSON
+  SF_WS_REUSE_RC=$WORKER_RAW_RC
+  SF_WS_REUSE_LEFT=1
+  return "$RC"
+}
+# Judge the latest dispatch in DISPATCH's handover chain. Returns 0 when the latest worker is
+# live, 1 when it is confirmed settled (or there is no dispatch), and 2 when the chain could not
+# be read (a failed read, a loop or the hop cap). Never exits.
+worker_live_chain() { # DISPATCH
+  local rc
+  [ -n "$1" ] || return 1
+  worker_chain_fields "$1"; rc=$?
+  [ "$rc" = 0 ] || return 2
+  if [ "$WORKER_GONE" = 1 ]; then return 1; fi
+  if worker_state_settled; then return 1; fi
+  return 0
+}
+# Record the latest dispatch id NEW on the claim when it still records OLD, under the caller's
+# per-ticket claim lock. Writes dispatchId and, in the same write, moves lastFixRoundDispatch and
+# fixStartPending.priorDispatchId from OLD to NEW when either still names OLD, so a handed-on fix
+# round is not later read as real and a pending fix start is not charged when the claim has
+# already moved to the handed-on dispatch; pending-updates journal entries that name OLD as
+# lastFixRoundDispatch move too. Prints and logs one line, or prints a WOULD line and writes
+# nothing when DRY is 1. Deliberately does not use set-stage: a handed-on dispatch owns no
+# terminal of its own, and the stage the worker was started for does not change across a
+# handover. Never exits.
+claim_follow_dispatch() { # KEY OLD NEW DRY
+  local K=$1 OLD=$2 NEW=$3 DRY=${4:-0} F CUR STAGE TMP PDIR J TMPJ
+  [ -n "$NEW" ] || return 0
+  [ "$NEW" != "$OLD" ] || return 0
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 1
+  CUR=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 1
+  [ "$CUR" = "$OLD" ] || return 0
+  STAGE=$(jq -r '.stage // ""' "$F" 2>/dev/null)
+  if [ "$DRY" = 1 ]; then
+    echo "WOULD record dispatch $NEW on $K for stage $STAGE (worker $OLD handed on)"
+    return 0
+  fi
+  TMP="$F.tmp.$$"
+  if ! jq --arg old "$OLD" --arg new "$NEW" '
+    .dispatchId = $new
+    | (if (.lastFixRoundDispatch // "") == $old then .lastFixRoundDispatch = $new else . end)
+    | (if (.fixStartPending | type) == "object" and ((.fixStartPending.priorDispatchId // "") == $old)
+       then .fixStartPending.priorDispatchId = $new else . end)
+  ' "$F" > "$TMP" 2>/dev/null || ! mv "$TMP" "$F"; then
+    rm -f "$TMP"
+    return 1
+  fi
+  PDIR="$(claim_dir "$K")/pending-updates"
+  if [ -d "$PDIR" ]; then
+    for J in "$PDIR"/*.json; do
+      [ -f "$J" ] || continue
+      jq -e --arg old "$OLD" '(.set | type) == "object" and ((.set.lastFixRoundDispatch // "") == $old)' "$J" >/dev/null 2>&1 || continue
+      TMPJ="$J.tmp.$$"
+      if jq --arg old "$OLD" --arg new "$NEW" '
+        if (.set | type) == "object" and ((.set.lastFixRoundDispatch // "") == $old)
+        then .set.lastFixRoundDispatch = $new else . end
+      ' "$J" > "$TMPJ" 2>/dev/null && mv "$TMPJ" "$J"; then
+        :
+      else
+        rm -f "$TMPJ"
+      fi
+    done
+  fi
+  echo "followed $K: worker $OLD handed on to $NEW, recorded dispatch $NEW for stage $STAGE"
+  log "$K" worker "followed handover from $OLD to $NEW, recorded dispatch $NEW for stage $STAGE"
+  return 0
 }
 # start_mark_probe KEY: resolve a claim's startInProgress mark against Orca. Sets
 # SF_START_PROBE to live, none or unreadable, SF_START_PROBE_DISPATCH to the live
@@ -835,29 +995,38 @@ clear_fix_start_update() { # KEY
 #   WORKER_SILENT_MIN      whole minutes since evidence.lastObservedAt, or empty when absent/unreadable
 #   WORKER_BG_WAIT         1 when projection.stage.backgroundWait is a well formed non-empty wait, 0 otherwise
 #   WORKER_DISPATCH_STATUS the dispatch status word (dispatched, completed, failed), or empty when absent/unreadable
+#   WORKER_HANDED_ON       result.handedOnTo, or empty when null or absent
+#   WORKER_PROBE_READABLE  1 when worker-show returned parseable JSON with ok true (live, exited or
+#                          unknown liveness), 0 when the call failed or its reply could not be parsed
 # Returns 0 only when the probe was readable (live or exited), 1 otherwise. Never exits.
 worker_probe() { # DISPATCH
   WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_BG_WAIT=0; WORKER_DISPATCH_STATUS=
+  WORKER_HANDED_ON=""
+  WORKER_PROBE_READABLE=0
+  WORKER_RAW_JSON=""; WORKER_RAW_RC=0
   [ -n "$1" ] || return 1
-  local o rc=0 parsed status activity silent dstatus bgwait now_ms
+  local o rc=0 parsed status activity silent dstatus bgwait handed readable now_ms
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  WORKER_RAW_JSON=$o; WORKER_RAW_RC=$rc
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
   if [ "$rc" -ne 0 ] && worker_show_missing "$o"; then
     WORKER_STATUS=exited
+    WORKER_PROBE_READABLE=1
     return 0
   fi
   if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
   now_ms=$(( $(now_epoch) * 1000 ))
   parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
-    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-"
-    elif .ok != true then "unknown\tunknown\t-\t-\t-"
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-\t-\t1"
+    elif .ok != true then "unknown\tunknown\t-\t-\t-\t-\t0"
     else
       ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
       | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
       | (.result.projection.evidence.lastObservedAt) as $obs
       | ((.result.dispatch.status // "") | if type=="string" then . else "" end) as $ds
       | (.result.projection.stage.backgroundWait) as $bw
+      | ((.result.handedOnTo // "") | if type=="string" then . else "" end) as $ho
       | (if $v == "live" then "live"
          elif ($v == "exited" or $v == "stopped" or $v == "settled" or $v == "dead" or $v == "gone") then "exited"
          else "unknown" end) as $st
@@ -868,18 +1037,21 @@ worker_probe() { # DISPATCH
                   and (($bw.commands | map(select((type == "string") and (length > 0))) | length) > 0))
                  or ((($bw.since|type) == "number") and ($bw.since > 0))))
            then "1" else "0" end) as $bg
-      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg] | @tsv
+      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg, (if $ho == "" then "-" else $ho end), "1"] | @tsv
     end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
   [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
   # Empty fields carry "-" because bash read with a whitespace IFS collapses consecutive tabs.
-  IFS=$'\t' read -r status activity silent dstatus bgwait <<< "$parsed"
+  IFS=$'\t' read -r status activity silent dstatus bgwait handed readable <<< "$parsed"
   [ "$silent" = "-" ] && silent=""
   [ "$dstatus" = "-" ] && dstatus=""
+  [ "$handed" = "-" ] && handed=""
   WORKER_STATUS=${status:-unknown}
   WORKER_ACTIVITY=${activity:-unknown}
   WORKER_SILENT_MIN=$silent
   WORKER_BG_WAIT=${bgwait:-0}
   WORKER_DISPATCH_STATUS=$dstatus
+  WORKER_HANDED_ON=$handed
+  WORKER_PROBE_READABLE=${readable:-0}
   case "$WORKER_STATUS" in
     live|exited) return 0;;
     *) WORKER_STATUS=unknown; return 1;;
@@ -1635,6 +1807,97 @@ review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
 pre_merge_status() { repo_value '.preMergeStatus // empty'; }
 pre_merge_status_label() { repo_value '.preMergeStatusLabel | if type=="string" and length>0 then . else "ci: macos" end'; }
 pre_merge_status_wait_minutes() { repo_value '.preMergeStatusWaitMinutes | if type=="number" and .>=1 and .==floor then . else 180 end'; }
+# pre_merge_run_id URL: print the numeric workflow run id from an actions run target url, return 1 for anything else.
+pre_merge_run_id() { # URL
+  local url=$1 run_id
+  case "$url" in
+    */actions/runs/*) run_id=${url##*/actions/runs/}; run_id=${run_id%%[/?#]*};;
+    *) return 1;;
+  esac
+  [[ "$run_id" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$run_id"
+}
+# confirm_pre_merge_status REPO SHA CONTEXT: re-read the configured commit status on the exact SHA about to be merged
+# after both the Linux checks and the macOS side finished, and require a pass. A failed, pending or missing status
+# prints a message naming the macOS context and returns 1; an unreadable or unexpected status prints a message and
+# returns 6; only pass returns 0. Both bin/merge.sh and bin/merge-batch.sh call this so an early pass remembered while
+# the Linux checks were still running cannot hide a later pending or failed status on that same commit.
+confirm_pre_merge_status() { # REPO SHA CONTEXT
+  local repo=$1 sha=$2 ctx=$3 st rc
+  st=$(retry cr_commit_status "$repo" "$sha" "$ctx" 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "preMergeStatus $ctx: could not read commit status on ${sha:0:12} before merging"
+    return 6
+  fi
+  case "$st" in
+    pass) return 0;;
+    fail) echo "preMergeStatus $ctx failed on ${sha:0:12} before merging"; return 1;;
+    pending) echo "preMergeStatus $ctx is still pending on ${sha:0:12} before merging"; return 1;;
+    none) echo "preMergeStatus $ctx is missing on ${sha:0:12} before merging"; return 1;;
+    *) echo "preMergeStatus $ctx: unexpected commit status state $st on ${sha:0:12} before merging"; return 6;;
+  esac
+}
+# cancel_pre_merge_run KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID] [OWNED_RUN_ID]: cancel a macOS run this merge
+# started for CONTEXT on the exact SHA. OWNED_RUN_ID is the run id recorded from the status target url as soon as it
+# could be tied to this merge's own request; when it is set, only that run is cancelled, and when the newest status
+# names another run, no run url or an unparseable one, ownership cannot be proven and one log line is emitted leaving
+# the run alone. When OWNED_RUN_ID is not known yet, it waits a short bounded time for the pending job to post a new run
+# url that is not IGNORE_RUN_ID (the cancelled run a new label replaced), calling REFRESH_FN before each wait round so
+# the locks and claim stay renewed, and treats that first new run as the one tied to this merge's request. Every
+# missing url, unparseable url or failed call is logged in one line and echoed without changing the exit code, so the
+# merge still ends as needs human for the failed Linux checks.
+cancel_pre_merge_run() { # KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID] [OWNED_RUN_ID]
+  local key=$1 repo=$2 sha=$3 ctx=$4 refresh=${5:-} ignore_id=${6:-} owned_id=${7:-} url run_id msg wait_rounds=12 wait_seconds=5 attempt=0
+  [[ "${FACTORY_CANCEL_URL_WAIT_ROUNDS:-}" =~ ^[1-9][0-9]*$ ]] && wait_rounds=$FACTORY_CANCEL_URL_WAIT_ROUNDS
+  [[ "${FACTORY_CANCEL_URL_POLL_SECONDS:-}" =~ ^[1-9][0-9]*$ ]] && wait_seconds=$FACTORY_CANCEL_URL_POLL_SECONDS
+  if [ -n "$owned_id" ]; then
+    if ! url=$(retry cr_commit_status_url "$repo" "$sha" "$ctx" 2>/dev/null); then
+      msg="preMergeStatus $ctx: could not read the status target url to cancel a run on ${sha:0:12}, leaving it alone"
+      log "$key" merge "$msg"; echo "$msg"; return 0
+    fi
+    run_id=""
+    if [ -n "$url" ]; then
+      run_id=$(pre_merge_run_id "$url") || run_id=""
+    fi
+    if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+      msg="preMergeStatus $ctx: status on ${sha:0:12} does not name the run $owned_id this merge started, leaving it alone"
+      log "$key" merge "$msg"; echo "$msg"; return 0
+    fi
+    if [ "$run_id" != "$owned_id" ]; then
+      msg="preMergeStatus $ctx: run $run_id on ${sha:0:12} is not the run $owned_id this merge started, leaving it alone"
+      log "$key" merge "$msg"; echo "$msg"; return 0
+    fi
+  else
+    while :; do
+      if ! url=$(retry cr_commit_status_url "$repo" "$sha" "$ctx" 2>/dev/null); then
+        msg="preMergeStatus $ctx: could not read the status target url to cancel a run on ${sha:0:12}, leaving it alone"
+        log "$key" merge "$msg"; echo "$msg"; return 0
+      fi
+      run_id=""
+      if [ -n "$url" ]; then
+        run_id=$(pre_merge_run_id "$url") || run_id=""
+        if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+          msg="preMergeStatus $ctx: could not parse a run id from $url on ${sha:0:12}, leaving it alone"
+          log "$key" merge "$msg"; echo "$msg"; return 0
+        fi
+        if [ -z "$ignore_id" ] || [ "$run_id" != "$ignore_id" ]; then break; fi
+      fi
+      if [ "$attempt" -ge "$wait_rounds" ]; then
+        msg="preMergeStatus $ctx: no run url posted yet on ${sha:0:12}, leaving any run alone"
+        log "$key" merge "$msg"; echo "$msg"; return 0
+      fi
+      attempt=$((attempt + 1))
+      [ -z "$refresh" ] || "$refresh"
+      [ "${GH_TRY_FAST:-0}" = 1 ] || sleep "$wait_seconds"
+    done
+  fi
+  if cr_cancel_run "$repo" "$run_id" >/dev/null 2>&1; then
+    msg="preMergeStatus $ctx: cancelled run $run_id on ${sha:0:12}"
+  else
+    msg="preMergeStatus $ctx: could not cancel run $run_id on ${sha:0:12}, leaving it alone"
+  fi
+  log "$key" merge "$msg"; echo "$msg"; return 0
+}
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
 # so a GitLab repository without an explicit command falls back to a plain word instead of GitHub's "/merge" default.
 # The command can be overridden per repository (repositories[name].approval.command), per forge
