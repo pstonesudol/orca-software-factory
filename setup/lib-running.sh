@@ -22,9 +22,10 @@
 # claims are only reported in WORKER_NAMES. A record is pruned only when ps succeeded and either ps lists
 # its pid with another start time (a reused pid) or ps has no row and kill -0 clearly reports no such
 # process; a missing pid in a partial ps reply counts as alive. A record written without a start time
-# blocks while kill -0 finds its pid and is pruned once kill -0 clearly reports no such process. An
-# unreadable or malformed record blocks and is named with its path, and an unlistable state/running
-# folder blocks and is named with its path. running_record_selftest writes and removes a test record
+# blocks while kill -0 finds its pid and is pruned once kill -0 clearly reports no such process. A
+# record that is gone when it is read is skipped, while a record that exists but cannot be read or is
+# malformed blocks and is named with its path, and a state/running folder that cannot be listed or
+# searched blocks and is named with its path. running_record_selftest writes and removes a test record
 # in state/running for installers.
 #
 # Strict mode is today's full wait: a claim is running when it is active and either not parked (onHold or
@@ -241,6 +242,10 @@ _scan_ps_load() { # one ps call for the whole scan; sets SCAN_PS_OK and SCAN_PST
   return 0
 }
 
+_scan_record_gone() { # FILE: 0 only when FILE is gone and its parent folder is still searchable
+  [ ! -e "$1" ] && [ ! -L "$1" ] && [ -x "${1%/*}" ]
+}
+
 _scan_running_records() { # TARGET PRUNE: appends live script names and blocks unreadable records
   local target=$1 prune=${2:-1} dir f fpath parsed kind file rec_pid rec_start rec_script live_start
   local names="" nullglob_was=0 nread=0 i=0 out ndead=0 batch_rc=0 nfiles=0
@@ -253,8 +258,8 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
     fi
     return 0
   fi
-  # A folder that exists but cannot be listed must fail closed, never look empty.
-  if ! ls -A "$dir" >/dev/null 2>&1; then
+  # A folder that exists but cannot be listed or searched must fail closed, never look empty.
+  if [ ! -x "$dir" ] || ! ls -A "$dir" >/dev/null 2>&1; then
     names+="$dir"$'\n'
     _SCAN_RECORD_NAMES="$names"
     return 0
@@ -263,9 +268,9 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
   shopt -s nullglob
   local readable=()
   for f in "$dir"/*.json; do
-    [ -e "$f" ] || continue
+    _scan_record_gone "$f" && continue
     if [ ! -f "$f" ] || [ ! -r "$f" ]; then
-      names+="$f"$'\n'
+      _scan_record_gone "$f" || names+="$f"$'\n'
       continue
     fi
     readable[$nread]="$f"
@@ -296,6 +301,10 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
       while [ "$i" -lt "$nread" ]; do
         fpath=${readable[$i]}
         out=$(jq -r "$filter" "$fpath" 2>/dev/null) || out=""
+        if [ -z "$out" ] && _scan_record_gone "$fpath"; then
+          i=$((i+1))
+          continue
+        fi
         [ -n "$out" ] || out=$(printf 'B\t%s' "$fpath")
         parsed+="$out"$'\n'
         i=$((i+1))
@@ -305,7 +314,7 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
   while IFS=$'\t' read -r kind file rec_pid rec_start rec_script; do
     [ -n "$kind" ] || continue
     if [ "$kind" = B ]; then
-      names+="$file"$'\n'
+      _scan_record_gone "$file" || names+="$file"$'\n'
       continue
     fi
     if ! _factory_running_pid_plain "$rec_pid"; then
