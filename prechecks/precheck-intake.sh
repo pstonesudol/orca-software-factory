@@ -11,6 +11,7 @@ SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # shellcheck disable=SC2034 # kept for sourced helpers that read the policy path
 POL="$P"
 err() { echo "PRECHECK ERROR (precheck-intake.sh): $1" >&2; exit 2; }
+wake() { echo "$1"; exit 0; }
 command -v jq >/dev/null 2>&1 || err "jq not found in PATH ($PATH)"
 [ -r "$P" ] || err "policy file not readable: $P"
 [ "$(jq -r .enabled "$P")" = "true" ] || exit 1
@@ -58,9 +59,9 @@ while IFS= read -r FACTORY_PROJECT; do
       # With the overlap gate switched off for this repository, or every recorded overlap
       # path matched by overlap.ignore, wake the lead so it reruns bin/overlap.sh and
       # lifts the hold instead of polling the PR.
-      if ! overlap_enabled; then exit 0; fi
+      if ! overlap_enabled; then wake "overlap-disabled $OVERLAP_PR"; fi
       OVERLAP_FILES=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapFiles // empty) else empty end') || err "cannot read claim $k"
-      if overlap_files_ignored "$OVERLAP_FILES"; then exit 0; fi
+      if overlap_files_ignored "$OVERLAP_FILES"; then wake "overlap-ignored $OVERLAP_PR"; fi
       CR=$(printf '%s\n' "$CLAIM" | jq -r '.repo // empty') || err "cannot read claim $k"
       FORGE=$(repo_value '.forge // "github"')
       if [ "$FORGE" = gitlab ]; then
@@ -74,7 +75,7 @@ while IFS= read -r FACTORY_PROJECT; do
         STATE_JSON=$(cr_view "$REPO" "$OVERLAP_PR" state 2>"$ERRF"); RC=$?
         [ $RC -eq 0 ] || err "cannot read PR state for $REPO#$OVERLAP_PR (exit $RC): $(head -c 300 "$ERRF")"
         STATE=$(printf '%s\n' "$STATE_JSON" | jq -er .state) || err "cannot parse PR state for $REPO#$OVERLAP_PR"
-        case "$STATE" in merged|closed) exit 0;; esac
+        case "$STATE" in merged|closed) wake "overlap-settled $OVERLAP_PR";; esac
       fi
       bump
       continue
@@ -82,10 +83,10 @@ while IFS= read -r FACTORY_PROJECT; do
     if [ -n "$OVERLAP_ISSUE" ]; then
       # Same wake rules as an overlapPr hold: gate off or ignore rules covering every
       # recorded overlap path release the parked claim to bin/overlap.sh.
-      if ! overlap_enabled; then exit 0; fi
+      if ! overlap_enabled; then wake "overlap-disabled $OVERLAP_ISSUE"; fi
       OVERLAP_FILES=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapFiles // empty) else empty end') || err "cannot read claim $k"
-      if overlap_files_ignored "$OVERLAP_FILES"; then exit 0; fi
-      printf '%s\n' "$KEYS" | grep -qxF "$OVERLAP_ISSUE" || exit 0
+      if overlap_files_ignored "$OVERLAP_FILES"; then wake "overlap-ignored $OVERLAP_ISSUE"; fi
+      printf '%s\n' "$KEYS" | grep -qxF "$OVERLAP_ISSUE" || wake "overlap-settled $OVERLAP_ISSUE"
       bump
       continue
     fi
@@ -105,10 +106,10 @@ while IFS= read -r FACTORY_PROJECT; do
           STATE_JSON=$(cr_view "$REPO" "$PR" state 2>"$ERRF"); RC=$?
           [ $RC -eq 0 ] || err "cannot read PR state for $REPO#$PR (exit $RC): $(head -c 300 "$ERRF")"
           STATE=$(printf '%s\n' "$STATE_JSON" | jq -er .state) || err "cannot parse PR state for $REPO#$PR"
-          case "$STATE" in merged|closed) exit 0;; esac
+          case "$STATE" in merged|closed) wake "awaiting-settled $k $PR";; esac
           "$SF/bin/approval.sh" "$k" "$PR" >/dev/null 2>"$ERRF"; RC=$?
           case $RC in
-            0) exit 0;;
+            0) wake "awaiting-approval $k $PR";;
             1) bump; continue;;
             *) err "cannot check approval for $k PR $PR (exit $RC): $(head -c 300 "$ERRF")";;
           esac
@@ -126,31 +127,15 @@ if [ "$HELD" -ge "$MAXHELD" ]; then
   exit 1
 fi
 command -v orca >/dev/null 2>&1 || err "orca not found in PATH ($PATH); add the Orca bin directory"
-EX="$(jq -c .linear.excludedLabels "$P")"
-ONLY="$(jq -c '.linear.onlyIssues // []' "$P")"
-ASSIGNEE="$(jq -r '.linear.assignee // "me"' "$P")"
-case "$ASSIGNEE" in me) AFLAG="--assignee me";; unassigned|null) AFLAG="--assignee null";; *) AFLAG="--assignee $ASSIGNEE";; esac
-PFX="$(jq -c '.linear.excludedTitlePrefixes // []' "$P")"
-CLAIMED=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active all) || err "cannot list claims"
-N=0; UNREADABLE=""
-while IFS= read -r FACTORY_PROJECT; do
-  TEAM=$(repo_value '.team // $policy.linear.teams[0]')
-  for ST in $(jq -r '.linear.eligibleStates[]' "$P" | tr ' ' '_'); do
-    ST="${ST//_/ }"
-    OUT=$(orca linear list-issues --team "$TEAM" --project "$FACTORY_PROJECT" --state "$ST" --label agent-ready $AFLAG --json 2>"$ERRF"); RC=$?
-    [ $RC -eq 0 ] || err "orca linear list-issues failed (exit $RC): $(head -c 300 "$ERRF") $(echo "$OUT" | head -c 200)"
-    echo "$OUT" | jq -e '.result.issues' >/dev/null 2>&1 || err "orca linear list-issues did not return an issue list: $(head -c 300 "$ERRF") $(echo "$OUT" | head -c 200)"
-    KEYS=$(echo "$OUT" | jq -r --argjson ex "$EX" --argjson only "$ONLY" --argjson pfx "$PFX" '.result.issues[]
-      | select(([.labels | (if type=="array" then map(.name) else (.nodes|map(.name)) end)[]] | map(. as $l | $ex | index($l)) | any) | not)
-      | select(. as $i | ($pfx | map(. as $p | $i.title | startswith($p)) | any) | not)
-      | select(($only|length)==0 or ([.identifier] | inside($only))) | .identifier') || err "could not filter the issue list"
-    for k in $KEYS; do
-      printf '%s\n' "$CLAIMED" | grep -qxF "$k" && continue
-      if "$SF/bin/claimctl.sh" unblocked "$k" 2>"$ERRF"; then N=$((N+1))
-      elif [ "$?" != 1 ]; then UNREADABLE="cannot check blockers for $k: $(tail -c 300 "$ERRF")"; fi
-    done
-  done
-done < <(printf '%s\n' "$NAMES")
-[ "$N" -gt 0 ] && exit 0
-[ -z "$UNREADABLE" ] || err "$UNREADABLE"
+command -v orca >/dev/null 2>&1 || err "orca not found in PATH ($PATH); add the Orca bin directory"
+. "$SF/bin/eligible.sh" || err "cannot load eligible.sh"
+ELIGIBLE=$(eligible_tickets 2>"$ERRF"); ERC=$?
+if [ "$ERC" = 2 ]; then
+  MSG=$(head -c 400 "$ERRF" | tr '\n' ' '); err "$MSG"
+fi
+[ "$ERC" = 0 ] || err "cannot select eligible tickets (exit $ERC): $(head -c 300 "$ERRF" | tr '\n' ' ')"
+if [ -n "$ELIGIBLE" ]; then
+  FIRST_KEY=$(printf '%s\n' "$ELIGIBLE" | head -n 1 | cut -f 2)
+  wake "eligible $FIRST_KEY"
+fi
 exit 1

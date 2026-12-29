@@ -21,7 +21,7 @@ hint() { echo "      -> $1"; }
 # shellcheck disable=SC2034  # read by bin/forge.sh, sourced below
 FORGE_READONLY=1
 [ -r "$SF/bin/forge.sh" ] && . "$SF/bin/forge.sh"
-ro_orca() { case "$1 $2" in "--version "*|"linear list-issues"|"linear team"|"repo list"|"bot list"|"automations list"|"worktree list") orca "$@";; *) echo "doctor: blocked orca call: $*" >&2; return 99;; esac; }
+ro_orca() { case "$1 $2 $3" in "--version "*|"linear list-issues "*|"linear team "*|"repo list "*|"bot list "*|"automations list --json"|"automations list "*|"worktree list "*) orca "$@";; *) case "$1 $2" in "--version "*|"linear list-issues"|"linear team"|"repo list"|"bot list"|"automations list"|"worktree list") orca "$@";; *) echo "doctor: blocked orca call: $*" >&2; return 99;; esac;; esac; }
 # Read a merge.batch config through the installed bin/lib.sh helper bin/merge-batch.sh also uses.
 batch_size_info() { # CONFIG_JSON
   local out
@@ -116,6 +116,7 @@ else
 fi
 for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/checks.sh bin/merge.sh bin/merge-verify.sh bin/merge-batch.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
+  bin/sweep.sh bin/eligible.sh bin/intake-start.sh bin/handoffs.sh bin/sweep-report.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
 done
@@ -371,11 +372,32 @@ if [ -n "$BL" ]; then
   miss=""; for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation" "Installer"; do echo "$BL" | grep -qE "^\"?bot:$b\"? \(" || miss="$miss [$b]"; done
   [ -z "$miss" ] && ok "all ten bots exist" || { wrn "bots not found:$miss"; hint "create them in the Orca app; see docs/INIT.md section 4"; }
 else wrn "could not read 'orca bot list'"; fi
-AL=$(ro_orca automations list 2>/dev/null)
-if [ -n "$AL" ]; then
-  miss=""; for a in "Factory intake sweep" "Factory health sweep" "Factory idea sweep"; do echo "$AL" | grep -qF "$a" || miss="$miss [$a]"; done
-  [ -z "$miss" ] && ok "the three scheduled sweeps exist" || { wrn "automations not found:$miss"; hint "run prompts/create-automations.sh from the install folder"; }
-else wrn "could not read 'orca automations list'"; fi
+ALJ=$(ro_orca automations list --json 2>/dev/null)
+if printf '%s' "$ALJ" | jq -e '(.result.automations? // .result // null) | type == "array"' >/dev/null 2>&1; then
+  NAMESJ=$(printf '%s' "$ALJ" | jq -r '((.result.automations? // .result) // []) | .[]? | select(type=="object" and (.name|type)=="string") | [(.name), ((.precheck.command // "")|tostring)] | @tsv' 2>/dev/null)
+  miss=""
+  for a in "Factory intake sweep" "Factory health sweep" "Factory idea sweep" "Factory approval sweep" "Factory score summary"; do printf '%s\n' "$NAMESJ" | cut -f1 | grep -qxF "$a" || miss="$miss [$a]"; done
+  [ -z "$miss" ] && ok "the five scheduled sweeps exist" || { wrn "automations not found:$miss"; hint "run setup or prompts/create-automations.sh from the install folder"; }
+  old=""
+  for pair in "Factory intake sweep:intake" "Factory health sweep:health" "Factory idea sweep:ideas" "Factory approval sweep:approvals" "Factory score summary:score-summary"; do
+    a=${pair%%:*}; kind=${pair#*:}
+    cmd=$(printf '%s\n' "$NAMESJ" | awk -F '\t' -v n="$a" '$1==n{print $2; exit}')
+    if printf '%s\n' "$NAMESJ" | cut -f1 | grep -qxF "$a"; then
+      case "$cmd" in
+        *"/bin/sweep.sh $kind"*) ;;
+        *) old="$old [$a:${cmd:-none}]";;
+      esac
+    fi
+  done
+  [ -z "$old" ] && ok "every scheduled sweep uses bin/sweep.sh" || { wrn "scheduled sweeps still use an old precheck:$old"; hint "move each one with the edit in automations/README.md"; }
+else
+  AL=$(ro_orca automations list 2>/dev/null)
+  if [ -n "$AL" ]; then
+    miss=""; for a in "Factory intake sweep" "Factory health sweep" "Factory idea sweep"; do echo "$AL" | grep -qF "$a" || miss="$miss [$a]"; done
+    [ -z "$miss" ] && ok "the three scheduled sweeps exist" || { wrn "automations not found:$miss"; hint "run prompts/create-automations.sh from the install folder"; }
+    wrn "could not read the precheck commands of the scheduled sweeps; run setup/doctor.sh with a current Orca CLI"
+  else wrn "could not read 'orca automations list'"; fi
+fi
 fi
 echo "== 8. Bot folders"
 ls "$HOME"/.orca/bots/*/SOUL.md >/dev/null 2>&1 && { grep -ln '<factory-lead-bot-id>' "$HOME"/.orca/bots/*/SOUL.md >/dev/null 2>&1 && wrn "an installed SOUL.md still holds <factory-lead-bot-id>: $(grep -l '<factory-lead-bot-id>' "$HOME"/.orca/bots/*/SOUL.md | tr '\n' ' ')" || ok "no <factory-lead-bot-id> left in installed bot files"; } || wrn "no SOUL.md found under ~/.orca/bots yet (create the bots first)"

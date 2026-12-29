@@ -207,7 +207,7 @@ app_count=$(grep -c 'Factory approval sweep' "$STUB_LOG")
 approval_cmd=$(grep -F 'Factory approval sweep' "$STUB_LOG")
 prompt_text=$(cat "$SF/prompts/approval-sweep.txt")
 flags_ok=0
-if [ "$create_rc" = 0 ] && [ "$app_count" = 1 ] && printf '%s\n' "$approval_cmd" | grep -qF -- "--name Factory approval sweep --trigger * * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck $SF/precheck-approvals.sh --prompt "; then flags_ok=1; fi
+if [ "$create_rc" = 0 ] && [ "$app_count" = 1 ] && printf '%s\n' "$approval_cmd" | grep -qF -- "--name Factory approval sweep --trigger * * * * * --bot Factory Lead --agent opencode --runs-in new --results-to chat --precheck $SF/bin/sweep.sh approvals --precheck-timeout 600 --prompt "; then flags_ok=1; fi
 ok "create-automations.sh builds exactly one Factory approval sweep automation with every flag" "[ $flags_ok = 1 ]"
 prompt_ok=0
 if [ "$app_count" = 1 ] && printf '%s\n' "$approval_cmd" | grep -qF -- "$prompt_text"; then prompt_ok=1; fi

@@ -10,11 +10,15 @@ All of them run as the Factory Lead bot, in a new chat per run. No secrets are s
 | `event-issue-created` | Factory event: linear.issue_created | `linear.issue_created` | `none` | new | thread |
 | `event-issue-moved` | Factory event: linear.issue_moved | `linear.issue_moved` | `none` | new | thread |
 | `event-pr-merged` | Factory event: github.pr_merged | `github.pr_merged in=<owner/repo>` | `none` | new | chat |
-| `approval-sweep` | Factory approval sweep | `* * * * *` | `precheck-approvals.sh` | new | chat |
-| `health-sweep` | Factory health sweep | `*/30 * * * *` | `precheck-health.sh` | new | chat |
-| `idea-sweep` | Factory idea sweep | `*/30 * * * *` | `precheck-ideas.sh` | new | chat |
-| `intake-sweep` | Factory intake sweep | `*/10 * * * *` | `precheck-intake.sh` | new | chat |
-| `score-summary-sweep` | Factory score summary | `0 9 * * 1` | `none` | new | chat |
+| `approval-sweep` | Factory approval sweep | `* * * * *` | `bin/sweep.sh approvals` | new | chat |
+| `health-sweep` | Factory health sweep | `*/30 * * * *` | `bin/sweep.sh health` | new | chat |
+| `idea-sweep` | Factory idea sweep | `*/30 * * * *` | `bin/sweep.sh ideas` | new | chat |
+| `intake-sweep` | Factory intake sweep | `*/10 * * * *` | `bin/sweep.sh intake` | new | chat |
+| `score-summary-sweep` | Factory score summary | `0 9 * * 1` | `bin/sweep.sh score-summary` | new | chat |
+
+The five scheduled sweeps run their routine scripts directly through `bin/sweep.sh <kind>` as the automation `--precheck` with `--precheck-timeout 600`.
+The script exits 0 only when a decision or a failure report is waiting, and exits 1 when the scripts needed no decision; an AI session starts only for the report, acknowledges it with `bin/sweep.sh ack <kind> <id>`, and never reruns the sweep.
+A prompt file naming the playbook topic for each kind stays in step with `automations/create-automations.sh` and `setup/setup.sh`.
 
 Edit a prompt in place with `orca automations edit <id> --prompt "$(cat prompts/<file>.txt)"`.
 
@@ -36,3 +40,21 @@ The health, idea and intake sweep prompts are unchanged. The GitLab webhook prom
 `orca automations edit <id> --prompt "$(cat prompts/event-gitlab-webhook.txt)"`
 
 Authored by AI
+
+## Moving the live scheduled sweeps to scripts (DEV-816)
+
+Live automations are edited after this change merges, one at a time, with one `orca automations edit` that changes the precheck, timeout and prompt together.
+Find each id first with `orca automations list --json | jq -r '.result.automations[] | select(.name=="<automation name>") | .id'`.
+The approval sweep needs the owner's own yes before it is edited; the intake sweep is the recommended first one to move, with a live check before the others.
+
+| Automation | Edit command | Rollback command |
+|---|---|---|
+| Factory intake sweep | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/bin/sweep.sh intake" --precheck-timeout 600 --prompt "$(cat ~/.orca/software-factory/prompts/intake-sweep.txt)"` | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/precheck-intake.sh" --precheck-timeout 60 --prompt "$(git show <last-release-tag>:automations/intake-sweep.txt)"` |
+| Factory health sweep | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/bin/sweep.sh health" --precheck-timeout 600 --prompt "$(cat ~/.orca/software-factory/prompts/health-sweep.txt)"` | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/precheck-health.sh" --precheck-timeout 600 --prompt "$(git show <last-release-tag>:automations/health-sweep.txt)"` |
+| Factory idea sweep | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/bin/sweep.sh ideas" --precheck-timeout 600 --prompt "$(cat ~/.orca/software-factory/prompts/idea-sweep.txt)"` | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/precheck-ideas.sh" --precheck-timeout 60 --prompt "$(git show <last-release-tag>:automations/idea-sweep.txt)"` |
+| Factory approval sweep | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/bin/sweep.sh approvals" --precheck-timeout 600 --prompt "$(cat ~/.orca/software-factory/prompts/approval-sweep.txt)"` | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/precheck-approvals.sh" --precheck-timeout 60 --prompt "$(git show <last-release-tag>:automations/approval-sweep.txt)"` |
+| Factory score summary | `orca automations edit <id> --precheck "$HOME/.orca/software-factory/bin/sweep.sh score-summary" --precheck-timeout 600 --prompt "$(cat ~/.orca/software-factory/prompts/score-summary-sweep.txt)"` | `orca automations edit <id> --precheck "" --precheck-timeout 60 --prompt "$(git show <last-release-tag>:automations/score-summary-sweep.txt)"` |
+
+The event automations keep their AI session and prompts unchanged, as decided for DEV-816.
+The live-only `precheck-conflicts.sh` automation is not in this repository and is not moved by this change.
+The health and intake sweeps remain the fallback for a lost event.

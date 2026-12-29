@@ -66,7 +66,10 @@ rw_orca() {
   if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 16 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ]; then
     orca "$@"; return $?
   fi
-  if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 18 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --precheck ] && [ "${17:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ] && [ -n "${18:-}" ]; then
+  if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 20 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --precheck ] && [ "${17:-}" = --precheck-timeout ] && [ "${19:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ "${18}" = 600 ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ] && [ -n "${20:-}" ]; then
+    orca "$@"; return $?
+  fi
+  if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 16 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ]; then
     orca "$@"; return $?
   fi
   echo "setup: blocked orca call: $*" >&2
@@ -1106,11 +1109,11 @@ run_step_models() {
 }
 
 # ---- step 5: automations ----
-AUTOMATION_ROWS='Factory intake sweep|*/10 * * * *|precheck-intake.sh|prompts/intake-sweep.txt
-Factory health sweep|*/30 * * * *|precheck-health.sh|prompts/health-sweep.txt
-Factory idea sweep|*/30 * * * *|precheck-ideas.sh|prompts/idea-sweep.txt
-Factory approval sweep|* * * * *|precheck-approvals.sh|prompts/approval-sweep.txt
-Factory score summary|0 9 * * 1||prompts/score-summary-sweep.txt'
+AUTOMATION_ROWS='Factory intake sweep|*/10 * * * *|bin/sweep.sh intake|prompts/intake-sweep.txt
+Factory health sweep|*/30 * * * *|bin/sweep.sh health|prompts/health-sweep.txt
+Factory idea sweep|*/30 * * * *|bin/sweep.sh ideas|prompts/idea-sweep.txt
+Factory approval sweep|* * * * *|bin/sweep.sh approvals|prompts/approval-sweep.txt
+Factory score summary|0 9 * * 1|bin/sweep.sh score-summary|prompts/score-summary-sweep.txt'
 read_automations() {
   local out rc names
   AUT_NAMES=""; AUT_OK=0; AUT_ERR=""
@@ -1268,7 +1271,7 @@ run_step_automations() {
               continue
             fi
             if [ -n "$pre" ]; then
-              pre_path="${SF}/${pre}"
+              pre_path="${SF}/${pre%% *}"
               if [ ! -e "$pre_path" ]; then
                 echo "   skipped ${name}: precheck file is missing: ${pre_path}"
                 continue
@@ -1279,7 +1282,7 @@ run_step_automations() {
               continue
             fi
             if [ -n "$pre" ]; then
-              out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --precheck "${SF}/${pre}" --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
+              out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --precheck "${SF}/${pre}" --precheck-timeout 600 --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
             else
               out=$(rw_orca automations create --name "$name" --trigger "$trigger" --bot "Factory Lead" --agent opencode --runs-in new --results-to chat --prompt "$prompt_text" 2>&1 </dev/null); rc=$?
             fi
