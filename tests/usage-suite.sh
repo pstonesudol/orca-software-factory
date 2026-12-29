@@ -363,6 +363,23 @@ log_merged "$LOG" "$(at 20)" DEV-22 22
 check_jq "--days 09 is decimal 9" "$(usage_run --days 09)" '.days == 9 and .totals.total == 10'
 check_jq "--days 010 is decimal 10" "$(usage_run --days 010)" '.days == 10 and .totals.total == 10'
 
+# 21. A Claude file that fails to read after the readability check makes the source partial.
+new_fix t21
+F1="$FIX/claude/a.jsonl"
+claude_dispatch "$F1" s1 "$(at 0)" "$WS" ctx_t21a
+claude_assistant "$F1" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 1 2 3 4
+F2="$FIX/claude/b.jsonl"
+claude_dispatch "$F2" s2 "$(at 0)" "$WS" ctx_t21b
+claude_assistant "$F2" s2 "$(at 10)" "$WS" m2 claude-sonnet-5 1 2 3 4
+log_worker_start "$LOG" "$(at 0)" DEV-32 dev ctx_t21a
+log_merged "$LOG" "$(at 20)" DEV-32 32
+mkdir -p "$T/catfail"
+REAL_CAT=$(command -v cat)
+printf '#!/bin/bash\nif [ "$1" = "%s" ]; then exit 1; fi\nexec "%s" "$@"\n' "$F2" "$REAL_CAT" > "$T/catfail/cat"
+chmod +x "$T/catfail/cat"
+OUT=$(PATH="$T/catfail:$PATH" FACTORY_USAGE_CLAUDE_DIR="$FIX/claude" FACTORY_USAGE_OPENCODE_DB="$DB" FACTORY_LOG="$LOG" FACTORY_SF="$FIX/sf" "$D/bin/usage.sh")
+check_jq "a failed cat makes Claude partial and keeps readable rows" "$OUT" '.sources[0].status == "partial" and .sources[0].message != null and .complete == false and .totals.total == 10'
+
 # Bad arguments exit 2.
 rc=0; usage_run --days x >/dev/null 2>&1 || rc=$?
 ok "bad --days exits 2" "[ $rc = 2 ]"

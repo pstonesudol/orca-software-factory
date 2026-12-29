@@ -121,9 +121,12 @@ else
     fi
   fi
 
+  : > "$TMP/claude-cat-failed"
   if [ -s "$TMP/claude-readable" ]; then
     while IFS= read -r -d '' f; do
-      cat "$f"
+      if ! cat "$f"; then
+        printf 'x' >> "$TMP/claude-cat-failed"
+      fi
       printf '\n'
     done < "$TMP/claude-readable" | jq -R -c --argjson extra_ms "$EXTRA_MS" "$TS_JQ"'
       select(type == "string")
@@ -160,6 +163,10 @@ else
           | select(.ts != null)
         else empty end
     ' > "$TMP/claude-all.jsonl" || jq_fail
+  fi
+  if [ -s "$TMP/claude-cat-failed" ]; then
+    CLAUDE_STATUS=partial
+    CLAUDE_MSG="could not read every Claude file"
   fi
 
   jq -c -s "$TS_JQ"'
