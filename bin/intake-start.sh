@@ -1,0 +1,187 @@
+#!/bin/bash
+# intake-start.sh [PROJECT<TAB>KEY ...]
+# Claims eligible tickets by script and starts each first stage worker with no AI session.
+# Stops on the install lock or intake pause. For each eligible ticket in priority order it takes
+# the global capacity lock, rechecks limits.maxConcurrentImplementations and limits.maxHeldClaims,
+# runs bin/claimctl.sh claim (the only atomic claim), releases the lock, sets Linear to
+# linear.claimState, posts the claim comment, reuses or creates the worktree, runs bin/skip.sh
+# and starts the first non-skipped stage with bin/run.sh and the first policy model.
+# Exit 0 = no failure (including nothing to do, paused, install lock, or a busy/unknown start kept
+# for recovery); exit 1 = a failure was recorded and printed for the sweep report.
+# shellcheck disable=SC2034 # variables read by sourced lib.sh helpers
+FACTORY_DEFER_PROJECT=1
+. "$(dirname "$0")/lib.sh"
+P="${P:-${POL:-$SF/intake-policy.json}}"
+FAILURES=0
+fail() { echo "failure: $*"; FAILURES=$((FAILURES+1)); }
+stop_requested=0
+check_stop() {
+  if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
+    echo "intake-start: install-fix is running (lock install is held); skipping intake"
+    return 0
+  fi
+  if [ -x "$SF/bin/intake-pause.sh" ]; then
+    local info rc
+    info=$("$SF/bin/intake-pause.sh" show 2>/dev/null); rc=$?
+    if [ "$rc" = 0 ]; then
+      echo "intake-start: intake is paused ($info); skipping intake"
+      return 0
+    elif [ "$rc" != 1 ]; then
+      fail "cannot read intake pause state"
+      return 0
+    fi
+  fi
+  return 1
+}
+if check_stop; then
+  [ "$FAILURES" = 0 ] && exit 0
+  exit 1
+fi
+read_counts() { # sets CAP_ACTIVE CAP_HELD CAP_MAX CAP_HELD_MAX; return 1 on failure
+  local out
+  CAP_ACTIVE=""; CAP_HELD=""; CAP_MAX=""; CAP_HELD_MAX=""
+  CAP_MAX=$(jq -r '.limits.maxConcurrentImplementations // 5' "$P" 2>/dev/null) || return 1
+  CAP_HELD_MAX=$(jq -r '.limits.maxHeldClaims // 10' "$P" 2>/dev/null) || return 1
+  case "$CAP_MAX" in ''|*[!0-9]*) return 1;; esac
+  case "$CAP_HELD_MAX" in ''|*[!0-9]*) return 1;; esac
+  out=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary 2>/dev/null) || return 1
+  CAP_ACTIVE=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1; exit}')
+  CAP_HELD=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $3; exit}')
+  [[ "$CAP_ACTIVE" =~ ^[0-9]+$ ]] || return 1
+  [[ "$CAP_HELD" =~ ^[0-9]+$ ]] || return 1
+  return 0
+}
+LIST=""
+if [ $# -gt 0 ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      *$'\t'*) LIST="${LIST:+$LIST$'\n'}$arg";;
+      *) LIST="${LIST:+$LIST$'\n'}$arg";;
+    esac
+  done
+else
+  LIST=$(FACTORY_PROJECT='' "$SF/bin/eligible.sh" 2>"$TMP/eligible-err.$$"); ERC=$?
+  if [ "$ERC" -ne 0 ] && [ -z "$LIST" ]; then
+    fail "could not list eligible tickets (exit $ERC): $(head -c 300 "$TMP/eligible-err.$$" 2>/dev/null | tr '\n' ' ')"
+    rm -f "$TMP/eligible-err.$$"
+    exit 1
+  fi
+  rm -f "$TMP/eligible-err.$$"
+fi
+if [ -z "$LIST" ]; then
+  echo "intake-start: no eligible tickets"
+  exit "$([ "$FAILURES" = 0 ] && echo 0 || echo 1)"
+fi
+STOP=0
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  [ "$STOP" = 0 ] || break
+  if printf '%s' "$line" | grep -q $'\t'; then
+    PROJECT=${line%%$'\t'*}
+    K=${line#*$'\t'}
+  else
+    PROJECT=$(jq -r '.repositories | keys_unsorted[0] // empty' "$P" 2>/dev/null)
+    K=$line
+  fi
+  [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || { fail "invalid ticket key: $K"; continue; }
+  export FACTORY_PROJECT="$PROJECT"
+  if ! sf_load_project >/dev/null 2>&1; then
+    fail "$K: cannot load project $PROJECT from policy"
+    continue
+  fi
+  if check_stop; then break; fi
+  CAP_OWNER="intake-start-$K-$$"
+  CAP_WAIT="${FACTORY_CAPACITY_WAIT_SEC:-10}"
+  [[ "$CAP_WAIT" =~ ^[0-9]+$ ]] || CAP_WAIT=10
+  CAP_END=$(( $(now_epoch) + CAP_WAIT ))
+  CAP_OK=0
+  while :; do
+    if "$SF/bin/lock.sh" acquire capacity "$CAP_OWNER" 5; then CAP_OK=1; break; fi
+    [ "$(now_epoch)" -lt "$CAP_END" ] || break
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+  if [ "$CAP_OK" != 1 ]; then
+    fail "$K: capacity lock busy; retry next sweep"
+    stop_requested=1; STOP=1; continue
+  fi
+  if ! read_counts; then
+    "$SF/bin/lock.sh" release capacity "$CAP_OWNER" >/dev/null 2>&1 || true
+    fail "$K: cannot read global implementation capacity"
+    STOP=1; continue
+  fi
+  if [ "$CAP_HELD" -ge "$CAP_HELD_MAX" ]; then
+    "$SF/bin/lock.sh" release capacity "$CAP_OWNER" >/dev/null 2>&1 || true
+    echo "intake-start: held claims ($CAP_HELD) reached limits.maxHeldClaims ($CAP_HELD_MAX); stopping"
+    STOP=1; continue
+  fi
+  if [ "$CAP_ACTIVE" -ge "$CAP_MAX" ]; then
+    "$SF/bin/lock.sh" release capacity "$CAP_OWNER" >/dev/null 2>&1 || true
+    echo "intake-start: implementation slots full ($CAP_ACTIVE active, limit $CAP_MAX); stopping"
+    STOP=1; continue
+  fi
+  "$SF/bin/claimctl.sh" claim "$K" >/dev/null 2>&1; CRC=$?
+  "$SF/bin/lock.sh" release capacity "$CAP_OWNER" >/dev/null 2>&1 || true
+  if [ "$CRC" = 1 ]; then
+    echo "skip $K: not claimed (held, blocked, paused, already claimed or install busy)"
+    continue
+  elif [ "$CRC" != 0 ]; then
+    fail "$K: claimctl.sh claim failed (exit $CRC)"
+    continue
+  fi
+  echo "claimed $K"
+  CLAIM_STATE=$(jq -r '.linear.claimState // "In Progress"' "$P")
+  RESET_TO=$(jq -r '.linear.eligibleStates[0] // "Todo"' "$P")
+  STATUS_ERR=$(retry orca linear status set "$K" --to "$CLAIM_STATE" 2>&1); SRC=$?
+  COMMENT_ERR=$(retry orca linear comment add "$K" --body "Claimed by Software Factory. Authored by AI" 2>&1); CMC=$?
+  if [ "$SRC" != 0 ] || [ "$CMC" != 0 ]; then
+    [ "$SRC" = 0 ] || fail "$K: could not set Linear status to $CLAIM_STATE (exit $SRC): $(printf '%s' "$STATUS_ERR" | head -c 200)"
+    [ "$CMC" = 0 ] || fail "$K: could not post the claim comment (exit $CMC): $(printf '%s' "$COMMENT_ERR" | head -c 200)"
+    continue
+  fi
+  W=$(worktree_of "$K")
+  if [ -z "$W" ]; then
+    git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH" >/dev/null 2>&1 || true
+    orca worktree create --repo "name:$REPO_NAME" --name "$(echo "$K" | tr A-Z a-z)-work" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
+    W=$(worktree_of "$K")
+    if [ -z "$W" ]; then
+      retry orca linear comment add "$K" --body "Factory: could not create a worktree for $K; the claim is released and the issue is back in $RESET_TO. Authored by AI" >/dev/null 2>&1 || true
+      retry orca linear status set "$K" --to "$RESET_TO" >/dev/null 2>&1 || true
+      "$SF/bin/claimctl.sh" release "$K" released >/dev/null 2>&1 || true
+      fail "$K: worktree missing and could not be created; claim released"
+      continue
+    fi
+    orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1 || true
+  fi
+  SKIP_ERR=$("$SF/bin/skip.sh" "$K" 2>&1); SKC=$?
+  if [ "$SKC" != 0 ]; then
+    fail "$K: bin/skip.sh failed (exit $SKC): $(printf '%s' "$SKIP_ERR" | head -c 200)"
+    continue
+  fi
+  STAGE=$(first_stage "$K" 2>/dev/null)
+  if [ -z "$STAGE" ]; then
+    fail "$K: no first stage to start"
+    continue
+  fi
+  ROLE=$(stage_role "$STAGE")
+  MODEL=$(jq -r --arg r "$ROLE" '.models[$r][0] // empty' "$P" 2>/dev/null)
+  if [ -z "$MODEL" ]; then
+    fail "$K: no model configured for role $ROLE"
+    continue
+  fi
+  "$SF/bin/run.sh" "$K" "$STAGE" "$MODEL"; RRC=$?
+  if [ "$RRC" = 0 ]; then
+    echo "started $K $STAGE"
+  elif [ "$RRC" = 5 ]; then
+    echo "skip $K: stage $STAGE busy; leaving it for recovery"
+  elif [ "$RRC" = 7 ] || [ "$RRC" -ge 128 ]; then
+    echo "skip $K: stage $STAGE start result unknown; keeping the claim active and starting nothing else"
+    STOP=1
+  else
+    fail "$K: stage $STAGE worker did not start (run.sh exit $RRC); claim kept for recovery"
+  fi
+done <<< "$LIST"
+if [ "$FAILURES" != 0 ]; then
+  echo "intake-start: $FAILURES failure(s)"
+  exit 1
+fi
+exit 0

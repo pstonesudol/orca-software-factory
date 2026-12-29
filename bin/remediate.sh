@@ -408,6 +408,12 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   LOCK_HELD=1
+  if lead_handoff_waiting "$F"; then
+    HANDOFF_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+    echo "skip $K PR $PR: script-started worker $HANDOFF_D is waiting for a session handoff"
+    [ "$DRY" = 1 ] || log "$K" remediate "skip: script-started worker $HANDOFF_D is waiting for a session handoff for PR $PR, no round charged"
+    unlock_claim; continue
+  fi
   PENDING_ATTEMPTS=0
   PENDING_CLASH=0
   PENDING_REVIEW=0

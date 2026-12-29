@@ -872,6 +872,7 @@ claim_follow_dispatch() { # KEY OLD NEW DRY
   TMP="$F.tmp.$$"
   if ! jq --arg old "$OLD" --arg new "$NEW" '
     .dispatchId = $new
+    | (if (.leadPending // "") == $old then .leadPending = $new else . end)
     | (if (.lastFixRoundDispatch // "") == $old then .lastFixRoundDispatch = $new else . end)
     | (if (.fixStartPending | type) == "object" and ((.fixStartPending.priorDispatchId // "") == $old)
        then .fixStartPending.priorDispatchId = $new else . end)
@@ -939,9 +940,9 @@ start_mark_probe() { # KEY
   SF_START_PROBE_STAGE=$st
   known=$(jq -c '((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + (if ((.dispatchId? // "") != "") then [.dispatchId] else [] end) + (if ((.stoppedDispatchId? // "") != "") then [.stoppedDispatchId] else [] end)) | unique' "$f" 2>/dev/null) || known=""
   case "$known" in ''|null) known="[]";; esac
-  # Unset the caller chat session for this one read so Orca returns every Run instead of
+  # Unset the caller chat session and caller terminal for this one read so Orca returns every Run instead of
   # only the Run bound to the calling terminal; a narrowed list can hide the worker.
-  out=$(env -u ORCA_AGENT_SESSION_ID orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?
+  out=$(env -u ORCA_AGENT_SESSION_ID -u ORCA_TERMINAL_HANDLE orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?
   if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
     SF_START_PROBE=unreadable
     return 0
@@ -2577,6 +2578,17 @@ ci_wait_info() {
   CI_AGE=$(( ( NOW - WAIT_EPOCH ) / 60 ))
   if [ "$CI_AGE" -le "$CI_WAIT_MAX" ]; then return 0; fi
   return 10
+}
+# lead_handoff_waiting FILE_OR_KEY: 0 when a script-started worker's result is waiting for a
+# Factory Lead session on this claim. A claim with leadPending equal to its current dispatchId
+# was started by bin/sweep.sh through the caller terminal; its worker_done or question is
+# delivered by bin/handoffs.sh and the session clears leadPending by moving the stage on with
+# a normal set-stage, releasing the claim or re-claiming it.
+lead_handoff_waiting() { # FILE_OR_KEY
+  local f=$1
+  [ -f "$f" ] || f="$(claim_dir "$1")/state.json"
+  [ -f "$f" ] || return 1
+  jq -e '((.leadPending // "") != "") and ((.leadPending // "") == (.dispatchId // ""))' "$f" >/dev/null 2>&1
 }
 # The first STAGES entry that is not skipped.
 first_stage() { # [KEY]

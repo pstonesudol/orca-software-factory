@@ -222,7 +222,9 @@ for CAND in "${CANDIDATES[@]}"; do
     AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
   done < <(worker_agent_args "$CAND")
   ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { clear_direct_fix_pending; [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
-  OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
+  FROM_ARGS=()
+  if [ -n "${ORCA_TERMINAL_HANDLE:-}" ]; then FROM_ARGS=(--from "$ORCA_TERMINAL_HANDLE"); fi
+  OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" "${FROM_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
   STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
   D=$(start_dispatch_id "$OUT")
   KIND=$(worker_start_kind "$OUT" "$RC")
