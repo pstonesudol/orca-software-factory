@@ -98,18 +98,19 @@ Example refusal answer:
 
 1. Validate the arguments.
 2. Refuse with `agent-session` when any agent session signal is set and non-empty, before any forge call and before the policy switch is read.
-3. Read the policy (`policy-unreadable`), then check `dashboard.actions.approve` is the JSON boolean `true` (`switch-off`).
-4. Resolve the repository (`wrong-repository`), find the claim for `KEY` in that repository (`wrong-repository`), read it (`claim-unreadable`), and check the claim stage is `awaiting-approval` (`wrong-stage`), the claim repository matches (`wrong-repository`), the claim pull request number matches (`wrong-pull-request`) and bot merging is allowed (`bot-merge-off`).
-5. Take the per-ticket claim lock (`claim-busy`), then re-read the claim and re-check stage, repository and pull request number.
-6. Read the live pull request state and head. A merged or closed pull request refuses with `pull-request-merged` or `pull-request-closed`.
-7. Read the live diff hash the same way `bin/merge.sh` and `bin/clear-approval.sh` compute it. If the live head differs from `--head` or the claim's `awaitingHead`, or the diff hash differs from the claim's `awaitingDiffSha`, answer `changed` and add no label.
-8. Read the labels. If the approval label is already present, answer `already-approved` and add and remove nothing.
-9. Add the approval label with one forge call (`approve` adds the label; the awaiting label is left in place).
+3. Record this run in `state/running/` and check the replacement marker `state/replacing.json` once. If it is live, remove the record, change nothing and answer `update-running`; children run normally and never inherit the record-only mode.
+4. Read the policy (`policy-unreadable`), then check `dashboard.actions.approve` is the JSON boolean `true` (`switch-off`).
+5. Resolve the repository (`wrong-repository`), find the claim for `KEY` in that repository (`wrong-repository`), read it (`claim-unreadable`), and check the claim stage is `awaiting-approval` (`wrong-stage`), the claim repository matches (`wrong-repository`), the claim pull request number matches (`wrong-pull-request`) and bot merging is allowed (`bot-merge-off`).
+6. Take the per-ticket claim lock (`claim-busy`), then re-read the claim and re-check stage, repository and pull request number.
+7. Read the live pull request state and head. A merged or closed pull request refuses with `pull-request-merged` or `pull-request-closed`.
+8. Read the live diff hash the same way `bin/merge.sh` and `bin/clear-approval.sh` compute it. If the live head differs from `--head` or the claim's `awaitingHead`, or the diff hash differs from the claim's `awaitingDiffSha`, answer `changed` and add no label.
+9. Read the labels. If the approval label is already present, answer `already-approved` and add and remove nothing.
+10. Add the approval label with one forge call (`approve` adds the label; the awaiting label is left in place).
    If the add fails, read the labels again. If they read back without the label, nothing is left behind; if the label is present or the labels cannot be read, remove the label before answering `forge-unreadable`, and answer `label-left-behind` if removal fails.
-10. Read the head again. If it moved, remove the label and answer `changed`.
-11. If the second head read fails or cannot be parsed, remove the label and answer `forge-unreadable`. An unreadable forge answer never approves.
-12. If removing the label fails, answer `label-left-behind` and name the label, repository and pull request in the message, which says the label must be removed by hand.
-13. On a new approval, write one line to `logs/factory.jsonl` with stage `owner-approve` and extra fields `ticket`, `repository`, `pullRequest`, `head` and `diffSha`.
+11. Read the head again. If it moved, remove the label and answer `changed`.
+12. If the second head read fails or cannot be parsed, remove the label and answer `forge-unreadable`. An unreadable forge answer never approves.
+13. If removing the label fails, answer `label-left-behind` and name the label, repository and pull request in the message, which says the label must be removed by hand.
+14. On a new approval, write one line to `logs/factory.jsonl` with stage `owner-approve` and extra fields `ticket`, `repository`, `pullRequest`, `head` and `diffSha`.
 
 The command never removes a label that was already present when it read the labels; `already-approved` adds and removes nothing.
 The claim lock is released on exit by a trap.
@@ -127,7 +128,7 @@ Once the approval is final (the label was added and the head was read back uncha
 | 0 | `approved`, `already-approved` |
 | 2 | `bad-arguments` |
 | 3 | `policy-unreadable`, `claim-unreadable` |
-| 4 | `switch-off`, `agent-session`, `wrong-stage`, `wrong-pull-request`, `wrong-repository`, `bot-merge-off`, `pull-request-merged`, `pull-request-closed`, `claim-busy` |
+| 4 | `switch-off`, `agent-session`, `update-running`, `wrong-stage`, `wrong-pull-request`, `wrong-repository`, `bot-merge-off`, `pull-request-merged`, `pull-request-closed`, `claim-busy` |
 | 5 | `changed` (head moved, diff changed, or head moved just after the label) |
 | 6 | `forge-unreadable` |
 | 7 | `label-left-behind` |
@@ -142,6 +143,7 @@ Once the approval is final (the label was added and the head was read back uncha
 - `claim-unreadable`: the claim file cannot be read or is not valid JSON.
 - `switch-off`: `dashboard.actions.approve` is not the JSON boolean `true`.
 - `agent-session`: an agent session signal is set and non-empty.
+- `update-running`: a factory update is replacing files (`state/replacing.json` is live). The command changed nothing, removed its running record and asks to try again in a minute.
 - `wrong-stage`: the claim is not in `awaiting-approval`.
 - `wrong-pull-request`: the claim names another pull request number.
 - `wrong-repository`: there is no claim for this ticket in this repository, the claim names another repository, or `--repo` names no configured repository.
