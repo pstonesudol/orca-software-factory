@@ -24,7 +24,7 @@ Placeholders used below, replace each with your own value: `<your-repo>` (owner/
 
 Run a dry run first. It prints the plan and writes nothing. It must be run from the root of this clone.
 
-The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`) and two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2 for the shared install details.
+The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`) and four optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name), `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template), `PRE_MERGE_STATUS` (commit status of an optional extra test on a Mac or Windows before merging) and `PRE_MERGE_STATUS_LABEL` (the pull request label that starts that test, default `ci: macos`). See `setup/INSTALL.md` section 2 for the shared install details.
 
 ```bash
 PROJECT_NAME="<your-project>" GITHUB_REPO=<your-repo> TEAM=<your-team> \
@@ -36,7 +36,7 @@ CHECKS_RE='^(build|test)' setup/init.sh --dry-run
 
 ### Add another project to an existing install
 
-Use the same six values for the next project, or answer the prompts. `Web App`, `acme/web`, `WEB`, `acme` and `$HOME/Code/web` are example values; replace them with your own:
+Use the same six values for the next project, or answer the prompts. `add-repo` asks the optional extra-test question for the new project only and never changes another project's setting. `Web App`, `acme/web`, `WEB`, `acme` and `$HOME/Code/web` are example values; replace them with your own:
 
 ```sh
 PROJECT_NAME="Web App" GITHUB_REPO=acme/web TEAM=WEB \
