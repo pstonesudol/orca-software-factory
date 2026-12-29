@@ -289,8 +289,84 @@ OUT=$(usage_run)
 check_jq "groups add up to totals" "$OUT" '(.rows | map(.fresh_input) | add) == .totals.fresh_input and (.rows | map(.cache_write) | add) == .totals.cache_write and (.rows | map(.cache_read) | add) == .totals.cache_read and (.rows | map(.output) | add) == .totals.output and (.rows | map(.total) | add) == .totals.total and (.rows | map(select(.group == "merged")) | map(.total) | add) == 10 and (.rows | map(select(.group == "not_merged")) | map(.total) | add) == 26 and (.rows | map(select(.group == "coordination")) | map(.total) | add) == 42 and (.unmatched | map(.total) | add) == 132'
 check_jq "JSON flag and summary fields are present" "$(usage_run --json)" '.days == 7 and .merged_prs == 1 and (.cutoff | type) == "string" and .complete == true'
 
+# 15. A symlinked Claude folder is followed.
+new_fix t15
+rmdir "$FIX/claude"
+mkdir -p "$FIX/real-claude"
+ln -s "$FIX/real-claude" "$FIX/claude"
+F="$FIX/real-claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t15
+claude_assistant "$F" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 1 0 0 9
+log_worker_start "$LOG" "$(at 0)" DEV-15 dev ctx_t15
+log_merged "$LOG" "$(at 20)" DEV-15 15
+OUT=$(usage_run)
+check_jq "symlinked Claude folder is read" "$OUT" '.sources[0].status == "ok" and .totals.total == 10 and (.rows | map(select(.group == "merged" and .stage == "dev" and .total == 10)) | length) == 1'
+
+# 16. A torn last line does not consume the next file's records or its dispatch.
+new_fix t16
+F1="$FIX/claude/a-torn.jsonl"
+claude_dispatch "$F1" s1 "$(at 0)" "$WS" ctx_t16
+claude_assistant "$F1" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 10 20 30 40
+printf '{"type":"assistant","sessionId":"s1","timestamp":"%s","message":{"id":"m2"' "$(at 20)" >> "$F1"
+F2="$FIX/claude/b-next.jsonl"
+claude_dispatch "$F2" s2 "$(at 0)" "$WS" ctx_t16b
+claude_assistant "$F2" s2 "$(at 10)" "$WS" m3 claude-sonnet-5 1 2 3 4
+log_worker_start "$LOG" "$(at 0)" DEV-16 dev ctx_t16
+log_worker_start "$LOG" "$(at 0)" DEV-17 review ctx_t16b
+log_merged "$LOG" "$(at 20)" DEV-16 16
+log_merged "$LOG" "$(at 20)" DEV-17 17
+OUT=$(usage_run)
+check_jq "torn line does not consume the next file" "$OUT" '.sources[0].status == "ok" and .totals.total == 110 and (.rows | map(select(.group == "merged" and .stage == "dev" and .total == 100)) | length) == 1 and (.rows | map(select(.group == "merged" and .stage == "review" and .total == 10)) | length) == 1'
+
+# 17. Equal token counts pair by dispatch and time, not by record order.
+new_fix t17
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_f4a
+claude_dispatch "$F" s1 "$(at 100)" "$WS" ctx_f4b
+# Later dispatch is written first with a message id that sorts first.
+claude_assistant "$F" s1 "$(at 110)" "$WS" a-later claude-opus-5-6 5 6 7 8
+claude_assistant "$F" s1 "$(at 10)" "$WS" z-earlier claude-opus-5-6 5 6 7 8
+oc_session "$DB" sdb "" "$WS" '{"id":"opus","providerID":"claude-agent"}'
+oc_message "$DB" sdb user "$(ms_at 0)" "$(oc_user_data "$(dispatch_text ctx_f4a)")"
+oc_message "$DB" sdb assistant "$(ms_at 10)" "$(oc_data opus claude-agent 5 6 7 8 0)"
+oc_message "$DB" sdb user "$(ms_at 100)" "$(oc_user_data "$(dispatch_text ctx_f4b)")"
+oc_message "$DB" sdb assistant "$(ms_at 110)" "$(oc_data opus claude-agent 5 6 7 8 0)"
+log_worker_start "$LOG" "$(at 0)" DEV-18 dev ctx_f4a
+log_worker_start "$LOG" "$(at 100)" DEV-19 review ctx_f4b
+log_merged "$LOG" "$(at 20)" DEV-18 18
+log_merged "$LOG" "$(at 120)" DEV-19 19
+OUT=$(usage_run)
+check_jq "equal counts pair by dispatch and time" "$OUT" '.totals.total == 52 and (.unmatched | length) == 0 and (.rows | map(select(.group == "merged" and .stage == "dev" and .total == 26)) | length) == 1 and (.rows | map(select(.group == "merged" and .stage == "review" and .total == 26)) | length) == 1'
+
+# 18. Unrelated same-count records from both sources stay separate.
+new_fix t18
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_c1
+claude_assistant "$F" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 10 20 30 50
+oc_session "$DB" sdb "" "$WS" '{"id":"haiku","providerID":"claude-agent"}'
+oc_message "$DB" sdb user "$(ms_at 1010)" "$(oc_user_data "$(dispatch_text ctx_c2)")"
+oc_message "$DB" sdb assistant "$(ms_at 1010)" "$(oc_data haiku claude-agent 10 20 30 910 30)"
+log_worker_start "$LOG" "$(at 0)" DEV-20 dev ctx_c1
+log_worker_start "$LOG" "$(at 1010)" DEV-21 qa ctx_c2
+log_merged "$LOG" "$(at 20)" DEV-20 20
+log_merged "$LOG" "$(at 1020)" DEV-21 21
+OUT=$(usage_run)
+check_jq "unrelated same-count records stay separate" "$OUT" '.totals.total == 1110 and (.unmatched | length) == 0 and (.rows | map(select(.group == "merged" and .stage == "dev" and .total == 110)) | length) == 1 and (.rows | map(select(.group == "merged" and .stage == "qa" and .total == 1000)) | length) == 1'
+
+# 19. Leading zeros in --days are decimal, not octal.
+new_fix t19
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t19
+claude_assistant "$F" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 1 0 0 9
+log_worker_start "$LOG" "$(at 0)" DEV-22 dev ctx_t19
+log_merged "$LOG" "$(at 20)" DEV-22 22
+check_jq "--days 09 is decimal 9" "$(usage_run --days 09)" '.days == 9 and .totals.total == 10'
+check_jq "--days 010 is decimal 10" "$(usage_run --days 010)" '.days == 10 and .totals.total == 10'
+
 # Bad arguments exit 2.
 rc=0; usage_run --days x >/dev/null 2>&1 || rc=$?
 ok "bad --days exits 2" "[ $rc = 2 ]"
+rc=0; usage_run --days 00 >/dev/null 2>&1 || rc=$?
+ok "zero --days exits 2" "[ $rc = 2 ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]
