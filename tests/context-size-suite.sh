@@ -313,6 +313,19 @@ rm -f "$T/no-sqlite-bin/sqlite3"
 rc=0; PATH="$T/no-sqlite-bin" /bin/bash "$SCRIPT" --days 1 --json > "$T/nosqlite.json" 2> "$T/nosqlite.err" || rc=$?
 ok "no sqlite3 on PATH is named, incomplete and gives null sizes" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"opencode\")][0].status == \"unreadable\" and ([.sources[] | select(.name == \"opencode\")][0].message | test(\"sqlite3\"))) and ([.workers[] | select(.dispatch == \"ctx_src_oc\")][0] | .tokens == null and .over == null and .reason == \"source-unreadable\")' '$T/nosqlite.json' >/dev/null"
 
+mkdir -p "$T/sqlite-stdin-bin"
+REAL_SQLITE=$(command -v sqlite3)
+cat > "$T/sqlite-stdin-bin/sqlite3" <<SH
+#!/bin/bash
+for a in "\$@"; do
+  case "\$a" in *SELECT*) echo "SQL passed as an argument" >&2; exit 3;; esac
+done
+exec "$REAL_SQLITE" "\$@"
+SH
+chmod +x "$T/sqlite-stdin-bin/sqlite3"
+rc=0; PATH="$T/sqlite-stdin-bin:$PATH" bash "$SCRIPT" --days 1 --json > "$T/sqlite-stdin.json" 2>/dev/null || rc=$?
+ok "the OpenCode SQL is passed to sqlite3 on stdin" "[ $rc = 0 ] && jq -e '.complete == true and ([.workers[] | select(.dispatch == \"ctx_under\")][0].tokens == 199999)' '$T/sqlite-stdin.json' >/dev/null"
+
 # 13. Reasons.
 ok "a logged run with no session is no-session and one with no step is no-step" "jq -e '([.workers[] | select(.dispatch == \"ctx_nosession\")][0] | .reason == \"no-session\" and .tokens == null and .over == null) and ([.workers[] | select(.dispatch == \"ctx_nostep\")][0] | .reason == \"no-step\" and .tokens == null and .over == null)' '$T/base.json' >/dev/null"
 

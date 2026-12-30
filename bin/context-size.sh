@@ -186,7 +186,8 @@ if [ "$OC_STATUS" = ok ]; then
     WHERE m.type = 'user'
       AND (s.parent_id IS NULL OR s.parent_id = '')
       AND instr(substr($TEXT_EXPR, 1, 300), 'You are a dispatched worker') > 0"
-  if ! sqlite3 -readonly -cmd ".timeout 5000" "$OPENCODE_DB" "$SQL_DISPATCH" > "$WORK/oc_dispatch_raw.jsonl" 2>"$WORK/oc.err"; then
+  printf '%s\n' "$SQL_DISPATCH" > "$WORK/oc_dispatch.sql" || { echo "context-size: cannot write a temporary file" >&2; exit 2; }
+  if ! sqlite3 -readonly -cmd ".timeout 5000" "$OPENCODE_DB" < "$WORK/oc_dispatch.sql" > "$WORK/oc_dispatch_raw.jsonl" 2>"$WORK/oc.err"; then
     OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_dispatch_raw.jsonl"
   else
     jq -c '
@@ -230,7 +231,8 @@ if [ "$OC_STATUS" = ok ]; then
     WHERE m.type = 'assistant'
       AND (s.parent_id IS NULL OR s.parent_id = '')
       AND (m.session_id IN ($SESS_SQL) $LEAD_CLAUSE)"
-  if ! sqlite3 -readonly -cmd ".timeout 5000" "$OPENCODE_DB" "$SQL_STEPS" > "$WORK/oc_steps_raw.jsonl" 2>"$WORK/oc.err"; then
+  printf '%s\n' "$SQL_STEPS" > "$WORK/oc_steps.sql" || { echo "context-size: cannot write a temporary file" >&2; exit 2; }
+  if ! sqlite3 -readonly -cmd ".timeout 5000" "$OPENCODE_DB" < "$WORK/oc_steps.sql" > "$WORK/oc_steps_raw.jsonl" 2>"$WORK/oc.err"; then
     OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_steps_raw.jsonl" "$WORK/oc_dispatch.json"
   else
     if jq -s 'map(select(.valid != 1)) | length > 0' "$WORK/oc_steps_raw.jsonl" 2>/dev/null | grep -qx true; then
