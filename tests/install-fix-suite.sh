@@ -219,6 +219,7 @@ chmod +x "$T/template/tests/zz-fail-suite.sh"
 run_install 1; rc=$?
 rm -f "$T/template/tests/zz-fail-suite.sh"
 ok "a failing template test suite makes the install exit nonzero" "[ $rc != 0 ] && grep -q 'FAILED: checks failed' '$T/err' && grep -q 'test suite failed' '$T/err'"
+ok "the failing suite output is still shown in stderr" "grep -q 'intentional test failure' '$T/err'"
 ok "the failed install restored live files byte for byte" "cmp '$T/merge.before' '$SFT/bin/merge.sh' && ! grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh'"
 ok "the failed install restored the snapshot copy and manifest" "cmp '$T/snapmerge.before' '$SFT/snapshot/bin/merge.sh' && cmp '$T/manifest.before' '$SFT/snapshot/manifest.json'"
 BK2=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
@@ -324,6 +325,28 @@ if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
 ok "a post-apply suite cannot acquire per-PR or e2e locks while the install lock is held" "[ $rc = 0 ]"
 ok "the post-apply suite left no per-PR or e2e lock behind" "[ ! -d '$SFT/state/locks/pr-test-app-77' ] && [ ! -d '$SFT/state/locks/e2e' ]"
 ok "the install lock is released after the post-apply suite" "[ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- template suites run through with-check.sh with FACTORY_SF unset"
+reset_home
+restore_template
+cat > "$T/template/tests/zz-wrapper-suite.sh" <<'EOF'
+#!/bin/bash
+[ -z "${FACTORY_SF+x}" ] || { echo "FACTORY_SF is set inside the suite"; exit 1; }
+case "${FACTORY_CHECK_TICKET:-}" in
+  */state/checks/*.json) ;;
+  *) echo "suite did not run through with-check.sh"; exit 1;;
+esac
+[ -f "$FACTORY_CHECK_TICKET" ] || { echo "the check ticket is missing"; exit 1; }
+exit 0
+EOF
+chmod +x "$T/template/tests/zz-wrapper-suite.sh"
+STUB_PR_JSON="$PR_JSON_ORIG"
+run_install 1; rc=$?
+rm -f "$T/template/tests/zz-wrapper-suite.sh"
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "template suites run through with-check.sh with FACTORY_SF unset" "[ $rc = 0 ]"
+ok "no check tickets are left in the live target after the template suites" "[ -z \"\$(ls '$SFT/state/checks'/*.json 2>/dev/null)\" ]"
+restore_template
 
 echo "--- merged PR with a merge commit"
 reset_home
