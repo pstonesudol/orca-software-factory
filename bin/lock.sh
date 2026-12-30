@@ -32,7 +32,9 @@ LEGACY_MERGE_DIR="$LOCKS/merge-queue"
 ACQUIRE_GRACE_SEC=${ACQUIRE_GRACE_SEC:-10}
 # Write owner.json via a temp file in the same directory and mv it into place, so a
 # concurrent reader only ever sees it missing or complete, never truncated/empty.
-# Locks taken by lock.sh with also record the holder pid, start time and process group.
+# Locks taken by lock.sh with also record the holder pid, start time and the command's own process group.
+# The command runs in a new process group, not the caller's group, so killing lock.sh and its command
+# while the caller lives on still leaves a dead holder that is released at once.
 write_owner() { # DIR OWNER [PID START PGID GROUP_START]
   local tmp; tmp=$(mktemp "$1/owner.json.XXXXXX") || return 1
   if [ "$#" -ge 5 ]; then
@@ -199,11 +201,70 @@ case $1 in
    WAITED=0
    WAIT_SLEEP="${FACTORY_LOCK_WAIT_SLEEP:-1}"
    case "$WAIT_SLEEP" in ''|*[!0-9.]*) WAIT_SLEEP=1;; esac
+   CHILD_PID=""
+   LOCK_RELEASED=0
+   release_own_lock() {
+     [ "$LOCK_RELEASED" = 0 ] || return 0
+     LOCK_RELEASED=1
+     release "$NAME" "pid$$" || true
+   }
+   on_lock_signal() { # SIGNAL EXIT_CODE
+     local signal=$1 code=$2 n=0
+     trap '' TERM INT HUP
+     if [ -n "${CHILD_PID:-}" ]; then
+       kill -"$signal" -- -"$CHILD_PID" 2>/dev/null || kill -"$signal" "$CHILD_PID" 2>/dev/null || true
+       while [ "$n" -lt 100 ]; do
+         kill -0 -- -"$CHILD_PID" 2>/dev/null || break
+         sleep 0.1
+         n=$((n + 1))
+       done
+       kill -KILL -- -"$CHILD_PID" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
+       wait "$CHILD_PID" 2>/dev/null || true
+       CHILD_PID=""
+     fi
+     release_own_lock
+     exit "$code"
+   }
    until acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START" "$HOLDER_PGID" "$GROUP_START"; do
      [ "$(now_epoch)" -ge "$end" ] && { echo "lock $NAME wait timeout" >&2; exit 75; }
      if [ "$WAITED" = 0 ]; then echo "lock: waiting for $NAME" >&2; WAITED=1; fi
      sleep "$WAIT_SLEEP"
    done
-   trap 'release "$NAME" "pid$$" || true' EXIT
-   "$@";;
+   trap 'release_own_lock' EXIT
+   trap 'on_lock_signal TERM 143' TERM
+   trap 'on_lock_signal INT 130' INT
+   trap 'on_lock_signal HUP 129' HUP
+   START_STAMP="$LOCK_DIR/.start-$$"
+   rm -f "$START_STAMP"
+   start_command() {
+     while [ ! -e "$START_STAMP" ]; do
+       kill -0 "$$" 2>/dev/null || exit 0
+       sleep 0.01
+     done
+     rm -f "$START_STAMP" 2>/dev/null || true
+     exec "$@"
+   }
+   if [ -t 0 ]; then
+     set -m
+     start_command "$@" </dev/null &
+     CHILD_PID=$!
+     set +m
+   else
+     set -m
+     start_command "$@" &
+     CHILD_PID=$!
+     set +m
+   fi
+   CHILD_PGID=$(LC_ALL=C ps -o pgid= -p "$CHILD_PID" 2>/dev/null | tr -d '[:space:]')
+   _factory_running_pid_plain "$CHILD_PGID" || CHILD_PGID=$CHILD_PID
+   CHILD_START=$(_factory_process_start "$CHILD_PGID")
+   if [ "$(jq -r .owner "$LOCK_DIR/owner.json" 2>/dev/null)" = "pid$$" ]; then
+     lock_write_owner "$LOCK_DIR" "pid$$" "$$" "$HOLDER_START" "$CHILD_PGID" "$CHILD_START" || true
+   fi
+   : > "$START_STAMP"
+   rc=0
+   wait "$CHILD_PID" || rc=$?
+   rm -f "$START_STAMP" 2>/dev/null || true
+   CHILD_PID=""
+   exit "$rc";;
 esac

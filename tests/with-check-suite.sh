@@ -420,6 +420,27 @@ ok "dead holder: a new holder takes the lock over at once" "[ '$rc' = 0 ] && [ -
 ok "dead holder: the takeover is logged as a dead lock" "grep -q 'dead lock e2e' '$SF/logs/factory.jsonl'"
 FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e new-holder >/dev/null 2>&1 || true
 
+echo "--- lock.sh with runs its command in its own process group, not the caller's"
+write_policy 1
+fresh_events lockdirect
+caller_group=$(LC_ALL=C ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
+FACTORY_SF="$SF" "$D/bin/lock.sh" with e2e 2 -- "$T/bin/hold-cmd" L4 >/dev/null 2>"$EVENTS/lock4.err" &
+lock4_pid=$!
+printf '%s\n' "$lock4_pid" >> "$T/bgpids"
+ok "direct holder: lock.sh with runs its command" "wait_for 5 test -f '$EVENTS/started-L4'"
+holder_group=$(jq -r .holderPgid "$SF/state/locks/e2e/owner.json" 2>/dev/null)
+child_pid=$(cat "$EVENTS/pid-L4" 2>/dev/null || true)
+ok "direct holder: holder group is the command's own group, not the caller's group" "[ -n '$holder_group' ] && [ '$holder_group' != '$caller_group' ] && [ '$holder_group' = '$child_pid' ]"
+kill -KILL "$lock4_pid" 2>/dev/null || true
+wait "$lock4_pid" 2>/dev/null || true
+kill -KILL -- -"$holder_group" 2>/dev/null || kill -KILL "$child_pid" 2>/dev/null || true
+ok "direct holder: the command group is gone while the caller lives" "wait_for 5 group_gone '$holder_group' && kill -0 '$$' 2>/dev/null"
+rc=0; show_out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e 2>/dev/null) || rc=$?
+ok "direct holder: show reports the dead lock as not held while the caller lives" "[ '$rc' = 1 ] && [ -z '$show_out' ]"
+rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" acquire e2e direct-new-holder >/dev/null 2>&1 || rc=$?
+ok "direct holder: a new holder takes the dead lock over at once" "[ '$rc' = 0 ] && [ \"\$(jq -r .owner '$SF/state/locks/e2e/owner.json')\" = direct-new-holder ]"
+FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e direct-new-holder >/dev/null 2>&1 || true
+
 echo "--- a lock without holder fields keeps the age and ownerless rules"
 write_policy 1
 mkdir -p "$SF/state/locks/e2e"
