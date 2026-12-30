@@ -138,7 +138,7 @@ cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
-  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_a","verdict":"live"}}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_a","connected":true,"writable":true}}}'; exit 0;;
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_a"}}}'; exit 0;;
   "orchestration worker-list")
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1

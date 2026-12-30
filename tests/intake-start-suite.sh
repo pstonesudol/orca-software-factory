@@ -18,7 +18,7 @@ cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
-  "terminal show") echo '{"ok":true,"result":{"terminal":{"verdict":"live"}}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"connected":true,"writable":true}}}'; exit 0;;
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_t"}}}'; exit 0;;
   "linear list-issues")
     if [ -n "${STUB_ISSUES_FILE:-}" ] && [ -f "$STUB_ISSUES_FILE" ]; then cat "$STUB_ISSUES_FILE"; else echo '{"result":{"issues":[]}}'; fi; exit 0;;

@@ -22,7 +22,7 @@ case "$1 $2" in
   "terminal create")
     if [ "${STUB_TERM_FAIL:-0}" = 1 ]; then echo "terminal failed" >&2; exit 1; fi
     echo '{"ok":true,"result":{"terminal":{"handle":"term_s"}}}'; exit 0;;
-  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_s","verdict":"live"}}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_s","connected":true,"writable":true}}}'; exit 0;;
   "orchestration worker-list") echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}'; exit 0;;
   "orchestration worker-show") echo '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"}}}'; exit 0;;
   "orchestration inbox") echo '{"ok":true,"result":{"messages":[]}}'; exit 0;;
@@ -87,7 +87,10 @@ jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
 "$SF/bin/lock.sh" release install owner
 ok "install lock held exits 1 and starts no job" "[ $rc = 1 ] && [ ! -d '$SF/state/sweeps/health' ]"
 rc=0; env -i HOME="$HOME" PATH="" PRECHECK_EXTRA_PATH="" "$SF/bin/sweep.sh" health > "$T/nojq" 2>&1 || rc=$?
-ok "missing jq prints the reason and exits 0" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq'"
+ok "missing jq prints the reason, exits 0 and records a failure report" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq' && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep\"' '$SF/state/sweeps/health/report.json' >/dev/null && grep -q 'Outcome: failure' '$SF/state/sweeps/health/report.md'"
+printf '{not json' > "$T/bad-policy.json"
+rc=0; FACTORY_POLICY="$T/bad-policy.json" "$SF/bin/sweep.sh" health > "$T/badpol" 2>&1 || rc=$?
+ok "an unreadable policy prints the reason, exits 0 and records a failure report" "[ $rc = 0 ] && grep -q 'policy file not readable' '$T/badpol' && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep\"' '$SF/state/sweeps/health/report.json' >/dev/null && grep -q 'Outcome: failure' '$SF/state/sweeps/health/report.md'"
 jq '.enabled=false' "$P" > "$T/p" && mv "$T/p" "$P"; run health
 ok "enabled false exits 1 quietly" "[ $rc = 1 ]"
 jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
@@ -198,7 +201,7 @@ cat > "$T/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_s"}}}'; exit 0;;
-  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_s","verdict":"live"}}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_s","connected":true,"writable":true}}}'; exit 0;;
   "orchestration worker-list") echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}'; exit 0;;
   "orchestration worker-show") echo '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"}}}'; exit 0;;
   "orchestration inbox") echo '{"ok":true,"result":{"messages":[]}}'; exit 0;;
@@ -445,7 +448,10 @@ ok "two sessions acknowledging at the same moment give exactly one winner" "[ \"
 quiet_gates
 reset_status; clear_stubs
 rc=0; env -i HOME="$HOME" PATH="/usr/bin:/bin" PRECHECK_EXTRA_PATH="$T/stub:/opt/homebrew/bin:/usr/local/bin" STUB_LOG="$T/calls" STUB_SCORE_FILE="$T/score.none" STUB_HGATE="$T/hgate" "$SF/bin/sweep.sh" approvals > "$T/out" 2> "$T/err" || rc=$?
-ok "minimal PATH: the sweep finds its tools through the extra path and stays quiet" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null && grep -q '^orca terminal ' '$T/calls'"
+ok "minimal PATH: the sweep finds its tools through the extra path and stays quiet" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null && grep -q '^orca terminal create ' '$T/calls'"
+: > "$T/calls"
+run approvals
+ok "a second run reuses the connected writable caller terminal and creates no new one" "[ $rc = 1 ] && ! grep -q '^orca terminal create' '$T/calls' && grep -q '^orca terminal show --terminal term_s --json' '$T/calls'"
 "$SF/bin/sweep.sh" nonsense > /dev/null 2>&1; ok "an unknown kind exits 1, never 2" "[ $? = 1 ]"
 ok "sweep.sh has no exit 2 path" "! grep -nE '(exit|return)[[:space:]]+2([^0-9]|\$)' '$D/bin/sweep.sh' | grep -v 'return 2 *#' | grep -q ."
 

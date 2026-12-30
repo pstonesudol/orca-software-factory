@@ -22,8 +22,8 @@ case "$1 $2" in
     if [ "${STUB_TERM_FAIL:-0}" = 1 ]; then echo "no terminal" >&2; exit 1; fi
     echo '{"ok":true,"result":{"terminal":{"handle":"term_new"}}}'; exit 0;;
   "terminal show")
-    if [ "${STUB_TERM_LIVE:-1}" = 1 ]; then echo '{"ok":true,"result":{"terminal":{"handle":"term_new","verdict":"live"}}}'; exit 0
-    else echo '{"ok":true,"result":{"terminal":{"handle":"term_new","verdict":"exited"}}}'; exit 0; fi;;
+    if [ "${STUB_TERM_LIVE:-1}" = 1 ]; then echo '{"ok":true,"result":{"terminal":{"handle":"term_new","connected":true,"writable":true}}}'; exit 0
+    else echo '{"ok":true,"result":{"terminal":{"handle":"term_new","connected":false,"writable":false}}}'; exit 0; fi;;
   "orchestration worker-show")
     wd=""; wprev=""
     for a in "$@"; do [ "$wprev" = --dispatch ] && wd="$a"; wprev="$a"; done

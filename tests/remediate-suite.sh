@@ -159,7 +159,7 @@ case "$1 $2" in
     [ "${STUB_LINEAR_STATE_MISSING:-0}" = 1 ] && STATE_JSON='"state":null'
     echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]'),$STATE_JSON}}}"
     exit 0;;
-  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_r","verdict":"live"}}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_r","connected":true,"writable":true}}}'; exit 0;;
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_r"}}}'; exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
   "orchestration worker-start")
