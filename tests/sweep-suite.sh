@@ -513,6 +513,11 @@ ok "a handoff decision skips the repeat window and is offered again after its ac
 reset_status; run intake
 ok "a handoff a session already took is not offered to a second session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ intake)' >/dev/null"
 rm -rf "$SF/state/claims/test-app/ENG-7"
+mkdir -p "$SF/state/claims/test-app/ENG-8"
+printf '%s\n' 'not json' > "$SF/state/claims/test-app/ENG-8/state.json"
+reset_status; run intake
+ok "a kept unreadable handoff line reaches the session instead of being dropped" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and ([.decisions[]|select(startswith(\"kept ENG-8\"))]|length)==1' '$(RJ intake)' >/dev/null"
+rm -rf "$SF/state/claims/test-app/ENG-8"
 
 # 7. Unacknowledged reports are sent again; acknowledged failures repeat after an hour.
 printf '%s\n' '#!/bin/bash' 'echo "pr-conflict 5"' 'exit 0' | gate precheck-health.sh

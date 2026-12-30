@@ -8,9 +8,11 @@
 #     handoff <KEY> <DISPATCH> gone      (Orca no longer knows the worker)
 #   A worker that handed its work on is followed to the latest dispatch, which is recorded on
 #   the claim together with leadPending before anything is reported.
-#   An unreadable worker prints a kept line (never a settled decision). A claim taken less than
-#   30 minutes ago is skipped only when the handoff signal is the same one that was taken, so
-#   a later result or a second question is listed again. Exit 0.
+#   Claims on hold and claims whose project is excluded from the policy are skipped.
+#   An unreadable worker or an unreadable pending question read prints a kept line (never a
+#   settled decision). A claim taken less than 30 minutes ago is skipped only when the handoff
+#   signal is the same one that was taken, so a later result or a second question is listed
+#   again. Exit 0.
 # handoffs.sh take <KEY> <DISPATCH>
 #   Under the claim lock, stamp leadTakenAt and leadTakenFor with the current handoff signal,
 #   and exit 0. Exit 1 when the claim moved on or a session already took that signal less than
@@ -32,6 +34,18 @@ project_for_claim_file() { # FILE -> project name on stdout
     p=$(jq -r '.repositories | keys_unsorted[0] // empty' "$POL" 2>/dev/null)
   fi
   printf '%s\n' "$p"
+}
+project_excluded() { # PROJECT -> 0 when the project or its repository is in linear.excludedProjects
+  local p=$1
+  [ -n "$p" ] || return 1
+  jq -e --arg p "$p" '
+    . as $policy
+    | ($policy.linear.excludedProjects // []) as $x
+    | ($policy.repositories[$p] // {}) as $r
+    | ($x | index($p)) != null
+      or ($x | index(($r.github // "x"))) != null
+      or ($x | index(($r.project // "x"))) != null
+  ' "$POL" >/dev/null 2>&1
 }
 find_claim_file() { # KEY -> path or empty
   local key=$1 f
@@ -94,7 +108,7 @@ current_handoff_signal() { # DISPATCH -> gone|settled|live|question:<count>:<ids
   if is_question_signal "$sig"; then printf '%s\n' "$sig"; else printf 'live\n'; fi
 }
 list_cmd() {
-  local file key d pending taken ready taken_for now state_line crc latest proj outcome signal
+  local file key d pending taken ready taken_for on_hold now state_line crc latest proj outcome signal
   local -a files=()
   for file in "$SF"/state/claims/*/*/state.json "$SF/state/claims"/*/state.json; do
     [ -f "$file" ] || continue
@@ -105,8 +119,11 @@ list_cmd() {
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     key=$(basename "$(dirname "$file")")
-    state_line=$(jq -r '[.dispatchId // "", .leadPending // "", .leadTakenAt // "", .leadReadyAt // "", .leadTakenFor // ""] | map(tostring) | join("\u001f")' "$file" 2>/dev/null) || { echo "kept $key unknown: claim state unreadable"; continue; }
-    IFS=$'\x1f' read -r d pending taken ready taken_for <<< "$state_line"
+    proj=$(project_for_claim_file "$file")
+    if project_excluded "$proj"; then continue; fi
+    state_line=$(jq -r '[.dispatchId // "", .leadPending // "", .leadTakenAt // "", .leadReadyAt // "", .leadTakenFor // "", (.onHold == true)] | map(tostring) | join("\u001f")' "$file" 2>/dev/null) || { echo "kept $key unknown: claim state unreadable"; continue; }
+    IFS=$'\x1f' read -r d pending taken ready taken_for on_hold <<< "$state_line"
+    [ "$on_hold" = true ] && continue
     [ -n "$pending" ] && [ "$pending" = "$d" ] || continue
     # Follow a handover to the latest dispatch first, so a worker that handed its work on is
     # never reported as settled while its successor is still running.
@@ -118,7 +135,6 @@ list_cmd() {
     fi
     latest=${SF_CHAIN_DISPATCH:-$d}
     if [ "$latest" != "$d" ] && [ "$WORKER_GONE" != 1 ]; then
-      proj=$(project_for_claim_file "$file")
       if claim_lock "$file" "$key"; then
         ( export FACTORY_PROJECT="$proj"; sf_load_project >/dev/null 2>&1 && claim_follow_dispatch "$key" "$d" "$latest" 0 ) >/dev/null 2>&1 || true
         claim_unlock "$file" "$key"
@@ -153,7 +169,11 @@ list_cmd() {
       echo "handoff $key $d $outcome"
       continue
     fi
-    signal=$(question_signal "$d" 2>/dev/null) || signal=""
+    if ! signal=$(question_signal "$d" 2>/dev/null); then
+      if taken_recent "$taken" "$now" && { [ -z "$taken_for" ] || [ "$taken_for" = "unreadable" ]; }; then continue; fi
+      echo "kept $key $d: pending questions unreadable"
+      continue
+    fi
     if is_question_signal "$signal"; then
       if taken_recent "$taken" "$now" && { [ -z "$taken_for" ] || [ "$taken_for" = "$signal" ]; }; then continue; fi
       echo "handoff $key $d question"
@@ -163,13 +183,18 @@ list_cmd() {
   exit 0
 }
 take_cmd() { # KEY DISPATCH
-  local key=${1:-} d=${2:-} file state_line pending cur taken taken_for ep now proj cur_sig recent now_iso
+  local key=${1:-} d=${2:-} file state_line pending cur taken taken_for on_hold ep now proj cur_sig recent now_iso
   [ -n "$key" ] && [ -n "$d" ] || { echo "usage: handoffs.sh take <KEY> <DISPATCH>" >&2; exit 2; }
   file=$(find_claim_file "$key") || { echo "skip $key: no claim"; exit 1; }
   proj=$(project_for_claim_file "$file")
+  if project_excluded "$proj"; then echo "skip $key: project excluded"; exit 1; fi
   if ! claim_lock "$file" "$key"; then echo "skip $key: claim busy"; exit 1; fi
-  state_line=$(jq -r '[.dispatchId // "", .leadPending // "", .leadTakenAt // "", .leadTakenFor // ""] | map(tostring) | join("\u001f")' "$file" 2>/dev/null)
-  IFS=$'\x1f' read -r cur pending taken taken_for <<< "$state_line"
+  state_line=$(jq -r '[.dispatchId // "", .leadPending // "", .leadTakenAt // "", .leadTakenFor // "", (.onHold == true)] | map(tostring) | join("\u001f")' "$file" 2>/dev/null)
+  IFS=$'\x1f' read -r cur pending taken taken_for on_hold <<< "$state_line"
+  if [ "$on_hold" = true ]; then
+    echo "skip $key $d: claim on hold"
+    claim_unlock "$file" "$key"; exit 1
+  fi
   if [ -z "$pending" ] || [ "$pending" != "$d" ] || [ "$cur" != "$d" ]; then
     echo "skip $key $d: claim moved on"
     claim_unlock "$file" "$key"; exit 1

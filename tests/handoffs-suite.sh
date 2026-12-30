@@ -38,6 +38,7 @@ case "$1 $2" in
       *) echo 'not json'; exit 0;;
     esac;;
   "orchestration inbox")
+    if [ "${STUB_QUESTION_FAIL:-0}" = 1 ]; then echo "inbox failed" >&2; exit 1; fi
     if [ "${STUB_QUESTION:-0}" = 1 ]; then echo '{"ok":true,"result":{"messages":[{"id":"'"${STUB_QUESTION_ID:-q1}"'","from":"disp-1","questionStatus":"pending"}]}}'; else echo '{"ok":true,"result":{"messages":[]}}'; fi; exit 0;;
   "orchestration worker-list") echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}'; exit 0;;
 esac
@@ -67,6 +68,9 @@ run_list STUB_WSTATE=live STUB_QUESTION=0
 ok "a live worker with no question is quiet" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
 run_list STUB_WSTATE=live STUB_QUESTION=1
 ok "a live worker with a pending question is a decision" "[ $rc = 0 ] && grep -qx 'handoff ENG-1 disp-1 question' '$T/out'"
+write_claim disp-1 disp-1 ""
+run_list STUB_WSTATE=live STUB_QUESTION_FAIL=1
+ok "a failed pending question read is a kept line, never quiet" "[ $rc = 0 ] && grep -q '^kept ENG-1 disp-1' '$T/out' && ! grep -q '^handoff ' '$T/out'"
 write_claim disp-1 disp-1 ""
 STUB_WSTATE=live STUB_QUESTION=1 "$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1; qt1=$?
 STUB_WSTATE=live STUB_QUESTION=1 "$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1; qt2=$?
@@ -117,6 +121,27 @@ write_claim disp-1 disp-1 ""
 FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" set-stage ENG-1 qa >/dev/null 2>&1
 run_list STUB_WSTATE=settled
 ok "a claim moved on without a new dispatch clears the handoff and is not listed again" "[ $rc = 0 ] && [ ! -s '$T/out' ] && jq -e '.stage==\"qa\" and (has(\"leadPending\")|not) and (has(\"leadTakenAt\")|not)' '$CF' >/dev/null"
+# DEV-816 F15: holding a claim retires its handoff, even after the take window has passed.
+write_claim disp-1 disp-1 ""
+STUB_WSTATE=settled "$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" set-field ENG-1 onHold true >/dev/null 2>&1
+ok "holding a claim clears its pending handoff and take fields" "jq -e '.onHold==true and (has(\"leadPending\")|not) and (has(\"leadTakenAt\")|not)' '$CF' >/dev/null"
+jq --arg t "$OLD" '.leadTakenAt=$t | .leadPending=.dispatchId' "$CF" > "$CF.t" && mv "$CF.t" "$CF"
+run_list STUB_WSTATE=settled
+ok "a held claim after a taken handoff is not listed even when the take is old" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
+write_claim disp-1 disp-1 "$OLD"
+jq '.onHold=true' "$CF" > "$CF.t" && mv "$CF.t" "$CF"
+run_list STUB_WSTATE=settled
+ok "a held claim is skipped even when it still carries handoff fields" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
+# A claim whose project was added to linear.excludedProjects is skipped by list and take.
+cp "$SF/intake-policy.json" "$T/policy.keep"
+jq '.linear.excludedProjects=["Test App"]' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+write_claim disp-1 disp-1 ""
+run_list STUB_WSTATE=settled
+ok "a claim in an excluded project is never listed as a handoff" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
+"$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1; et=$?
+ok "a claim in an excluded project cannot be taken" "[ $et = 1 ]"
+cp "$T/policy.keep" "$SF/intake-policy.json"
 # terminal behavior through score-summary quiet sweep
 rm -rf "$SF/state/sweeps"
 : > "$STUB_LOG"

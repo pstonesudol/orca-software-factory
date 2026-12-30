@@ -264,7 +264,8 @@ case $cmd in
                then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
                else . end)
        elif $k == "onHold" and $v == "true"
-       then del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+       then del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue,
+                .leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor)
        else . end)
     | (if $k == "startInProgress" and $v == "null" then del(.startInProgress)
        else .[$k] = $nv end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;

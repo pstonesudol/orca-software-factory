@@ -263,7 +263,10 @@ job_main() {
     if [ "$LAST_RC" = 0 ]; then
       local line
       while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in handoff\ *) add_decision "$line";; esac
+        case "$line" in
+          handoff\ *) add_decision "$line";;
+          kept\ *) add_decision "$line";;
+        esac
       done < "$LAST_OUT"
     else
       step_failure handoffs.sh "$LAST_RC" "$LAST_OUT"
