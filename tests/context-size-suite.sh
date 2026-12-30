@@ -394,6 +394,23 @@ rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-worker-file.json" 2>/dev/n
 chmod 644 "$CL_W"
 ok "an unreadable Claude worker file makes claude partial and keeps readable workers" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"claude\")][0] | .status == \"partial\" and .message != null) and ([.workers[] | select(.dispatch == \"ctx_cl1\")][0] | .tokens == null and .over == null and .reason == \"source-unreadable\") and ([.workers[] | select(.dispatch == \"ctx_main\")][0].tokens == 1000)' '$T/unreadable-worker-file.json' >/dev/null"
 
+mkdir -p "$T/vanish-jq-bin"
+REAL_JQ=$(command -v jq)
+cat > "$T/vanish-jq-bin/jq" <<SH
+#!/bin/bash
+for a in "\$@"; do
+  case "\$a" in
+    *claude_worker.jq) [ -f "\${VANISH_FILE:-/nonexistent}" ] && rm -f "\$VANISH_FILE";;
+  esac
+done
+exec "$REAL_JQ" "\$@"
+SH
+chmod +x "$T/vanish-jq-bin/jq"
+cp "$CL_W" "$T/cl1.backup"
+rc=0; VANISH_FILE="$CL_W" PATH="$T/vanish-jq-bin:$PATH" bash "$SCRIPT" --days 1 --json > "$T/vanish-worker-file.json" 2>/dev/null || rc=$?
+cp "$T/cl1.backup" "$CL_W"
+ok "a Claude worker file that disappears before jq makes claude partial" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"claude\")][0] | .status == \"partial\" and .message != null) and ([.workers[] | select(.dispatch == \"ctx_main\")][0].tokens == 1000)' '$T/vanish-worker-file.json' >/dev/null"
+
 chmod 000 "$CLAUDE/-worktrees"
 rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-worker-dir.json" 2>/dev/null || rc=$?
 chmod 755 "$CLAUDE/-worktrees"
@@ -403,6 +420,11 @@ chmod 000 "$CLAUDE/$LEAD_PROJ"
 rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-lead-dir.json" 2>/dev/null || rc=$?
 chmod 755 "$CLAUDE/$LEAD_PROJ"
 ok "an unreadable Claude Lead project folder makes claude partial and is named" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"claude\")][0] | .status == \"partial\" and .message != null) and ([.leads[] | select(.session == \"lead-cl\")] | length == 0) and ([.leads[] | select(.session == \"ses_lead_oc\")][0].tokens == 120000)' '$T/unreadable-lead-dir.json' >/dev/null"
+
+chmod 000 "$CLAUDE/$LEAD_PROJ/lead-cl.jsonl"
+rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-lead-file.json" 2> "$T/unreadable-lead-file.err" || rc=$?
+chmod 644 "$CLAUDE/$LEAD_PROJ/lead-cl.jsonl"
+ok "an unreadable Claude Lead file makes claude partial and reports the readable chat" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"claude\")][0] | .status == \"partial\" and .message != null) and ([.leads[] | select(.session == \"lead-cl\")] | length == 0) and ([.leads[] | select(.session == \"ses_lead_oc\")][0].tokens == 120000)' '$T/unreadable-lead-file.json' >/dev/null"
 
 chmod 000 "$BOTS/factory-lead-2/bot.json"
 rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-bot.json" 2>/dev/null || rc=$?

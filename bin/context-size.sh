@@ -367,10 +367,17 @@ if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
       CL_STATUS=partial; CL_MSG="some claude files could not be read"
     fi
     if [ -s "$WORK/cl_candidates.txt" ]; then
-      : > "$WORK/cl_jq.err"
-      if ! tr '\n' '\0' < "$WORK/cl_candidates.txt" | xargs -0 -n 1 jq -R -c -f "$WORK/claude_worker.jq" > "$WORK/cl_raw.jsonl" 2>"$WORK/cl_jq.err" || [ -s "$WORK/cl_jq.err" ]; then
-        jq_failed
-      fi
+      while IFS= read -r cf; do
+        [ -n "$cf" ] || continue
+        : > "$WORK/cl_jq.err"
+        if ! jq -R -c -f "$WORK/claude_worker.jq" -- "$cf" >> "$WORK/cl_raw.jsonl" 2>"$WORK/cl_jq.err" || [ -s "$WORK/cl_jq.err" ]; then
+          if [ ! -f "$cf" ] || [ ! -r "$cf" ]; then
+            CL_STATUS=partial; CL_MSG="some claude files could not be read"
+          else
+            jq_failed
+          fi
+        fi
+      done < "$WORK/cl_candidates.txt"
       jq -c 'select(.kind == "dispatch") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_dispatch.jsonl" 2>/dev/null || jq_failed
       jq -c 'select(.kind == "step") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_steps.jsonl" 2>/dev/null || jq_failed
     fi
@@ -403,9 +410,16 @@ if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
         CL_STATUS=partial; CL_MSG="some claude files could not be read"
       fi
       if [ -s "$WORK/cl_lead_files.bin" ]; then
-        if ! xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" < "$WORK/cl_lead_files.bin" >> "$WORK/cl_leads_raw.jsonl" 2>"$WORK/cl_lead.err" || [ -s "$WORK/cl_lead.err" ]; then
-          jq_failed
-        fi
+        while IFS= read -r -d '' cf; do
+          : > "$WORK/cl_lead.err"
+          if ! jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" -- "$cf" >> "$WORK/cl_leads_raw.jsonl" 2>"$WORK/cl_lead.err" || [ -s "$WORK/cl_lead.err" ]; then
+            if [ ! -f "$cf" ] || [ ! -r "$cf" ]; then
+              CL_STATUS=partial; CL_MSG="some claude files could not be read"
+            else
+              jq_failed
+            fi
+          fi
+        done < "$WORK/cl_lead_files.bin"
       fi
     done < "$WORK/bots.tsv"
   fi
