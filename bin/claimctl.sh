@@ -189,7 +189,7 @@ case $cmd in
     '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .factoryReleaseReason, .startInProgress)
      | if $d != "" and $d != $cur then
          (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d | .dispatchStage=$s
-          | if $scriptstart == "1" then .leadPending=$d
+          | if $scriptstart == "1" then .leadPending=$d | del(.leadReadyAt, .leadTakenAt)
             else del(.leadPending, .leadReadyAt, .leadTakenAt) end)
        elif $d != "" then
          .

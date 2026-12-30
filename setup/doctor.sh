@@ -384,7 +384,7 @@ if printf '%s' "$ALJ" | jq -e '(.result.automations? // .result // null) | type 
     cmd=$(printf '%s\n' "$NAMESJ" | awk -F '\t' -v n="$a" '$1==n{print $2; exit}')
     if printf '%s\n' "$NAMESJ" | cut -f1 | grep -qxF "$a"; then
       case "$cmd" in
-        *"/bin/sweep.sh $kind"*) ;;
+        *"sweep.sh $kind"*) ;;
         *) old="$old [$a:${cmd:-none}]";;
       esac
     fi

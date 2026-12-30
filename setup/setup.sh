@@ -69,9 +69,6 @@ rw_orca() {
   if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 20 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --precheck ] && [ "${17:-}" = --precheck-timeout ] && [ "${19:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ "${18}" = 600 ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ] && [ -n "${20:-}" ]; then
     orca "$@"; return $?
   fi
-  if [ "${1:-}" = automations ] && [ "${2:-}" = create ] && [ "$argc" = 16 ] && [ "${3:-}" = --name ] && [ "${5:-}" = --trigger ] && [ "${7:-}" = --bot ] && [ "${9:-}" = --agent ] && [ "${11:-}" = --runs-in ] && [ "${13:-}" = --results-to ] && [ "${15:-}" = --prompt ] && [ "${10}" = opencode ] && [ "${12}" = new ] && [ "${14}" = chat ] && [ -n "${4:-}" ] && [ -n "${6:-}" ] && [ -n "${8:-}" ] && [ -n "${16:-}" ]; then
-    orca "$@"; return $?
-  fi
   echo "setup: blocked orca call: $*" >&2
   return 99
 }
