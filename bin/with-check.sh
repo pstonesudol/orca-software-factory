@@ -142,7 +142,7 @@ if [ -n "${FACTORY_CHECK_TICKET:-}" ] && [ -f "$FACTORY_CHECK_TICKET" ]; then
   if [ -n "$tdir" ] && [ -n "$qdir" ] && [ "$tdir" = "$qdir" ]; then
     if ! ticket_dead "$FACTORY_CHECK_TICKET"; then
       restore_caller_env
-      exec "$@"
+      exec "$@" || exit $?
     fi
   fi
 fi
