@@ -185,6 +185,12 @@ db_session "$DB" ses_old "" "$F/worktrees/old"
 db_dispatch "$DB" ses_old 5 "$OLD_MS" ctx_old
 db_step "$DB" ses_old 10 "$OLD_MS" 1000 0 0 0
 
+# Long dispatch id (ctx_ plus 48 letters) for OpenCode matching.
+LONG_DISPATCH="ctx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+db_session "$DB" ses_long "" "$F/worktrees/under"
+db_dispatch "$DB" ses_long 5 "$T_M1" "$LONG_DISPATCH"
+db_step "$DB" ses_long 10 "$T_M1" 12345 0 0 0
+
 # Factory Lead chats in both sources, plus another bot that must not be listed.
 LEAD_DIR="$BOTS/factory-lead-2"
 OTHER_DIR="$BOTS/other-bot"
@@ -224,6 +230,7 @@ log_worker "$(utc_ago 4 M)" DEV-17 dev opencode-go/model-a ctx_nostep
 log_worker "$OLD_ISO" DEV-18 dev opencode-go/model-a ctx_old
 log_worker "$(utc_ago 3 M)" DEV-19 dev opencode-go/model-a ctx_src_oc
 log_worker "$(utc_ago 2 M)" DEV-20 dev claude/claude-sonnet ctx_src_cl
+log_worker "$(utc_ago 1 M)" DEV-21 dev opencode-go/model-a "$LONG_DISPATCH"
 
 FIXTURES_BEFORE=$(tree_stat "$F")
 
@@ -266,6 +273,7 @@ ok "an OpenCode run on a Claude model in both sources gives one row" "jq -e '[.w
 
 # 5. Claude worker row.
 ok "a claude/ worker is read from the Claude folder" "jq -e '[.workers[] | select(.dispatch == \"ctx_cl1\")] | length == 1 and .[0].source == \"claude\" and .[0].tokens == 150000' '$T/base.json' >/dev/null"
+ok "a long OpenCode dispatch id is matched without truncation" "jq -e '[.workers[] | select(.dispatch == \"$LONG_DISPATCH\")] | length == 1 and .[0].tokens == 12345 and .[0].reason == null' '$T/base.json' >/dev/null"
 
 # 6. Two dispatches in one session.
 ok "two dispatches in one session each get their own last step" "jq -e '([.workers[] | select(.dispatch == \"ctx_d1\")][0].tokens == 2000) and ([.workers[] | select(.dispatch == \"ctx_d2\")][0].tokens == 4000)' '$T/base.json' >/dev/null"

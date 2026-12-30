@@ -181,7 +181,12 @@ if [ "$OC_STATUS" = ok ]; then
       'session', m.session_id,
       'seq', m.seq,
       'time', m.time_created,
-      'raw', substr($TEXT_EXPR, instr($TEXT_EXPR, '--dispatch-id ') + 14, 40)
+      'raw', CASE WHEN instr($TEXT_EXPR, '--dispatch-id ') > 0 THEN
+        substr($TEXT_EXPR, instr($TEXT_EXPR, '--dispatch-id ') + 14,
+          CASE WHEN instr(substr($TEXT_EXPR, instr($TEXT_EXPR, '--dispatch-id ') + 14), char(10)) > 0
+            THEN instr(substr($TEXT_EXPR, instr($TEXT_EXPR, '--dispatch-id ') + 14), char(10)) - 1
+            ELSE length($TEXT_EXPR) END)
+      ELSE '' END
     )
     FROM session_message m
     JOIN session_v2 s ON s.id = m.session_id
