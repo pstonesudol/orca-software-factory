@@ -371,6 +371,28 @@ ok "killed runner child: B starts after A's child ends" "wait_for 5 test -f '$EV
 wait_for 5 test -f "$EVENTS/ended-B"
 wait_for 5 no_tickets
 
+echo "--- a check that exits leaving a background child keeps its slot until the child stops"
+write_policy 1
+fresh_events checkbg
+( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=2 \
+    "$D/bin/with-check.sh" -- bash -c 'trap "" TERM; sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
+    >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
+bgcheck=$!
+printf '%s\n' "$bgcheck" >> "$T/bgpids"
+ok "check background: the command exits leaving a TERM-ignoring child" "wait_for 5 test -s '$EVENTS/bg.pid'"
+bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
+printf '%s\n' "$bgchild" >> "$T/bgpids"
+launch_check "$EVENTS/second.err" -- touch "$T/second-ran"
+ok "check background: the next check waits while the leftover child runs" "wait_for 5 file_has '$EVENTS/second.err' 'with-check: waiting for a free check slot'"
+ok "check background: the next check has not started" "[ ! -e '$T/second-ran' ]"
+ok "check background: the first wrapper returns after stopping the leftover" "wait_for 8 test -f '$EVENTS/bg.rc'"
+wait "$bgcheck" 2>/dev/null || true
+ok "check background: the first wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
+ok "check background: the leftover child is stopped before the next check starts" "wait_for 5 pid_gone '$bgchild'"
+ok "check background: the next check starts after the slot is freed" "wait_for 5 test -f '$T/second-ran'"
+wait "$LAST_BG" 2>/dev/null || true
+ok "check background: no check tickets are left" "wait_for 5 no_tickets"
+
 echo "--- a reused pid shown by another start time is dead"
 write_policy 1
 fresh_events reused

@@ -182,6 +182,29 @@ update_lock_child() { # PGID
   return 0
 }
 
+stop_leftover_group() {
+  # After the command exits on its own, stop any background child left in its process group before
+  # freeing the slot, using TERM then KILL after a grace period.
+  local grace=${FACTORY_CHECK_GROUP_GRACE_SECONDS:-5} max_ticks n=0
+  case "$grace" in ''|*[!0-9]*) grace=5;; esac
+  _factory_check_group_gone "$CHILD_GROUP" && return 0
+  kill -TERM -- -"$CHILD_GROUP" 2>/dev/null || true
+  max_ticks=$((grace * 10))
+  while [ "$n" -lt "$max_ticks" ]; do
+    _factory_check_group_gone "$CHILD_GROUP" && return 0
+    sleep 0.1
+    n=$((n + 1))
+  done
+  kill -KILL -- -"$CHILD_GROUP" 2>/dev/null || true
+  n=0
+  while [ "$n" -lt 10 ]; do
+    _factory_check_group_gone "$CHILD_GROUP" && return 0
+    sleep 0.1
+    n=$((n + 1))
+  done
+  return 1
+}
+
 on_signal() { # EXIT_CODE
   local code=$1 n=0 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} max_ticks
   case "$wait_s" in ''|*[!0-9]*) wait_s=10;; esac
@@ -374,8 +397,13 @@ fi
 rc=0
 wait "$CHILD_PID" || rc=$?
 CHILD_PID=""
-rm -f "$TICKET" "$START_STAMP" 2>/dev/null || true
-TICKET=""
+if stop_leftover_group; then
+  rm -f "$TICKET" "$START_STAMP" 2>/dev/null || true
+  TICKET=""
+else
+  echo "with-check: leftover processes in group $CHILD_GROUP did not stop; keeping its ticket" >&2
+fi
+rm -f "$START_STAMP" 2>/dev/null || true
 exit "$rc"
 }
 main "$@"
