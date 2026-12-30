@@ -574,7 +574,7 @@ stamp_plain_offered() { # REPORT_JSON ISO
   if command -p grep -q '"offeredAt"' "$f" 2>/dev/null; then
     command -p sed "s/\"offeredAt\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"offeredAt\":\"$t\"/" "$f" > "$tmp" 2>/dev/null || rc=1
   else
-    command -p sed "s/}[[:space:]]*\$/,\"offeredAt\":\"$t\"}/" "$f" > "$tmp" 2>/dev/null || rc=1
+    command -p sed -e '$!b' -e "s/}[[:space:]]*\$/,\"offeredAt\":\"$t\"}/" "$f" > "$tmp" 2>/dev/null || rc=1
   fi
   if [ "$rc" = 0 ] && command -p mv -f "$tmp" "$f" 2>/dev/null; then return 0; fi
   command -p rm -f "$tmp" 2>/dev/null || true
