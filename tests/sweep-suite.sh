@@ -77,6 +77,10 @@ chmod +x "$SF/precheck-health.sh" "$SF/precheck-intake.sh" "$SF/precheck-approva
 export STUB_SCORE_FILE="$T/score.none" STUB_HGATE="$T/hgate"
 reset_status() { rm -rf "$SF/state/sweeps" "$SF/state/running" "$T/hgate" "$T/calls"; mkdir -p "$SF/logs"; : > "$SF/logs/factory.jsonl"; : > "$T/calls"; unset STUB_TERM_FAIL STUB_SCORE_RC STUB_APPROVALS_RC STUB_APPROVALS_OUT; : > "$T/score.none"; }
 run() { rc=0; "$SF/bin/sweep.sh" "$@" > "$T/out" 2> "$T/err" || rc=$?; }
+old_iso() { date -u -j -v-"$1"M +%FT%TZ 2>/dev/null || date -u -d "$1 minutes ago" +%FT%TZ; }
+mkdir -p "$T/nojqbin"
+for c in bash date mkdir mv rm cat sed head sleep grep shasum cut tr wc; do p=$(command -v "$c") || continue; ln -sf "$p" "$T/nojqbin/$c"; done
+run_nojq() { rc=0; env -i HOME="$HOME" PATH="$T/nojqbin" PRECHECK_EXTRA_PATH="" "$SF/bin/sweep.sh" "$@" > "$T/nojq.out" 2>&1 || rc=$?; }
 
 reset_status
 "$SF/bin/sweep.sh" ack health x >/dev/null 2>&1; ok "bad ack exits 1" "[ $? = 1 ]"
@@ -88,9 +92,46 @@ jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
 ok "install lock held exits 1 and starts no job" "[ $rc = 1 ] && [ ! -d '$SF/state/sweeps/health' ]"
 rc=0; env -i HOME="$HOME" PATH="" PRECHECK_EXTRA_PATH="" "$SF/bin/sweep.sh" health > "$T/nojq" 2>&1 || rc=$?
 ok "missing jq prints the reason, exits 0 and records a failure report" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq' && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep\"' '$SF/state/sweeps/health/report.json' >/dev/null && grep -q 'Outcome: failure' '$SF/state/sweeps/health/report.md'"
+reset_status
+run_nojq health
+ok "missing jq on the first tick offers the failure report" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq.out' && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep\"' '$SF/state/sweeps/health/report.json' >/dev/null"
+NOJQ_ID=$(jq -r .id "$SF/state/sweeps/health/report.json")
+run_nojq health
+ok "missing jq within the offer cooldown exits 1 and keeps the same report" "[ $rc = 1 ] && [ \"\$(jq -r .id '$SF/state/sweeps/health/report.json')\" = '$NOJQ_ID' ]"
+printf '%s\n' "$(( $(date -u +%s) - 700 ))" > "$SF/state/sweeps/health/plain-offered"
+run_nojq health
+ok "missing jq offers the same failure report again after the cooldown" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/nojq.out' && [ \"\$(jq -r .id '$SF/state/sweeps/health/report.json')\" = '$NOJQ_ID' ]"
+run_nojq ack health "$NOJQ_ID"
+ok "missing jq can acknowledge the plain failure report" "[ $rc = 0 ] && jq -e --arg id '$NOJQ_ID' '.id==\$id and .outcome==\"failure\"' '$SF/state/sweeps/health/ack.json' >/dev/null"
+jq --arg t "$(old_iso 20)" '.acknowledgedAt=$t | .ackedAt=$t' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
+run_nojq health
+ok "missing jq respects the failure repeat window after the offer cooldown" "[ $rc = 1 ] && [ ! -f '$SF/state/sweeps/health/report.json' ]"
+jq --arg t "$(old_iso 61)" '.acknowledgedAt=$t | .ackedAt=$t' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
+run_nojq health
+ok "missing jq offers the failure again after the repeat window" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq.out'"
+jq '.enabled=false' "$P" > "$T/p" && mv "$T/p" "$P"
+reset_status
+run_nojq health
+ok "missing jq with enabled false exits 1 and records no report" "[ $rc = 1 ] && [ ! -d '$SF/state/sweeps/health' ]"
+jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
 printf '{not json' > "$T/bad-policy.json"
+reset_status
 rc=0; FACTORY_POLICY="$T/bad-policy.json" "$SF/bin/sweep.sh" health > "$T/badpol" 2>&1 || rc=$?
 ok "an unreadable policy prints the reason, exits 0 and records a failure report" "[ $rc = 0 ] && grep -q 'policy file not readable' '$T/badpol' && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep\"' '$SF/state/sweeps/health/report.json' >/dev/null && grep -q 'Outcome: failure' '$SF/state/sweeps/health/report.md'"
+BAD_ID=$(jq -r .id "$SF/state/sweeps/health/report.json")
+rc=0; FACTORY_POLICY="$T/bad-policy.json" "$SF/bin/sweep.sh" health > "$T/badpol2" 2>&1 || rc=$?
+ok "an unreadable policy within the offer cooldown starts no session" "[ $rc = 1 ] && grep -q '\"reason\":\"offered-recent\"' '$SF/logs/factory.jsonl'"
+"$SF/bin/sweep.sh" ack health "$BAD_ID" >/dev/null 2>&1
+jq --arg t "$(old_iso 20)" '.acknowledgedAt=$t | .ackedAt=$t' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
+rc=0; FACTORY_POLICY="$T/bad-policy.json" "$SF/bin/sweep.sh" health > "$T/badpol3" 2>&1 || rc=$?
+ok "an unreadable policy respects the failure repeat window" "[ $rc = 1 ] && grep -q '\"reason\":\"repeat-window\"' '$SF/logs/factory.jsonl'"
+jq --arg t "$(old_iso 61)" '.acknowledgedAt=$t | .ackedAt=$t' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
+rc=0; FACTORY_POLICY="$T/bad-policy.json" "$SF/bin/sweep.sh" health > "$T/badpol4" 2>&1 || rc=$?
+ok "an unreadable policy is offered again after the failure repeat window" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/badpol4'"
+printf '{ "enabled": false,\n' > "$T/disabled-bad-policy.json"
+reset_status
+rc=0; FACTORY_POLICY="$T/disabled-bad-policy.json" "$SF/bin/sweep.sh" health > "$T/badpol5" 2>&1 || rc=$?
+ok "an unreadable policy that says enabled false exits 1 and records no report" "[ $rc = 1 ] && [ ! -d '$SF/state/sweeps/health' ]"
 jq '.enabled=false' "$P" > "$T/p" && mv "$T/p" "$P"; run health
 ok "enabled false exits 1 quietly" "[ $rc = 1 ]"
 jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
@@ -432,7 +473,6 @@ ok "a handoff a session already took is not offered to a second session" "[ $rc 
 rm -rf "$SF/state/claims/test-app/ENG-7"
 
 # 7. Unacknowledged reports are sent again; acknowledged failures repeat after an hour.
-old_iso() { date -u -j -v-"$1"M +%FT%TZ 2>/dev/null || date -u -d "$1 minutes ago" +%FT%TZ; }
 printf '%s\n' '#!/bin/bash' 'echo "pr-conflict 5"' 'exit 0' | gate precheck-health.sh
 reset_status; clear_stubs; run health
 ID1=$(jq -r .id "$(RJ health)")

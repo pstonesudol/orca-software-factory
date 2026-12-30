@@ -541,8 +541,61 @@ offer_existing() { # DIR KIND -> returns 0 if offered (caller exits 0), 1 if qui
   return 0
 }
 
+policy_disabled_plain() {
+  [ -r "$P" ] || return 1
+  local v
+  v=$(command -p grep -oE '"enabled"[[:space:]]*:[[:space:]]*(true|false)' "$P" 2>/dev/null | command -p head -n 1 | command -p sed -E 's/.*:[[:space:]]*//')
+  [ "$v" = false ]
+}
+plain_report_id() { # FILE
+  command -p sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | command -p head -n 1
+}
+plain_ack_id() { # DIR
+  [ -f "$1/ack.json" ] || return 1
+  plain_report_id "$1/ack.json"
+}
+plain_ack_time() { # DIR
+  [ -f "$1/ack.json" ] || return 1
+  command -p sed -n 's/.*"acknowledgedAt"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/ack.json" 2>/dev/null | command -p head -n 1
+}
+plain_iso_epoch() { # ISO8601Z
+  command -p date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
+  command -p date -u -d "$1" +%s 2>/dev/null
+}
+offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppressed
+  local dir=$1 kind=$2 script=$3 code=$4 msg=$5 report="$1/report.json" offerf="$1/plain-offered" now last ack_at ack_ep rid aid
+  command -p mkdir -p "$dir" 2>/dev/null || return 1
+  now=$(command -p date -u +%s)
+  ack_at=$(plain_ack_time "$dir" 2>/dev/null || true)
+  if [ -n "$ack_at" ]; then
+    ack_ep=$(plain_iso_epoch "$ack_at" 2>/dev/null) || ack_ep=0
+    if [ "$ack_ep" -gt 0 ] && [ $(( now - ack_ep )) -lt "$REPEAT_FAILURE" ]; then
+      command -p rm -f "$report" "$dir/report.md" 2>/dev/null || true
+      return 1
+    fi
+  fi
+  if [ -f "$report" ]; then
+    rid=$(plain_report_id "$report" 2>/dev/null || true)
+    aid=$(plain_ack_id "$dir" 2>/dev/null || true)
+    if [ -n "$rid" ] && [ "$rid" != "$aid" ]; then
+      last=$(command -p cat "$offerf" 2>/dev/null || echo 0)
+      case "$last" in ''|*[!0-9]*) last=0;; esac
+      if [ "$last" -gt 0 ] && [ $(( now - last )) -lt "$OFFER_COOLDOWN" ]; then
+        return 1
+      fi
+      printf '%s\n' "$now" > "$offerf" 2>/dev/null || true
+      if [ -f "$dir/report.md" ]; then command -p cat "$dir/report.md"; else command -p cat "$report"; fi
+      return 0
+    fi
+  fi
+  write_plain_failure_report "$dir" "$kind" "$script" "$code" "$msg" || return 1
+  printf '%s\n' "$now" > "$offerf" 2>/dev/null || true
+  if [ -f "$dir/report.md" ]; then command -p cat "$dir/report.md"; else command -p cat "$report"; fi
+  return 0
+}
+
 ack_cmd() { # KIND ID
-  local kind=${1:-} id=${2:-} dir ack lock i=0 f rid outcome fp tmp
+  local kind=${1:-} id=${2:-} dir ack lock i=0 f rid outcome fp tmp t
   valid_kind "$kind" || { usage; exit 1; }
   [ -n "$id" ] || { usage; exit 1; }
   dir="$SWEEP_ROOT/$kind"
@@ -557,6 +610,22 @@ ack_cmd() { # KIND ID
   trap 'rm -rf "$dir/ack.lock" 2>/dev/null || true' EXIT
   f="$dir/report.json"
   [ -f "$f" ] || exit 1
+  if ! command -v jq >/dev/null 2>&1; then
+    rid=$(plain_report_id "$f" 2>/dev/null || true)
+    outcome=$(command -p sed -n 's/.*"outcome":"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | command -p head -n 1)
+    [ "$rid" = "$id" ] || exit 1
+    case "$outcome" in decision|failure) ;; *) exit 1;; esac
+    ack="$dir/ack.json"
+    if [ -f "$ack" ] && [ "$(plain_ack_id "$dir" 2>/dev/null || true)" = "$id" ]; then exit 1; fi
+    t=$(iso_now)
+    tmp="$ack.tmp.$$"
+    if printf '{"id":"%s","outcome":"%s","fingerprint":"","acknowledgedAt":"%s","ackedAt":"%s"}\n' "$id" "$outcome" "$t" "$t" > "$tmp" 2>/dev/null && mv -f "$tmp" "$ack"; then
+      rm -rf "$dir/ack.lock" 2>/dev/null || true
+      exit 0
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    exit 1
+  fi
   rid=$(jq -r '.id // empty' "$f" 2>/dev/null)
   outcome=$(jq -r '.outcome // empty' "$f" 2>/dev/null)
   [ "$rid" = "$id" ] || exit 1
@@ -581,18 +650,30 @@ main() {
   if [ "${kind:-}" = ack ]; then shift; ack_cmd "$@"; fi
   valid_kind "$kind" || { usage; exit 1; }
   if ! command -v jq >/dev/null 2>&1; then
+    policy_disabled_plain && exit 1
     local jq_msg
     jq_msg="jq not found in PATH ($PATH); cannot run the $kind sweep"
     echo "sweep: $jq_msg"
-    write_plain_failure_report "$SWEEP_ROOT/$kind" "$kind" "sweep" 1 "$jq_msg" || true
-    exit 0
+    if offer_plain_failure "$SWEEP_ROOT/$kind" "$kind" "sweep" 1 "$jq_msg"; then exit 0; fi
+    exit 1
   fi
   if [ ! -r "$P" ] || ! jq -e . "$P" >/dev/null 2>&1; then
-    local pol_msg
+    policy_disabled_plain && exit 1
+    local pol_msg existing_outcome
     pol_msg="policy file not readable or not valid JSON: $P; cannot run the $kind sweep"
     echo "sweep: $pol_msg"
-    write_failure_report "$SWEEP_ROOT/$kind" "$kind" "sweep" 1 "$pol_msg" || true
-    exit 0
+    dir="$SWEEP_ROOT/$kind"
+    if mkdir -p "$dir" 2>/dev/null; then
+      existing_outcome=""
+      if [ -f "$dir/report.json" ]; then existing_outcome=$(jq -r '.outcome // empty' "$dir/report.json" 2>/dev/null || true); fi
+      if [ "$existing_outcome" != failure ] || report_is_acked "$dir" "$(jq -r '.id // empty' "$dir/report.json" 2>/dev/null)"; then
+        write_failure_report "$dir" "$kind" "sweep" 1 "$pol_msg" || true
+      fi
+      if offer_existing "$dir" "$kind"; then exit 0; fi
+    else
+      echo "sweep: cannot create state folder $dir"
+    fi
+    exit 1
   fi
   if [ "$(jq -r '.enabled // false' "$P" 2>/dev/null)" != "true" ]; then
     exit 1
