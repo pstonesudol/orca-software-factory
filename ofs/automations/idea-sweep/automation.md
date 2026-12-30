@@ -9,7 +9,7 @@ triggers:
       name: every-30-minutes
       cron: "*/30 * * * *"
 x-orca:
-  precheck: bin/sweep.sh idea
+  precheck: bin/sweep.sh ideas
   runsIn: new
   resultsTo: chat
 ---

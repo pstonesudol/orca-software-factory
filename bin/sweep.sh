@@ -269,6 +269,16 @@ job_main() {
       LAST_OUT="$work/approvals.out"; LAST_RC=$rc_before
       record_output approvals.sh "$LAST_RC" "$LAST_OUT"
       step_failure approvals.sh "$LAST_RC" "$LAST_OUT"
+      if [ "$LAST_RC" = 0 ]; then
+        local line
+        while IFS= read -r line || [ -n "$line" ]; do
+          [ -n "$line" ] || continue
+          case "$line" in
+            "no claims awaiting approval"|waiting\ *) ;;
+            *) add_decision "$line";;
+          esac
+        done < "$LAST_OUT"
+      fi
     done <<< "$projects"
   }
 
