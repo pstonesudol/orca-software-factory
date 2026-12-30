@@ -141,8 +141,8 @@ _factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when p
 }
 # Shared local check liveness helpers (DEV-819). A pid is dead only when _factory_running_pid_gone
 # proves it gone or ps shows another start time for it. A process group is gone only when kill -0
-# -- -pgid clearly reports no such process or its leader pid has another start time. Any unclear
-# answer counts as alive.
+# -- -pgid clearly reports no such process, its leader pid has another start time, or ps proves
+# every process in the group is a zombie. Any unclear answer counts as alive.
 _factory_check_pid_dead() { # PID [START]
   local pid=$1 start=${2:-} live
   _factory_running_pid_plain "$pid" || return 1
@@ -154,18 +154,38 @@ _factory_check_pid_dead() { # PID [START]
   return 1
 }
 _factory_check_group_gone() { # PGID [LEADER_START]
-  local pgid=$1 start=${2:-} live err rc=0
+  local pgid=$1 start=${2:-} live err rc=0 raw ps_rc=0 line pg stat found=0
   _factory_running_pid_plain "$pgid" || return 1
   if [ -n "$start" ]; then
     live=$(_factory_process_start "$pgid") || live=""
     if [ -n "$live" ] && [ "$live" != "$start" ]; then return 0; fi
   fi
   err=$(LC_ALL=C kill -0 -- -"$pgid" 2>&1) || rc=$?
-  [ "$rc" = 0 ] && return 1
-  case "$err" in
-    *"No such process"*|*"no such process"*) return 0;;
-  esac
-  return 1
+  if [ "$rc" != 0 ]; then
+    case "$err" in
+      *"No such process"*|*"no such process"*) return 0;;
+    esac
+    return 1
+  fi
+  # kill -0 also succeeds for a zombie in the group. A group is gone only when ps succeeds and
+  # every member of that group has a zombie state. Live, missing, unreadable or unclear answers
+  # count as alive.
+  raw=$(LC_ALL=C ps -eo pgid=,stat= 2>/dev/null) || ps_rc=$?
+  [ "$ps_rc" = 0 ] && [ -n "$raw" ] || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    line=${line#"${line%%[![:space:]]*}"}
+    pg=${line%%[[:space:]]*}
+    [ "$pg" = "$pgid" ] || continue
+    stat=${line#"$pg"}
+    stat=${stat#"${stat%%[![:space:]]*}"}
+    case "$stat" in
+      Z*) found=1;;
+      *) return 1;;
+    esac
+  done <<< "$raw"
+  [ "$found" = 1 ] || return 1
+  return 0
 }
 _factory_ps_load() { # one ps call for every running process; sets _FACTORY_PS_OK and _FACTORY_PSTART_<pid>
   local raw rc=0 line pid start v

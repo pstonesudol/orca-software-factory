@@ -371,6 +371,70 @@ ok "killed runner child: B starts after A's child ends" "wait_for 5 test -f '$EV
 wait_for 5 test -f "$EVENTS/ended-B"
 wait_for 5 no_tickets
 
+echo "--- a zombie-only process group counts as gone"
+write_policy 1
+fresh_events zombiegroup
+set -m
+sleep 30 &
+zgroup_pid=$!
+set +m
+printf '%s\n' "$zgroup_pid" >> "$T/bgpids"
+REAL_PS=$(command -v ps)
+cat > "$T/bin/ps" <<EOF
+#!/bin/bash
+if [ -n "\${FAKE_PS_MODE:-}" ]; then
+  case " \$* " in
+    *" -eo pgid=,stat= "*)
+      case "\$FAKE_PS_MODE" in
+        zombie) printf '%s Z\n' "\$FAKE_PS_PGID"; exit 0;;
+        mixed) printf '%s Z\n%s S\n' "\$FAKE_PS_PGID" "\$FAKE_PS_PGID"; exit 0;;
+        fail) exit 1;;
+        norow) printf '1 S\n'; exit 0;;
+      esac;;
+  esac
+fi
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/bin/ps"
+group_check() { # PGID
+  ( FACTORY_READONLY=1 FACTORY_SF="$SF" . "$D/bin/lib.sh"; _factory_check_group_gone "$1" )
+}
+rc=0; group_check "$zgroup_pid" || rc=$?
+ok "zombie group: a live process group counts as alive" "[ '$rc' = 1 ]"
+rc=0; FAKE_PS_MODE=zombie FAKE_PS_PGID="$zgroup_pid" group_check "$zgroup_pid" || rc=$?
+ok "zombie group: a group whose only member is a zombie counts as gone" "[ '$rc' = 0 ]"
+rc=0; FAKE_PS_MODE=mixed FAKE_PS_PGID="$zgroup_pid" group_check "$zgroup_pid" || rc=$?
+ok "zombie group: a group with a live member counts as alive" "[ '$rc' = 1 ]"
+rc=0; FAKE_PS_MODE=fail FAKE_PS_PGID="$zgroup_pid" group_check "$zgroup_pid" || rc=$?
+ok "zombie group: a failed ps keeps the group alive" "[ '$rc' = 1 ]"
+rc=0; FAKE_PS_MODE=norow FAKE_PS_PGID="$zgroup_pid" group_check "$zgroup_pid" || rc=$?
+ok "zombie group: ps output with no row for the group keeps it alive" "[ '$rc' = 1 ]"
+kill "$zgroup_pid" 2>/dev/null || true
+wait "$zgroup_pid" 2>/dev/null || true
+
+fresh_events zombieticket
+launch_check "$EVENTS/errZA" -- "$T/bin/hold-cmd" ZA
+ok "zombie ticket: ZA started" "wait_for 5 test -f '$EVENTS/started-ZA'"
+ok "zombie ticket: its ticket records the runner and child group" "wait_for 5 ticket_has_runner_child"
+zticket=$(ls "$SF/state/checks"/*.json 2>/dev/null | head -1)
+zpgid=$(jq -r .childPgid "$zticket" 2>/dev/null)
+zrunner=$LAST_BG
+kill -KILL "$zrunner" 2>/dev/null || true
+wait "$zrunner" 2>/dev/null || true
+ok "zombie ticket: the child group still runs while its runner is dead" "kill -0 '$zpgid' 2>/dev/null"
+FAKE_PS_MODE=zombie FAKE_PS_PGID="$zpgid" FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 \
+  "$D/bin/with-check.sh" -- "$T/bin/hold-cmd" ZB >/dev/null 2>"$EVENTS/errZB" &
+zbid=$!
+printf '%s\n' "$zbid" >> "$T/bgpids"
+ok "zombie ticket: the next check reclaims the slot when the group looks zombie-only" "wait_for 5 test -f '$EVENTS/started-ZB'"
+ok "zombie ticket: the abandoned command never ended on its own" "[ ! -e '$EVENTS/ended-ZA' ]"
+: > "$EVENTS/release-ZB"
+wait "$zbid" 2>/dev/null || true
+wait_for 5 test -f "$EVENTS/ended-ZB"
+kill -KILL -- -"$zpgid" 2>/dev/null || true
+wait_for 5 no_tickets
+rm -f "$T/bin/ps"
+
 echo "--- a check that exits leaving a background child keeps its slot until the child stops"
 write_policy 1
 fresh_events checkbg
