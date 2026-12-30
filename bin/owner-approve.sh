@@ -165,7 +165,7 @@ if [ -n "$SF_ARG" ]; then
   FACTORY_SF="$SF_ARG"
   export FACTORY_SF
 fi
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 # Record this running script for installs and check the replacement marker once. Children must never
 # inherit record-only: they need their own normal marker check and record. Keep this variable unexported
 # even when the parent environment exported it.

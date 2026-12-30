@@ -14,7 +14,10 @@ The Installer only reads Linear labels and never adds `install-approved` itself.
 Pass the ticket as the second argument or set `INSTALL_TICKET`; for a PR only the branch name may supply it, and the PR URL must appear in the ticket's Linear attachments.
 The approved head SHA is recorded in `state/install-approvals/<TICKET>.json` and a different head is refused.
 The command takes the atomic `install` lock for the whole run, refuses while any implementation or idea claim is active or while any repository's `merge-queue-<slug>` lock (or a legacy `merge-queue` lock), the `e2e` lock, a fresh `settings` lock or any per-PR lock is held, and new pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while that lock is held, backs up every changed file and the prior manifest under `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through `setup/init.sh upgrade`, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure.
-It prints the backup path and a one-line rollback command on success and failure.
+The scan skips a record that is gone when it is read, blocks on a record that exists but cannot be read, and blocks on a `state/running` folder that cannot be listed or searched, naming it.
+It also refuses while any recorded factory script is running, naming the script, before it changes any file and without a rollback, including when one starts before the upgrade.
+It checks the script records whatever scan mode the compatibility numbers choose, including when the fix changes `bin/lib.sh`, at the first gate and again just before the upgrade.
+It prints the backup path and a one-line rollback command on success and after a failure that changed files; a refusal before any change prints neither.
 It never touches `intake-policy.json`, `logs/` or the owner's bot folders.
 See `playbook/installer.md`, "Installer role", for the full checklist.
 

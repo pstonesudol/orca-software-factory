@@ -85,7 +85,7 @@ _factory_script_path_init() {
     */*)
       d=${p%/*}; b=${p##*/}
       [ -n "$d" ] || d=/
-      d=$(CDPATH='' cd "$d" 2>/dev/null && pwd) || return 0
+      d=$(CDPATH='' cd -- "$d" 2>/dev/null && pwd) || return 0
       _FACTORY_SCRIPT_PATH="${d%/}/$b";;
     *)
       [ -f "./$p" ] || return 0
