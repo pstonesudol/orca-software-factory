@@ -17,11 +17,15 @@ case "$*" in
   "auth status") echo "Logged in"; exit 0;;
   "pr list "*)
     [ "${STUB_PR_LIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
-    [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":%s,"state":"open"}]\n' "${STUB_PR_LIST_NUMBER:-5}"; exit 0;;
+    [ -n "${STUB_PR_LIST_NUMBER:-}" ] && { printf '[{"number":%s,"state":"open"}]\n' "$STUB_PR_LIST_NUMBER"; exit 0; }
+    printf '[]\n'; exit 0;;
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
   "api graphql"*)
     [ "${STUB_THREADS_FAIL:-0}" = 1 ] && exit 1
+    case "$*" in
+      *"pageInfo{hasNextPage endCursor}"*)
+        printf '{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}\n'; exit 0;;
+    esac
     echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
   "api "*"/pulls/"*"/reviews "*)
     [ "${STUB_REVIEWS_FAIL:-0}" = 1 ] && exit 1
@@ -915,7 +919,7 @@ ok "F3 A3: a proven failed hand-started fix start still restores the removed cla
 hand_fix_claim ENG-272 oldhead
 F254="$SFT/state/claims/test-app/ENG-272/state.json"
 : > "$STUB_LOG"
-rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-272 fix stub/a > "$T/run254.out" 2>&1 || rc=$?
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_NUMBER=5 "$SFT/bin/run.sh" ENG-272 fix stub/a > "$T/run254.out" 2>&1 || rc=$?
 ok "F12: a hand-started fix with no prNumber finds the PR by branch factory/ENG-272 and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr list .*--json number,state .*--head factory/ENG-272 ' '$STUB_LOG' && grep -q '^gh pr view 5 .*--json headRefOid' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F254' >/dev/null"
 hand_fix_claim ENG-273 oldhead '.reviewRounds={pr:7,stop:false,ownerQuestionAt:null,findings:[],rounds:[]}'
 F255="$SFT/state/claims/test-app/ENG-273/state.json"
