@@ -13,6 +13,7 @@ CLAUDE_DIR="${FACTORY_CONTEXT_CLAUDE_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pr
 OPENCODE_DB="${FACTORY_CONTEXT_OPENCODE_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db}"
 DAYS=1
 DISPATCH=""
+DISPATCH_SET=0
 JSON=0
 usage() {
   printf '%s\n' 'Usage: context-size.sh [--days N] [--dispatch ID] [--json]'
@@ -28,8 +29,8 @@ while [ $# -gt 0 ]; do
     --days=*) DAYS="${1#--days=}"; shift;;
     --dispatch)
       [ $# -ge 2 ] || { echo "context-size: --dispatch needs an id" >&2; exit 2; }
-      DISPATCH="$2"; shift 2;;
-    --dispatch=*) DISPATCH="${1#--dispatch=}"; shift;;
+      DISPATCH="$2"; DISPATCH_SET=1; shift 2;;
+    --dispatch=*) DISPATCH="${1#--dispatch=}"; DISPATCH_SET=1; shift;;
     --json) JSON=1; shift;;
     *) echo "context-size: unknown argument: $1" >&2; exit 2;;
   esac
@@ -41,6 +42,9 @@ DAYS=$(printf '%s' "$DAYS" | sed 's/^0*//')
 case "$DAYS" in
   '') echo "context-size: --days must be a positive integer" >&2; exit 2;;
 esac
+if [ "$DISPATCH_SET" = 1 ] && [ -z "$DISPATCH" ]; then
+  echo "context-size: --dispatch must not be empty" >&2; exit 2
+fi
 if [ -n "$DISPATCH" ] && ! printf '%s' "$DISPATCH" | grep -qE '^[A-Za-z0-9_.:-]+$'; then
   echo "context-size: --dispatch must be a dispatch id" >&2; exit 2
 fi
@@ -53,7 +57,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 LIMIT=200000
 LIMIT_SOURCE=default
 if [ -r "$POLICY" ] && jq -e . "$POLICY" >/dev/null 2>&1; then
-  raw_limit=$(jq -r 'try (.limits.maxContextTokens) catch null | if type == "number" and . >= 1 and . == floor then tostring else empty end' "$POLICY" 2>/dev/null)
+  raw_limit=$(jq -r 'try (.limits.maxContextTokens) catch null | if type == "number" and . >= 1 and . == floor then (floor | tostring) else empty end' "$POLICY" 2>/dev/null)
   case "$raw_limit" in
     ''|*[!0-9]*) ;;
     *) LIMIT="$raw_limit"; LIMIT_SOURCE=policy;;

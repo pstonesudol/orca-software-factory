@@ -241,6 +241,12 @@ ok "a missing policy gives 200000 from default" "[ $rc = 0 ] && printf '%s' \"\$
 printf '{"limits":{"maxContextTokens":250000}}\n' > "$T/valid-limit.json"
 rc=0; out=$(FACTORY_POLICY="$T/valid-limit.json" bash "$SCRIPT" --days 1 --json 2>/dev/null) || rc=$?
 ok "a valid maxContextTokens is used from policy" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.limit == 250000 and .limitSource == \"policy\"' >/dev/null"
+printf '{"limits":{"maxContextTokens":2e5}}\n' > "$T/exponent-limit.json"
+rc=0; out=$(FACTORY_POLICY="$T/exponent-limit.json" bash "$SCRIPT" --days 1 --json 2>/dev/null) || rc=$?
+ok "an exponent-form maxContextTokens is used from policy" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.limit == 200000 and .limitSource == \"policy\"' >/dev/null"
+printf '{"limits":{"maxContextTokens":3e5}}\n' > "$T/exponent-limit-2.json"
+rc=0; out=$(FACTORY_POLICY="$T/exponent-limit-2.json" bash "$SCRIPT" --days 1 --json 2>/dev/null) || rc=$?
+ok "an exponent-form maxContextTokens 3e5 applies 300000" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.limit == 300000 and .limitSource == \"policy\"' >/dev/null"
 
 # Base report for the rest of the cases.
 rc=0; bash "$SCRIPT" --days 1 --json > "$T/base.json" 2> "$T/base.err" || rc=$?
@@ -316,6 +322,8 @@ rc=0; bash "$SCRIPT" --days -1 >/dev/null 2>&1 || rc=$?; ok "--days -1 exits 2" 
 rc=0; bash "$SCRIPT" --days abc >/dev/null 2>&1 || rc=$?; ok "--days abc exits 2" "[ $rc = 2 ]"
 rc=0; bash "$SCRIPT" --days >/dev/null 2>&1 || rc=$?; ok "--days without a value exits 2" "[ $rc = 2 ]"
 rc=0; bash "$SCRIPT" --dispatch >/dev/null 2>&1 || rc=$?; ok "--dispatch without a value exits 2" "[ $rc = 2 ]"
+rc=0; bash "$SCRIPT" --dispatch= >/dev/null 2>&1 || rc=$?; ok "--dispatch= with an empty value exits 2" "[ $rc = 2 ]"
+rc=0; bash "$SCRIPT" --dispatch "" >/dev/null 2>&1 || rc=$?; ok "--dispatch with an empty value exits 2" "[ $rc = 2 ]"
 rc=0; bash "$SCRIPT" --bogus >/dev/null 2>&1 || rc=$?; ok "an unknown option exits 2" "[ $rc = 2 ]"
 rc=0; bash "$SCRIPT" --help >/dev/null 2>&1 || rc=$?; ok "--help exits 0" "[ $rc = 0 ]"
 
