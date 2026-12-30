@@ -384,7 +384,15 @@ ok "ideas: a failed idea list is a failure report" "[ $rc = 0 ] && jq -e '.outco
 # 5. Approvals: the sweep runs approvals.sh itself and reports what it did.
 printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-approvals.sh
 reset_status; clear_stubs; export STUB_approvals_OUT='approved ENG-1 PR 5 via label'; run approvals
-ok "approvals: an approval the script acted on is reported as a decision" "[ $rc = 0 ] && grep -q '^approvals ' '$T/calls' && jq -e '.decisions==[\"approved ENG-1 PR 5 via label\"]' '$(RJ approvals)' >/dev/null"
+ok "approvals: an approval the script acted on starts no session" "[ $rc = 1 ] && grep -q '^approvals ' '$T/calls' && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='batch merge started for 2 candidates: ENG-1 PR 5, ENG-2 PR 6 (log logs/batch.log)'; run approvals
+ok "approvals: a launched batch merge starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='skip ENG-1: claim busy (lock held)'; run approvals
+ok "approvals: a transient busy skip starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='skip ENG-1: finish busy (per-ticket claim lock held); retry next sweep'; run approvals
+ok "approvals: a transient finish busy skip starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='ENG-1: no prNumber on the claim'; run approvals
+ok "approvals: a claim without a PR number is still a decision" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and .decisions==[\"ENG-1: no prNumber on the claim\"]' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_OUT='waiting ENG-1 PR 5 since 2026-12-29T00:00:00Z'; run approvals
 ok "approvals: a claim that is only waiting starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_RC=2 STUB_approvals_OUT='approvals.sh: cannot read state for PR 5'; run approvals
@@ -404,9 +412,13 @@ quiet_gates
 reset_status; clear_stubs
 mkdir -p "$SF/state/claims/test-app/ENG-7"
 printf '%s\n' '{"issue":"ENG-7","repo":"acme/test-app","stage":"triage","dispatchId":"disp-7","leadPending":"disp-7","attempts":0,"stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-7/state.json"
-for k in intake health ideas approvals; do
+for k in intake health; do
   reset_status; run "$k"
   ok "$k: a settled script-started worker reaches a session as a handoff decision" "[ $rc = 0 ] && jq -e '.decisions==[\"handoff ENG-7 disp-7 settled\"]' '$(RJ "$k")' >/dev/null"
+done
+for k in ideas approvals; do
+  reset_status; run "$k"
+  ok "$k: a settled script-started worker is not reported to a kind whose prompt does not take handoffs" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ "$k")' >/dev/null"
 done
 reset_status; run intake
 HID=$(jq -r .id "$(RJ intake)")

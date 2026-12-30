@@ -568,7 +568,7 @@ no_merge() { sleep 0.6; [ ! -e "$T/merge.argv" ] && [ ! -e "$T/merge.argv.done" 
 sw_prep; sw_run STUB_HAS_APPROVED=1 STUB_DIFF=same
 wait_for "[ -f '$T/merge.argv.done' ]"; w=$?
 ok "sweep: an owner approval on an unchanged diff starts exactly the merge approvals.sh starts today" "[ $w = 0 ] && [ \"\$(sed -n '1p' '$T/merge.argv')\" = ENG-1 ] && [ \"\$(sed -n '2p' '$T/merge.argv')\" = 5 ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
-ok "sweep: the approval it acted on is reported to one session" "[ $SW_RC = 0 ] && jq -e '.outcome==\"decision\" and ([.decisions[]|select(startswith(\"approved ENG-1 PR 5 via \"))]|length)==1 and (.failures|length)==0' '$SWR' >/dev/null"
+ok "sweep: the approval it acted on starts no session because the merge is already launched" "[ $SW_RC = 1 ] && jq -e '.outcome==\"quiet\" and ([.decisions[]|select(startswith(\"approved ENG-1 PR 5 via \"))]|length)==0 and (.failures|length)==0' '$SWR' >/dev/null"
 wait_for "[ -f '$T/finish.argv.done' ]"
 
 sw_prep; sw_run STUB_HAS_APPROVED=0 STUB_DIFF=same
@@ -583,6 +583,7 @@ sw_prep
 "$SF/bin/lock.sh" acquire claim-test-app-ENG-1 other-owner 600 >/dev/null 2>&1; lrc=$?
 sw_run STUB_HAS_APPROVED=1 STUB_DIFF=same
 ok "sweep: a held claim lock blocks the merge and no label is changed" "[ $lrc = 0 ] && no_merge && ! grep -q '^gh pr edit\|^gh pr comment' '$STUB_LOG' && jq -e '[.outputs[]|select(.script==\"approvals.sh\")|.lines[]|select(test(\"skip ENG-1: claim busy\"))]|length==1' '$SWR' >/dev/null && [ -d '$SF/state/locks/claim-test-app-ENG-1' ]"
+ok "sweep: a held claim lock starts no session" "[ $SW_RC = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$SWR' >/dev/null"
 "$SF/bin/lock.sh" release claim-test-app-ENG-1 other-owner >/dev/null 2>&1
 
 sw_prep

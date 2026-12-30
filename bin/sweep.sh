@@ -292,6 +292,9 @@ job_main() {
           [ -n "$line" ] || continue
           case "$line" in
             "no claims awaiting approval"|waiting\ *) ;;
+            approved\ *" via "*) ;;
+            "batch merge started for "*) ;;
+            "skip "*": claim busy"*|"skip "*": finish busy"*) ;;
             *) add_decision "$line";;
           esac
         done < "$LAST_OUT"
@@ -368,12 +371,10 @@ job_main() {
         fi
         ;;
       approvals)
-        run_handoffs
         run_gate precheck-approvals.sh
         if [ "$LAST_RC" = 0 ]; then run_approvals_all; fi
         ;;
       ideas)
-        run_handoffs
         run_gate precheck-ideas.sh
         if [ "$LAST_RC" = 0 ]; then
           seq=$((seq+1)); local namef="$work/projects.out"
