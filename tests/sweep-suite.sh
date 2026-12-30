@@ -517,6 +517,9 @@ for n in intake-sweep health-sweep idea-sweep; do
   pf="$D/ofs/automations/$n/automation.md"
   ok "$n ofs prompt continues with the decision lines after a failure note" "! grep -qF ', then stop' '$pf' && grep -qF ', then continue with the decision lines' '$pf'"
 done
+for pf in "$D/automations/intake-sweep.txt" "$D/automations/health-sweep.txt" "$D/ofs/automations/intake-sweep/automation.md" "$D/ofs/automations/health-sweep/automation.md"; do
+  ok "$(basename "$(dirname "$pf")")/$(basename "$pf") prompt tells the session how to find and answer a question handoff" "grep -qF 'orca orchestration inbox --pending-questions --json' '$pf' && grep -qF 'orca orchestration reply --id <message id> --body' '$pf'"
+done
 ok "the health prompts say the sweep runs memory-size.sh before its gate" "grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/automations/health-sweep.txt' && grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/ofs/automations/health-sweep/automation.md'"
 ok "create-automations.sh gives every scheduled sweep its sweep.sh precheck and the 600 second timeout" "[ \$(grep -c -- '--precheck \"\$SF/bin/sweep.sh [a-z-]*\" --precheck-timeout 600' '$D/automations/create-automations.sh') = 5 ]"
 echo "RESULT: $pass passed, $fail failed"

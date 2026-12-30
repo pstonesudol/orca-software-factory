@@ -11,7 +11,7 @@
    Claim = `bin/claimctl.sh claim <KEY>`, Linear to In Progress, a comment.
 3. **Pipeline**: `bin/run.sh <KEY> <stage> <model>` starts one worker per stage in the ticket's worktree.
    `bin/intake-start.sh` claims eligible tickets and starts the first stage worker by script through the idle Factory script runner terminal, with no session.
-   That worker's result waits in `leadPending` for one session through `bin/handoffs.sh list` and `bin/handoffs.sh take`; recovery and remediation skip it without charging a round.
+   That worker's result or question waits in `leadPending` for one session through `bin/handoffs.sh list` and `bin/handoffs.sh take`; a question is found with `orca orchestration inbox --pending-questions --json` and answered with `orca orchestration reply --id <message id> --body '<answer>'`, and recovery and remediation skip the waiting claim without charging a round.
    Workers get the ticket text as untrusted data.
 4. **PR**: `bin/pr.sh`.
    Title must follow `prTitleRule` (default Conventional Commits), body must follow the repo's PR template.

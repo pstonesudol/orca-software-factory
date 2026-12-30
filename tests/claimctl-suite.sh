@@ -697,28 +697,32 @@ FACTORY_SCRIPT_START=1 CC set-stage ENG-81 triage disp-81
 ok "set-stage with a new dispatch and FACTORY_SCRIPT_START=1 writes leadPending in the same write" "jq -e '.stage==\"triage\" and .dispatchId==\"disp-81\" and .leadPending==\"disp-81\" and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$(state ENG-81)' >/dev/null"
 CC set-field ENG-81 leadReadyAt 2026-12-29T10:00:00Z
 CC set-field ENG-81 leadTakenAt 2026-12-29T10:05:00Z
+CC set-field ENG-81 leadTakenFor settled
 FACTORY_SCRIPT_START=1 CC set-stage ENG-81 spec disp-81
-ok "set-stage with the same dispatch keeps leadPending and its timestamps" "jq -e '.stage==\"spec\" and .leadPending==\"disp-81\" and .leadReadyAt==\"2026-12-29T10:00:00Z\" and .leadTakenAt==\"2026-12-29T10:05:00Z\"' '$(state ENG-81)' >/dev/null"
+ok "set-stage with the same dispatch keeps leadPending and its timestamps" "jq -e '.stage==\"spec\" and .leadPending==\"disp-81\" and .leadReadyAt==\"2026-12-29T10:00:00Z\" and .leadTakenAt==\"2026-12-29T10:05:00Z\" and .leadTakenFor==\"settled\"' '$(state ENG-81)' >/dev/null"
 FACTORY_SCRIPT_START=1 CC set-stage ENG-81 dev disp-82
-ok "a later script start moves leadPending to the new dispatch and resets the handoff timestamps" "jq -e '.leadPending==\"disp-82\" and .dispatchId==\"disp-82\" and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$(state ENG-81)' >/dev/null"
+ok "a later script start moves leadPending to the new dispatch and resets the handoff timestamps" "jq -e '.leadPending==\"disp-82\" and .dispatchId==\"disp-82\" and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not) and (has(\"leadTakenFor\")|not)' '$(state ENG-81)' >/dev/null"
 CC set-field ENG-81 leadReadyAt 2026-12-29T10:00:00Z
 CC set-field ENG-81 leadTakenAt 2026-12-29T10:05:00Z
+CC set-field ENG-81 leadTakenFor settled
 env -u FACTORY_SCRIPT_START FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-81 qa disp-83
-ok "a new dispatch started by a session deletes leadPending, leadReadyAt and leadTakenAt" "jq -e '.dispatchId==\"disp-83\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$(state ENG-81)' >/dev/null"
+ok "a new dispatch started by a session deletes leadPending, leadReadyAt and leadTakenAt" "jq -e '.dispatchId==\"disp-83\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not) and (has(\"leadTakenFor\")|not)' '$(state ENG-81)' >/dev/null"
 FACTORY_SCRIPT_START=0 CC set-stage ENG-81 qa disp-84
 ok "FACTORY_SCRIPT_START with any value other than 1 records no leadPending" "jq -e '.dispatchId==\"disp-84\" and (has(\"leadPending\")|not)' '$(state ENG-81)' >/dev/null"
 CC claim ENG-83 || exit 1
 FACTORY_SCRIPT_START=1 CC set-stage ENG-83 triage disp-86
 CC set-field ENG-83 leadReadyAt 2026-12-29T10:00:00Z
 CC set-field ENG-83 leadTakenAt 2026-12-29T10:05:00Z
+CC set-field ENG-83 leadTakenFor settled
 env -u FACTORY_SCRIPT_START FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-83 spec
-ok "a move without a new dispatch deletes leadPending, leadReadyAt and leadTakenAt" "jq -e '.stage==\"spec\" and .dispatchId==\"disp-86\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$(state ENG-83)' >/dev/null"
+ok "a move without a new dispatch deletes leadPending, leadReadyAt and leadTakenAt" "jq -e '.stage==\"spec\" and .dispatchId==\"disp-86\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not) and (has(\"leadTakenFor\")|not)' '$(state ENG-83)' >/dev/null"
 CC claim ENG-82 || exit 1
 FACTORY_SCRIPT_START=1 CC set-stage ENG-82 triage disp-85
 CC set-field ENG-82 leadReadyAt 2026-12-29T10:00:00Z
 CC set-field ENG-82 leadTakenAt 2026-12-29T10:05:00Z
+CC set-field ENG-82 leadTakenFor settled
 CC release ENG-82 released
-ok "release deletes leadPending, leadReadyAt and leadTakenAt" "jq -e '.stage==\"released\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$(state ENG-82)' >/dev/null"
+ok "release deletes leadPending, leadReadyAt and leadTakenAt" "jq -e '.stage==\"released\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not) and (has(\"leadTakenFor\")|not)' '$(state ENG-82)' >/dev/null"
 jq '.leadPending="disp-85" | .leadReadyAt="2026-12-29T10:00:00Z" | .leadTakenAt="2026-12-29T10:05:00Z"' "$(state ENG-82)" > "$T/eng82.tmp" && mv "$T/eng82.tmp" "$(state ENG-82)"
 CC claim ENG-82 || exit 1
 ok "a re-claim deletes leadPending, leadReadyAt and leadTakenAt" "jq -e '.stage==\"claimed\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$(state ENG-82)' >/dev/null"

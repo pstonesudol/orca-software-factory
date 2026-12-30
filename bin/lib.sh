@@ -899,7 +899,7 @@ claim_follow_dispatch() { # KEY OLD NEW DRY
   TMP="$F.tmp.$$"
   if ! jq --arg old "$OLD" --arg new "$NEW" '
     .dispatchId = $new
-    | (if (.leadPending // "") == $old then .leadPending = $new else . end)
+    | (if (.leadPending // "") == $old then .leadPending = $new | del(.leadReadyAt, .leadTakenAt, .leadTakenFor) else . end)
     | (if (.lastFixRoundDispatch // "") == $old then .lastFixRoundDispatch = $new else . end)
     | (if (.fixStartPending | type) == "object" and ((.fixStartPending.priorDispatchId // "") == $old)
        then .fixStartPending.priorDispatchId = $new else . end)

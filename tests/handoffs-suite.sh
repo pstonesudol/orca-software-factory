@@ -38,7 +38,7 @@ case "$1 $2" in
       *) echo 'not json'; exit 0;;
     esac;;
   "orchestration inbox")
-    if [ "${STUB_QUESTION:-0}" = 1 ]; then echo '{"ok":true,"result":{"messages":[{"from":"disp-1","questionStatus":"pending"}]}}'; else echo '{"ok":true,"result":{"messages":[]}}'; fi; exit 0;;
+    if [ "${STUB_QUESTION:-0}" = 1 ]; then echo '{"ok":true,"result":{"messages":[{"id":"'"${STUB_QUESTION_ID:-q1}"'","from":"disp-1","questionStatus":"pending"}]}}'; else echo '{"ok":true,"result":{"messages":[]}}'; fi; exit 0;;
   "orchestration worker-list") echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}'; exit 0;;
 esac
 exit 0
@@ -67,6 +67,19 @@ run_list STUB_WSTATE=live STUB_QUESTION=0
 ok "a live worker with no question is quiet" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
 run_list STUB_WSTATE=live STUB_QUESTION=1
 ok "a live worker with a pending question is a decision" "[ $rc = 0 ] && grep -qx 'handoff ENG-1 disp-1 question' '$T/out'"
+write_claim disp-1 disp-1 ""
+STUB_WSTATE=live STUB_QUESTION=1 "$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1; qt1=$?
+STUB_WSTATE=live STUB_QUESTION=1 "$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1; qt2=$?
+ok "a question handoff can be taken once" "[ $qt1 = 0 ] && [ $qt2 = 1 ] && jq -e '.leadTakenFor==\"question:1:q1\"' '$CF' >/dev/null"
+run_list STUB_WSTATE=live STUB_QUESTION=1 STUB_QUESTION_ID=q1
+ok "the same pending question is skipped while its take is recent" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
+run_list STUB_WSTATE=settled
+ok "a taken question handoff does not hide the worker's later result" "[ $rc = 0 ] && grep -qx 'handoff ENG-1 disp-1 settled' '$T/out'"
+write_claim disp-1 disp-1 ""
+STUB_WSTATE=live STUB_QUESTION=1 STUB_QUESTION_ID=q1 "$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1; qt3=$?
+run_list STUB_WSTATE=live STUB_QUESTION=1 STUB_QUESTION_ID=q2
+ok "a second pending question after a take is reported within 30 minutes" "[ $qt3 = 0 ] && [ $rc = 0 ] && grep -qx 'handoff ENG-1 disp-1 question' '$T/out'"
+write_claim disp-1 disp-1 ""
 run_list STUB_WSTATE=unreadable
 ok "an unreadable worker is kept, never reported as settled" "[ $rc = 0 ] && grep -q '^kept ENG-1 disp-1' '$T/out' && ! grep -q 'settled' '$T/out'"
 write_claim disp-1 disp-1 ""
