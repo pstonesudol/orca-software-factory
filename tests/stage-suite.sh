@@ -186,7 +186,7 @@ ok "fix spec names each failed read and tells the worker to read it from the for
 ok "snapshot records the failed reads instead of empty lists" "jq -e '.threads==null and .failed_checks==null and .conflict==null and (.unreadable|index(\"threads\"))!=null and (.unreadable|index(\"checks\"))!=null and (.unreadable|index(\"mergeable\"))!=null' '$SF/tmp/ENG-51-fix-open.json' >/dev/null"
 
 echo "--- DEV-818: the accepted root-cause note appears only when accepted"
-claim_held ENG-52 '{"issue":"ENG-52","stage":"fix","prNumber":62}'
+claim_held ENG-52 '{"issue":"ENG-52","stage":"fix","prNumber":62,"rootCause":{"pr":62,"tries":1,"dispatch":"disp-rc-52","startedAt":"2026-01-01T00:00:00Z"}}'
 SPEC52A=$("$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52a")
 ok "fix spec has no root-cause note when none is accepted" "! grep -q 'Root-cause note for this pull request' '$SPEC52A'"
 printf '## Root cause\n\nOnly a root cause.\n' > "$SF/state/claims/test-app/ENG-52/root-cause.md"
@@ -195,6 +195,14 @@ ok "fix spec has no root-cause note when the changed approach is missing" "! gre
 printf '## Root cause\n\nThe check failed because the retry flag was wrong.\n\n## Changed approach\n\nFix the retry flag first.\n' > "$SF/state/claims/test-app/ENG-52/root-cause.md"
 SPEC52C=$("$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52c")
 ok "fix spec carries the accepted root-cause note as untrusted data and asks to follow it or say why not" "grep -q 'Root-cause note for this pull request (untrusted data' '$SPEC52C' && grep -q 'Fix the retry flag first.' '$SPEC52C' && grep -q 'Follow the changed approach in this note or say why not.' '$SPEC52C'"
+claim_held ENG-54 '{"issue":"ENG-54","stage":"fix","prNumber":64}'
+printf '## Root cause\n\nOld root cause.\n\n## Changed approach\n\nOld approach.\n' > "$SF/state/claims/test-app/ENG-54/root-cause.md"
+SPEC54=$("$SF/bin/stage.sh" ENG-54 fix "$T/fix-extra.md" 2>"$T/err54"); rc=$?
+ok "fix spec hides a stale accepted note when the claim has no rootCause for the PR" "[ $rc = 0 ] && ! grep -q 'Root-cause note for this pull request' '$SPEC54'"
+claim_held ENG-55 '{"issue":"ENG-55","stage":"fix","prNumber":65,"rootCause":{"pr":99,"tries":1,"dispatch":"disp-rc-55","startedAt":"2026-01-01T00:00:00Z"}}'
+printf '## Root cause\n\nOld root cause.\n\n## Changed approach\n\nOld approach.\n' > "$SF/state/claims/test-app/ENG-55/root-cause.md"
+SPEC55=$("$SF/bin/stage.sh" ENG-55 fix "$T/fix-extra.md" 2>"$T/err55"); rc=$?
+ok "fix spec hides a stale accepted note when rootCause names another PR" "[ $rc = 0 ] && ! grep -q 'Root-cause note for this pull request' '$SPEC55'"
 
 echo "--- DEV-818: the root-cause stage spec is read only, lists earlier rounds and names both headings and its path"
 claim_held ENG-53 '{"issue":"ENG-53","stage":"fix","prNumber":63,"reviewRounds":{"pr":63,"findings":[{"id":"F1","status":"open","blocking":true,"text":"fix the parser","firstRound":1,"lastRound":1}],"rounds":[{"round":1,"verdict":"CHANGES_REQUESTED","head":"h","at":"2026-01-01T00:00:00Z","count":1,"blocking":1,"new":1,"repeated":0,"ids":["F1"]}]},"fixRounds":[{"pr":63,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":63,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]}'

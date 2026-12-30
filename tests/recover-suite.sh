@@ -1724,10 +1724,11 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 "$SFT/bin/claimctl.sh" set-json ENG-1 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"}]'
 "$SFT/bin/claimctl.sh" set-json ENG-1 rootCause '{"pr":5,"tries":1,"dispatch":"disp-rc-1","startedAt":"2026-01-01T00:00:00Z"}'
+printf '## Root cause\n\nStale.\n\n## Changed approach\n\nStale.\n' > "$SFT/state/claims/test-app/ENG-1/root-cause.md"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-handback-818" 2>&1; rc=$?
-ok "an owner hand-back clears fixRounds and rootCause along with the owner ask fields" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
+ok "an owner hand-back clears fixRounds, rootCause and the accepted note along with the owner ask fields" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && [ ! -e '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

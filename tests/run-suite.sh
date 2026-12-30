@@ -1147,9 +1147,11 @@ new_claim ENG-415
 F415="$SFT/state/claims/test-app/ENG-415/state.json"
 set_pr ENG-415 5
 "$SFT/bin/claimctl.sh" set-json ENG-415 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+printf '## Root cause\n\nStale root cause.\n\n## Changed approach\n\nStale approach.\n' > "$SFT/state/claims/test-app/ENG-415/root-cause.md"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_DISPATCH_ID=disp-rc-a "$SFT/bin/run.sh" ENG-415 fix stub/a > "$T/run415-1.out" 2>&1 || rc=$?
 ok "DEV-818 retry: the first root-cause start exits 8 with rootCause tries 1" "[ $rc = 8 ] && jq -e '.rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-a\"' '$F415' >/dev/null"
+ok "DEV-818 due: the first root-cause start deletes a stale accepted root-cause note" "[ ! -e '$SFT/state/claims/test-app/ENG-415/root-cause.md' ]"
 printf '## Root cause\n\nSomething broke.\n\n## Changed approach\n\n   \n' > "$SFT/tmp/ENG-415-root-cause.md"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_SHOW_STATE=settled WORKER_SHOW_WORKER_STATE=succeeded WORKER_DISPATCH_ID=disp-rc-b "$SFT/bin/run.sh" ENG-415 fix stub/a > "$T/run415-2.out" 2>&1 || rc=$?

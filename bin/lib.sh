@@ -439,6 +439,7 @@ handback_check() { # KEY FILE DRY
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
       rm -rf "$(dirname "$file")/pending-updates"
+      rm -f "$(dirname "$file")/root-cause.md"
       log "$key" handback "resumed: handed back by the owner (needs-human removed), attempts reset to 0"
       return 0
     fi

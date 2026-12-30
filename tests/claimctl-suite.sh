@@ -697,10 +697,11 @@ ok "set-stage root-cause writes stage fix and dispatchStage root-cause" "jq -e '
 ok "set-stage root-cause clears the startInProgress mark" "jq -e 'has(\"startInProgress\")|not' '$(state ENG-60)' >/dev/null"
 "$SFT/bin/claimctl.sh" set-json ENG-60 fixRounds '[{"pr":5,"cause":"failed_check","head":"h1","dispatch":"d1","at":"2026-01-01T00:00:00Z"}]'
 "$SFT/bin/claimctl.sh" set-json ENG-60 rootCause '{"pr":5,"tries":1,"dispatch":"disp-rc-1","startedAt":"2026-01-01T00:00:00Z"}'
+printf '## Root cause\n\nStale.\n\n## Changed approach\n\nStale.\n' > "$SFT/state/claims/test-app/ENG-60/root-cause.md"
 "$SFT/bin/claimctl.sh" release ENG-60 released "factory release for test"
 export WORKER_SHOW_MODE=settled-reclaimable
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-60 > "$T/log/reclaim-60" 2>&1 || rc=$?
 ok "re-claim after an owner ask exits 0" "[ $rc = 0 ]"
-ok "the re-claim reset deletes fixRounds and rootCause" "jq -e '.stage==\"claimed\" and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"factoryReleaseReason\")|not)' '$(state ENG-60)' >/dev/null"
+ok "the re-claim reset deletes fixRounds, rootCause and the accepted note" "jq -e '.stage==\"claimed\" and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"factoryReleaseReason\")|not)' '$(state ENG-60)' >/dev/null && [ ! -e '$SFT/state/claims/test-app/ENG-60/root-cause.md' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

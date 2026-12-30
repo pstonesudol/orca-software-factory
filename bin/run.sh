@@ -214,7 +214,7 @@ if [ "$S" = fix ]; then
     due)
       START_STAGE=root-cause
       clear_fix_start_update "$K"
-      rm -f "$TMP/$K-root-cause.md"
+      rm -f "$TMP/$K-root-cause.md" "$(claim_dir "$K")/root-cause.md"
       START_MODEL=$(policy '.models.escalation[0] // empty' 2>/dev/null) || START_MODEL=""
       if [ -z "$START_MODEL" ]; then
         echo "no models.escalation entry to start the root-cause step for $K" >&2

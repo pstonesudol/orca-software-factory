@@ -148,6 +148,7 @@ case $cmd in
                | (if $reset==1 then .attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0 | del(.clashCountedHead, .fixRounds, .rootCause) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
               [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
               [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
+              [ "$RESET" = 1 ] && rm -f "$D/root-cause.md"
               RC=0
             else
               rm -f "$F.tmp.$$"
