@@ -345,7 +345,7 @@ job_main() {
         if [ "$LAST_RC" = 0 ]; then
           seq=$((seq+1)); local namef="$work/projects.out"
           local projects_list
-          projects_list=$("$SF/bin/projects.sh" 2>&1); local prc=$?
+          projects_list=$(bash -c 'POL=$1; SF=$2; . "$2/bin/projects.sh" 2>/dev/null; projects' _ "$P" "$SF" 2>&1); local prc=$?
           printf '%s\n' "$projects_list" > "$namef"
           record_output projects.sh "$prc" "$namef"
           if [ "$prc" = 0 ]; then
