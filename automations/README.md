@@ -35,9 +35,18 @@ The four scheduled sweeps (health, idea, intake and score summary) were created 
 - Intake sweep: `orca automations edit <id> --trigger "*/10 * * * *"`
 - Health sweep: `orca automations edit <id> --trigger "*/30 * * * *"`
 
-The health, idea and intake sweep prompts are unchanged. The GitLab webhook prompt changed to say the health sweep runs every 30 minutes and that a merge request action `merge` follows the post-merge steps, so an existing GitLab webhook automation needs its prompt updated too:
+The health, idea and intake sweep prompts were unchanged by the cadence change. The GitLab webhook prompt changed to say the health sweep runs every 30 minutes and that a merge request action `merge` follows the post-merge steps, so an existing GitLab webhook automation needs its prompt updated too:
 
 `orca automations edit <id> --prompt "$(cat prompts/event-gitlab-webhook.txt)"`
+
+## Updating prompts on a live automation
+
+An install or upgrade updates the prompt files under `prompts/` but not the automations that are already running.
+Find each automation id with `orca automations list`, then run this from `~/.orca/software-factory/` for every live sweep and event automation, using the matching file name under `prompts/` for each one:
+
+`orca automations edit <id> --prompt "$(cat prompts/<file>.txt)"`
+
+That covers the approval, health, idea, intake and score summary sweeps and the CI failed, GitLab webhook, issue created, issue moved, pr merged and review comment event automations.
 
 Authored by AI
 

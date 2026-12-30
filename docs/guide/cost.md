@@ -18,3 +18,12 @@ Environment settings are `FACTORY_STATUS_ORCA_TIMEOUT` (default 8 seconds), `FAC
 `bin/sweep-report.sh [--days N] [--since DATE --until DATE] [--json]` is read only and prints Factory Lead sessions and tokens per day for Claude and OpenCode plus `sweep_run` outcomes from `logs/factory.jsonl`.
 It selects only counters, dates and identifiers, never message text, and it counts one Claude message per message id; a missing source prints `not reported`, never 0.
 Use `--since 2026-12-22 --until 2026-12-28` for the before figure and compare it with a later week after the script-first sweeps are live.
+
+## Memory size
+
+The Factory Lead `MEMORY.md` file loads into every session, so its size is paid on every run.
+Keep it within 20 KB (20480 bytes) and move existing history to files under `memory/` that are read only when needed; new run results from sweeps go to the factory log, not to memory.
+`bin/memory-size.sh` is read only and prints one line for each Factory Lead folder that has a `MEMORY.md`, either `Factory Lead memory is <n> bytes, within the 20 KB limit: <path>` or `Factory Lead memory is over the 20 KB limit: <n> bytes in <path>; move existing history to files under memory/ and remove lines with orca bot memory forget`.
+It exits 0 when nothing is over the limit, 1 when at least one file is over the limit (over lines are still printed, and a 2 wins over a 1) and 2 when it cannot check, with the reason on stderr.
+The health sweep runs the check and reports an oversized file without editing memory.
+It never wakes the sweep on its own: the health precheck is unchanged, so the next sweep that wakes for real work reports it.
