@@ -7,7 +7,7 @@ set -uo pipefail
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-context-size-suite.XXXXXX") || exit 2
 . "$D/tests/portable.sh" || exit 2
-trap 'rm -rf "$T"' EXIT
+trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 SCRIPT="$D/bin/context-size.sh"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
@@ -345,6 +345,35 @@ for bad in 0 1.5 '"200000"'; do
   rc=0; out=$(bash "$D/bin/validate-policy.sh" "$V/bad.json" --offline 2>&1) || rc=$?
   ok "validator fails on maxContextTokens $bad" "[ $rc = 1 ] && printf '%s' \"\$out\" | grep -q '^FAIL  limits.maxContextTokens, when present, is a whole number of at least 1$'"
 done
+
+# 17. Unreadable inputs are named, never silently skipped.
+CL_W="$CLAUDE/-worktrees/cl1.jsonl"
+chmod 000 "$CL_W"
+rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-worker-file.json" 2>/dev/null || rc=$?
+chmod 644 "$CL_W"
+ok "an unreadable Claude worker file makes claude partial and keeps readable workers" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"claude\")][0] | .status == \"partial\" and .message != null) and ([.workers[] | select(.dispatch == \"ctx_cl1\")][0] | .tokens == null and .over == null and .reason == \"source-unreadable\") and ([.workers[] | select(.dispatch == \"ctx_main\")][0].tokens == 1000)' '$T/unreadable-worker-file.json' >/dev/null"
+
+chmod 000 "$CLAUDE/-worktrees"
+rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-worker-dir.json" 2>/dev/null || rc=$?
+chmod 755 "$CLAUDE/-worktrees"
+ok "an unreadable Claude worker project folder makes claude partial and reports source-unreadable" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"claude\")][0] | .status == \"partial\" and .message != null) and ([.workers[] | select(.dispatch == \"ctx_cl1\")][0] | .tokens == null and .over == null and .reason == \"source-unreadable\")' '$T/unreadable-worker-dir.json' >/dev/null"
+
+chmod 000 "$CLAUDE/$LEAD_PROJ"
+rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-lead-dir.json" 2>/dev/null || rc=$?
+chmod 755 "$CLAUDE/$LEAD_PROJ"
+ok "an unreadable Claude Lead project folder makes claude partial and is named" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"claude\")][0] | .status == \"partial\" and .message != null) and ([.leads[] | select(.session == \"lead-cl\")] | length == 0) and ([.leads[] | select(.session == \"ses_lead_oc\")][0].tokens == 120000)' '$T/unreadable-lead-dir.json' >/dev/null"
+
+chmod 000 "$BOTS/factory-lead-2/bot.json"
+rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-bot.json" 2>/dev/null || rc=$?
+chmod 644 "$BOTS/factory-lead-2/bot.json"
+ok "an unreadable Lead bot.json makes both sources partial and is named" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.status == \"partial\" and .message != null)] | length == 2)' '$T/unreadable-bot.json' >/dev/null"
+
+chmod 000 "$LOG"
+rc=0; bash "$SCRIPT" --days 1 --json > "$T/unreadable-log.json" 2> "$T/unreadable-log.err" || rc=$?
+chmod 644 "$LOG"
+ok "an unreadable factory log exits 2 with an error" "[ $rc = 2 ] && grep -q 'factory log' '$T/unreadable-log.err'"
+rc=0; FACTORY_LOG="$T/no-such-log.jsonl" bash "$SCRIPT" --days 1 --json > "$T/missing-log.json" 2> "$T/missing-log.err" || rc=$?
+ok "a missing factory log exits 2 with an error" "[ $rc = 2 ] && grep -q 'factory log' '$T/missing-log.err'"
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

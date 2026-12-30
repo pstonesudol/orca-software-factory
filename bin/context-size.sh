@@ -74,26 +74,32 @@ write_status() { # STATUS MESSAGE FILE
 }
 
 # 1. Worker starts from the factory log.
-: > "$WORK/workers_in.jsonl"
-if [ -r "$LOG" ] && [ -f "$LOG" ]; then
-  jq -R -c --arg dispatch "$DISPATCH" --argjson cutoff "$CUTOFF" '
-    (fromjson? // empty) |
-    select(type == "object" and .event == "worker_start") |
-    select((.dispatch | type) == "string" and (.dispatch | length) > 0) |
-    (if (.model | type) == "string" then .model else "" end) as $model |
-    (if (.time | type) == "string" then
-       (try ((.time | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) catch null)
-     else null end) as $epoch |
-    select(if $dispatch != "" then .dispatch == $dispatch
-     else ($epoch != null and $epoch >= $cutoff) end) |
-    {dispatch: .dispatch,
-     issue: (if (.issue | type) == "string" then .issue else null end),
-     stage: (if (.stage | type) == "string" then .stage else null end),
-     model: (if $model == "" then null else $model end),
-     source: (if ($model | startswith("claude/")) then "claude" else "opencode" end),
-     start: $epoch}
-  ' "$LOG" > "$WORK/workers_in.jsonl" 2>/dev/null || { echo "context-size: cannot read the factory log" >&2; exit 2; }
+if [ ! -e "$LOG" ] && [ ! -L "$LOG" ]; then
+  echo "context-size: factory log is missing" >&2
+  exit 2
 fi
+if [ ! -f "$LOG" ] || [ ! -r "$LOG" ]; then
+  echo "context-size: factory log is not readable" >&2
+  exit 2
+fi
+: > "$WORK/workers_in.jsonl"
+jq -R -c --arg dispatch "$DISPATCH" --argjson cutoff "$CUTOFF" '
+  (fromjson? // empty) |
+  select(type == "object" and .event == "worker_start") |
+  select((.dispatch | type) == "string" and (.dispatch | length) > 0) |
+  (if (.model | type) == "string" then .model else "" end) as $model |
+  (if (.time | type) == "string" then
+     (try ((.time | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) catch null)
+   else null end) as $epoch |
+  select(if $dispatch != "" then .dispatch == $dispatch
+   else ($epoch != null and $epoch >= $cutoff) end) |
+  {dispatch: .dispatch,
+   issue: (if (.issue | type) == "string" then .issue else null end),
+   stage: (if (.stage | type) == "string" then .stage else null end),
+   model: (if $model == "" then null else $model end),
+   source: (if ($model | startswith("claude/")) then "claude" else "opencode" end),
+   start: $epoch}
+' "$LOG" > "$WORK/workers_in.jsonl" 2>/dev/null || { echo "context-size: cannot read the factory log" >&2; exit 2; }
 jq -s 'sort_by((.start // 0), .dispatch) | group_by(.dispatch) | map(max_by(.start // 0))' "$WORK/workers_in.jsonl" > "$WORK/workers_in.json"
 if [ -n "$DISPATCH" ] && [ "$(jq 'length' "$WORK/workers_in.json")" -eq 0 ]; then
   echo "context-size: dispatch id not found in the log: $DISPATCH" >&2
@@ -102,17 +108,36 @@ fi
 
 # 2. Factory Lead bot folders from bot.json files named Factory Lead.
 : > "$WORK/bots.jsonl"
-if [ -d "$BOTS" ] && [ -r "$BOTS" ] && [ -x "$BOTS" ]; then
-  for bf in "$BOTS"/*/bot.json; do
-    [ -f "$bf" ] && [ -r "$bf" ] || continue
-    name=$(jq -r 'if type == "object" and (.name | type) == "string" then .name else "" end' "$bf" 2>/dev/null) || continue
-    [ "$name" = "Factory Lead" ] || continue
-    dir=${bf%/bot.json}
-    bot=$(basename "$dir")
-    resolved=$(cd -P "$dir" 2>/dev/null && pwd -P) || resolved="$dir"
-    project=$(printf '%s' "$resolved" | sed 's/[^A-Za-z0-9]/-/g')
-    jq -cn --arg bot "$bot" --arg dir "$dir" --arg project "$project" '{bot:$bot,dir:$dir,project:$project}' >> "$WORK/bots.jsonl"
-  done
+BOTS_ERR=0
+if [ -e "$BOTS" ] || [ -L "$BOTS" ]; then
+  if [ ! -d "$BOTS" ] || [ ! -r "$BOTS" ] || [ ! -x "$BOTS" ]; then
+    BOTS_ERR=1
+  else
+    for bd in "$BOTS"/*; do
+      [ -e "$bd" ] || [ -L "$bd" ] || continue
+      [ -d "$bd" ] || continue
+      if [ ! -r "$bd" ] || [ ! -x "$bd" ]; then
+        BOTS_ERR=1
+        continue
+      fi
+      bf="$bd/bot.json"
+      [ -e "$bf" ] || [ -L "$bf" ] || continue
+      if [ ! -f "$bf" ] || [ ! -r "$bf" ]; then
+        BOTS_ERR=1
+        continue
+      fi
+      if ! name=$(jq -r 'if type == "object" and (.name | type) == "string" then .name else "" end' "$bf" 2>/dev/null); then
+        BOTS_ERR=1
+        continue
+      fi
+      [ "$name" = "Factory Lead" ] || continue
+      dir="$bd"
+      bot=$(basename "$dir")
+      resolved=$(cd -P "$dir" 2>/dev/null && pwd -P) || resolved="$dir"
+      project=$(printf '%s' "$resolved" | sed 's/[^A-Za-z0-9]/-/g')
+      jq -cn --arg bot "$bot" --arg dir "$dir" --arg project "$project" '{bot:$bot,dir:$dir,project:$project}' >> "$WORK/bots.jsonl"
+    done
+  fi
 fi
 jq -s 'unique_by(.dir)' "$WORK/bots.jsonl" > "$WORK/bots.json"
 
@@ -226,6 +251,9 @@ if [ "$OC_STATUS" != ok ] && [ "$OC_STATUS" != partial ]; then
   echo '[]' > "$WORK/oc_dispatch.json"
   echo '[]' > "$WORK/oc_steps.json"
 fi
+if [ "$BOTS_ERR" = 1 ] && [ "$OC_STATUS" = ok ]; then
+  OC_STATUS=partial; OC_MSG="a Factory Lead bot.json could not be read"
+fi
 write_status "$OC_STATUS" "$OC_MSG" "$WORK/oc_status.json"
 
 # 4. Claude Code files source.
@@ -239,6 +267,9 @@ if [ ! -e "$CLAUDE_DIR" ] && [ ! -L "$CLAUDE_DIR" ]; then
   CL_STATUS=missing; CL_MSG="claude projects folder is missing"
 elif [ ! -d "$CLAUDE_DIR" ] || [ ! -r "$CLAUDE_DIR" ] || [ ! -x "$CLAUDE_DIR" ]; then
   CL_STATUS=unreadable; CL_MSG="claude projects folder is not readable"
+fi
+if [ "$BOTS_ERR" = 1 ] && [ "$CL_STATUS" = ok ]; then
+  CL_STATUS=partial; CL_MSG="a Factory Lead bot.json could not be read"
 fi
 
 cat > "$WORK/claude_worker.jq" <<'JQ'
@@ -297,29 +328,37 @@ select($tok > 0) |
 JQ
 
 REF=""
-if [ "$CL_STATUS" = ok ] && [ -z "$DISPATCH" ]; then
-  REF="$WORK/cutoff.ref"
-  if touch_stamp=$(date -u -r "$((CUTOFF - 1))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$((CUTOFF - 1))" +%Y%m%d%H%M.%S 2>/dev/null); then
-    TZ=UTC0 touch -t "$touch_stamp" "$REF" 2>/dev/null || REF=""
-  else
-    REF=""
+if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
+  if [ -z "$DISPATCH" ]; then
+    REF="$WORK/cutoff.ref"
+    if touch_stamp=$(date -u -r "$((CUTOFF - 1))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$((CUTOFF - 1))" +%Y%m%d%H%M.%S 2>/dev/null); then
+      TZ=UTC0 touch -t "$touch_stamp" "$REF" 2>/dev/null || REF=""
+    else
+      REF=""
+    fi
   fi
 fi
 
-if [ "$CL_STATUS" = ok ]; then
+if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
   # Worker files that mention one of the target Claude dispatch ids.
   jq -r '.[] | select(.source == "claude") | .dispatch' "$WORK/workers_in.json" > "$WORK/claude_ids.txt" 2>/dev/null || : > "$WORK/claude_ids.txt"
   if [ -s "$WORK/claude_ids.txt" ]; then
     pattern=$(tr '\n' '|' < "$WORK/claude_ids.txt" | sed 's/|$//')
     : > "$WORK/cl_candidates.txt"
+    : > "$WORK/cl_find.err"
+    : > "$WORK/cl_grep.err"
     if [ -n "$REF" ]; then
-      find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -newer "$REF" -print0 2>/dev/null
+      find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -newer "$REF" -print0 2>"$WORK/cl_find.err"
     else
-      find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -print0 2>/dev/null
-    fi | LC_ALL=C xargs -0 grep -E -l -- "--dispatch-id ($pattern)" 2>/dev/null | grep -v '/subagents/' > "$WORK/cl_candidates.txt" || true
+      find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -print0 2>"$WORK/cl_find.err"
+    fi | LC_ALL=C xargs -0 grep -E -l -- "--dispatch-id ($pattern)" 2>"$WORK/cl_grep.err" | grep -v '/subagents/' > "$WORK/cl_candidates.txt"
+    if [ -s "$WORK/cl_find.err" ] || [ -s "$WORK/cl_grep.err" ]; then
+      CL_STATUS=partial; CL_MSG="some claude files could not be read"
+    fi
     if [ -s "$WORK/cl_candidates.txt" ]; then
-      tr '\n' '\0' < "$WORK/cl_candidates.txt" | xargs -0 -n 1 jq -R -c -f "$WORK/claude_worker.jq" > "$WORK/cl_raw.jsonl" 2>/dev/null
-      if [ $? -ne 0 ]; then
+      : > "$WORK/cl_jq.err"
+      tr '\n' '\0' < "$WORK/cl_candidates.txt" | xargs -0 -n 1 jq -R -c -f "$WORK/claude_worker.jq" > "$WORK/cl_raw.jsonl" 2>"$WORK/cl_jq.err"
+      if [ $? -ne 0 ] || [ -s "$WORK/cl_jq.err" ]; then
         CL_STATUS=partial; CL_MSG="some claude files could not be read"
       fi
       jq -c 'select(.kind == "dispatch") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_dispatch.jsonl" 2>/dev/null || : > "$WORK/cl_dispatch.jsonl"
@@ -333,13 +372,21 @@ if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
     while IFS=$'\t' read -r bot project; do
       [ -n "$bot" ] || continue
       projdir="$CLAUDE_DIR/$project"
-      [ -d "$projdir" ] && [ -r "$projdir" ] && [ -x "$projdir" ] || continue
-      if [ -n "$REF" ]; then
-        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -newer "$REF" -print0 2>/dev/null | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>/dev/null
-      else
-        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -print0 2>/dev/null | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>/dev/null
+      if [ ! -e "$projdir" ] && [ ! -L "$projdir" ]; then
+        continue
       fi
-      if [ $? -ne 0 ]; then
+      if [ ! -d "$projdir" ] || [ ! -r "$projdir" ] || [ ! -x "$projdir" ]; then
+        CL_STATUS=partial; CL_MSG="some claude files could not be read"
+        continue
+      fi
+      : > "$WORK/cl_lead_find.err"
+      : > "$WORK/cl_lead.err"
+      if [ -n "$REF" ]; then
+        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -newer "$REF" -print0 2>"$WORK/cl_lead_find.err" | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>"$WORK/cl_lead.err"
+      else
+        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -print0 2>"$WORK/cl_lead_find.err" | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>"$WORK/cl_lead.err"
+      fi
+      if [ $? -ne 0 ] || [ -s "$WORK/cl_lead_find.err" ] || [ -s "$WORK/cl_lead.err" ]; then
         CL_STATUS=partial; CL_MSG="some claude files could not be read"
       fi
     done < <(jq -r '.[] | [.bot, .project] | @tsv' "$WORK/bots.json" 2>/dev/null)
@@ -376,20 +423,22 @@ def measure_dispatch($id; $owned; $limit):
         at: ($best.time | iso), over: ($best.tokens >= $limit)}
   end;
 def worker_row($w; $dispatches; $owned; $status; $limit):
+  def unmeasured($reason):
+    {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
+     tokens: null, peak: null, at: null, over: null, reason: $reason};
   if ($status.status == "missing" or $status.status == "unreadable") then
-    {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
-     tokens: null, peak: null, at: null, over: null, reason: "source-unreadable"}
+    unmeasured("source-unreadable")
   elif ([$dispatches[] | select(.dispatch == $w.dispatch)] | length) == 0 then
-    {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
-     tokens: null, peak: null, at: null, over: null, reason: "no-session"}
+    if $status.status == "partial" then unmeasured("source-unreadable") else unmeasured("no-session") end
   else
     measure_dispatch($w.dispatch; $owned; $limit) as $m |
     if $m.ok then
       {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
        tokens: $m.tokens, peak: $m.peak, at: $m.at, over: $m.over, reason: null}
+    elif $status.status == "partial" then
+      unmeasured("source-unreadable")
     else
-      {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
-       tokens: null, peak: null, at: null, over: null, reason: $m.reason}
+      unmeasured($m.reason)
     end
   end;
 def lead_rows($steps; $source; $limit):
