@@ -704,4 +704,29 @@ ok "INT while running: no ticket is left" "wait_for 5 no_tickets"
 FACTORY_SF="$SF" "$D/bin/with-check.sh" -- true >/dev/null 2>&1; rc=$?
 ok "INT while running: the freed place can be taken at once" "[ '$rc' = 0 ] && no_tickets"
 
+echo "--- a TERM-ignoring command through with-lock.sh e2e is stopped and the lock released"
+write_policy 1
+fresh_events terminore
+cat > "$T/bin/ignore-term-cmd" <<'EOF'
+#!/bin/bash
+trap '' TERM INT HUP
+printf '%s\n' "$$" > "$EVENTS/pid-IT"
+: > "$EVENTS/started-IT"
+while :; do sleep 0.05; done
+EOF
+chmod +x "$T/bin/ignore-term-cmd"
+set -m
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 \
+  "$D/bin/with-lock.sh" e2e -- "$T/bin/ignore-term-cmd" >/dev/null 2>"$EVENTS/it.err" &
+itpid=$!
+set +m
+printf '%s\n' "$itpid" >> "$T/bgpids"
+ok "TERM-ignoring e2e: the command starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-IT' && [ -d '$SF/state/locks/e2e' ]"
+itchild=$(cat "$EVENTS/pid-IT" 2>/dev/null || true)
+kill -TERM "$itpid" 2>/dev/null || true
+wait_bg "$itpid"; rc=$WAIT_RC
+ok "TERM-ignoring e2e: the outer wrapper exits 143" "[ '$rc' = 143 ]"
+ok "TERM-ignoring e2e: the command group is stopped before the outer grace ends" "wait_for 5 group_gone '$itchild'"
+ok "TERM-ignoring e2e: the e2e lock and all check tickets are released" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]

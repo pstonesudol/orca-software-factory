@@ -139,11 +139,13 @@ mark_starting() {
 }
 
 on_signal() { # EXIT_CODE
-  local code=$1 n=0
+  local code=$1 n=0 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} max_ticks
+  case "$wait_s" in ''|*[!0-9]*) wait_s=10;; esac
+  max_ticks=$((wait_s * 10))
   trap '' TERM INT HUP
   if [ -n "${CHILD_PID:-}" ]; then
     kill -TERM -- -"$CHILD_PID" 2>/dev/null || kill -TERM "$CHILD_PID" 2>/dev/null || true
-    while [ "$n" -lt 100 ]; do
+    while [ "$n" -lt "$max_ticks" ]; do
       kill -0 -- -"$CHILD_PID" 2>/dev/null || break
       sleep 0.1
       n=$((n + 1))

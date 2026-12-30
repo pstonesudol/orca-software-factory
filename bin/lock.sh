@@ -209,11 +209,15 @@ case $1 in
      release "$NAME" "pid$$" || true
    }
    on_lock_signal() { # SIGNAL EXIT_CODE
-     local signal=$1 code=$2 n=0
+     # Wait longer than a wrapped with-check.sh (10 seconds) before KILL, so with-check can
+     # KILL its own command group instead of being killed first and leaving the command running.
+     local signal=$1 code=$2 n=0 wait_s=${FACTORY_LOCK_SIGNAL_WAIT_SECONDS:-15} max_ticks
+     case "$wait_s" in ''|*[!0-9]*) wait_s=15;; esac
+     max_ticks=$((wait_s * 10))
      trap '' TERM INT HUP
      if [ -n "${CHILD_PID:-}" ]; then
        kill -"$signal" -- -"$CHILD_PID" 2>/dev/null || kill -"$signal" "$CHILD_PID" 2>/dev/null || true
-       while [ "$n" -lt 100 ]; do
+       while [ "$n" -lt "$max_ticks" ]; do
          kill -0 -- -"$CHILD_PID" 2>/dev/null || break
          sleep 0.1
          n=$((n + 1))
