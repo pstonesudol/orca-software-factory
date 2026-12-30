@@ -158,6 +158,64 @@ fi
 ok "the runner exits 143 after TERM while the suite child ignores TERM" '[ "$rc" = 143 ]'
 ok "the signal handler kills the TERM-ignoring child group" '[ "$sigterm_child_alive" = 0 ]'
 
+echo "--- TERM or INT during the process group lookup stops the suite and its child"
+wait_pid_gone() { # PIDFILE
+  local pidfile="$1" pid n
+  [ -f "$pidfile" ] || return 1
+  pid="$(cat "$pidfile")"
+  n=0
+  while [ "$n" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+startwindow_case() { # NAME SIGNAL EXPECTED_RC
+  local name="$1" sig="$2" expected_rc="$3" dir="$T/case-$1" rc n gone
+  mkdir -p "$dir/tests" "$dir/bin"
+  cat > "$dir/bin/ps" <<EOF
+#!/bin/bash
+touch "$dir/ps.called"
+sleep 1
+exec /bin/ps "\$@"
+EOF
+  chmod +x "$dir/bin/ps"
+  cat > "$dir/tests/astartwin-suite.sh" <<EOF
+#!/bin/bash
+echo \$\$ > "$dir/suite.pid"
+sleep 300 &
+echo \$! > "$dir/child.pid"
+wait
+EOF
+  printf 'astartwin-suite\t100\n' > "$dir/weights.tsv"
+  set -m
+  PATH="$dir/bin:$PATH" bash "$RUNNER" --shards 1 --jobs 1 --dir "$dir/tests" --weights "$dir/weights.tsv" --timeout 60 1 > "$dir/out" 2> "$dir/out.err" &
+  rpid=$!
+  set +m
+  n=0
+  while [ "$n" -lt 100 ] && [ ! -f "$dir/ps.called" ]; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  kill -"$sig" "$rpid" 2>/dev/null || true
+  rc=0
+  wait "$rpid" || rc=$?
+  ok "the ps stub marked the $sig process group lookup window" '[ -f "$dir/ps.called" ]'
+  ok "the runner exits $expected_rc after $sig during the process group lookup" '[ "$rc" = "$expected_rc" ]'
+  gone=0
+  wait_pid_gone "$dir/suite.pid" && gone=1
+  ok "the just-started suite process is gone after $sig during the lookup" '[ "$gone" = 1 ]'
+  gone=0
+  wait_pid_gone "$dir/child.pid" && gone=1
+  ok "the just-started suite child process is gone after $sig during the lookup" '[ "$gone" = 1 ]'
+}
+startwindow_case term TERM 143
+startwindow_case int INT 130
+
 echo "--- SIGINT is not ignored in a started suite"
 fx="$T/case-sig/tests"
 mkdir -p "$fx"

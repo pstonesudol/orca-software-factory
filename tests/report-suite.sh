@@ -128,6 +128,7 @@ ok "a non-allowlisted doctor finding is counted, not copied" "grep -qE '^- [0-9]
 ok "the report names the policy switches and limits" "grep -q '^enabled: false\$' '$T/base.md' && grep -q '^mode: hybrid\$' '$T/base.md' && grep -q '^merge.allowBotMerge: false\$' '$T/base.md' && grep -q '^limits.maxConcurrentImplementations: 1\$' '$T/base.md' && grep -q '^limits.maxHeldClaims: 10\$' '$T/base.md' && grep -q '^limits.stageTimeoutMinutes: ' '$T/base.md' && grep -q '^reconciliation.healthEveryMinutes: 60\$' '$T/base.md'"
 ok "the report names limits.maxClashRounds instead of counting it as unknown" "grep -q '^limits.maxClashRounds: 10\$' '$T/base.md' && ! grep -q '^unknown policy settings:' '$T/base.md'"
 ok "the report names limits.autoExtraReviewRounds: 0 instead of counting it as unknown" "grep -q '^limits.autoExtraReviewRounds: 0\$' '$T/base.md' && ! grep -q '^unknown policy settings:' '$T/base.md'"
+ok "the report names limits.maxContextTokens: 200000 instead of counting it as unknown" "grep -q '^limits.maxContextTokens: 200000\$' '$T/base.md' && ! grep -q '^unknown policy settings:' '$T/base.md'"
 ok "the report names the repository count and per-repository allowlisted fields only" "grep -q '^repositories: 1\$' '$T/base.md' && grep -q '^repository 1 forge: github\$' '$T/base.md' && grep -q '^repository 1 allowBotMerge: false\$' '$T/base.md' && grep -q '^repository 1 requiredCheckCount: 2\$' '$T/base.md' && grep -q '^repository 1 preMergeStatus: set\$' '$T/base.md' && grep -q '^repository 1 stages.skip: spec\$' '$T/base.md'"
 ok "stages.skip is emitted with known names" "grep -q '^stages.skip: triage\$' '$T/base.md' && grep -q '^stages.skip count: 1\$' '$T/base.md'"
 ok "models and ideas.models are emitted when safe" "grep -q '^models.developer: stub/model-a, stub/model-b\$' '$T/base.md' && grep -q '^ideas.models.design: stub/model-c, stub/model-d\$' '$T/base.md'"
@@ -757,5 +758,21 @@ printf '{"time":"%s","stage":"open-pr","result":"PR open FAILED: push rejected f
 rc=0; bash "$REPORT" --sf "$SF" --out "$T/propenedreal.md" > "$T/propenedreal.out" 2> "$T/propenedreal.err" || rc=$?
 ok "a real failure for the same repository is still listed as an error next to the ignored success line" "[ $rc = 0 ] && grep -q '^| $TS4 | open-pr | other |\$' '$T/propenedreal.md' && grep -q '^error entries in window: 1\$' '$T/propenedreal.md'"
 mv "$T/log.keep-propened" "$SF/logs/factory.jsonl" || exit 2
+
+echo "--- DEV-818: root-cause is a known stage and the new log lines are not errors"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-818"
+mkclaim ZZQ-16 root-cause impl ''
+TR1=$(utc_ago 5 M); TR2=$(utc_ago 4 M); TR3=$(utc_ago 3 M)
+{
+  printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-16","stage":"fix","result":"fix round recorded for PR 77","event":"fix_round","cause":"failed_check","pr":77,"dispatch":"d77"}\n' "$TR1"
+  printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-16","stage":"root-cause","result":"root-cause step recorded for PR 77","event":"root_cause","pr":77,"dispatch":"d78"}\n' "$TR2"
+  printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-16","stage":"remediate","result":"started the root-cause step for PR 77; no fix round charged"}\n' "$TR3"
+} > "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/rootcause.md" > "$T/rootcause.out" 2> "$T/rootcause.err" || rc=$?
+ok "report exits 0 with root-cause claims and new log lines" "[ $rc = 0 ] && [ -f '$T/rootcause.md' ]"
+ok "root-cause is a known claim stage in the report table" "grep -q '^| root-cause | impl | 1 | 0 |\$' '$T/rootcause.md'"
+ok "the new fix_round and root_cause log lines are not listed as errors" "grep -q '^error entries in window: 0\$' '$T/rootcause.md' && grep -q '^errors shown: 0\$' '$T/rootcause.md'"
+ok "no new log line appears in the recent error table" "! grep -q \"^| $TR1 |\" '$T/rootcause.md' && ! grep -q \"^| $TR2 |\" '$T/rootcause.md' && ! grep -q \"^| $TR3 |\" '$T/rootcause.md'"
+mv "$T/log.keep-818" "$SF/logs/factory.jsonl" || exit 2
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

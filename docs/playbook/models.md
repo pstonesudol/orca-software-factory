@@ -14,11 +14,12 @@ Each list is ordered primary first, then the fallback used on failure, rate limi
 | `code-reviewer` | Stage review and the Code Reviewer bot route | Reviews the git diff |
 | `pr-maintenance` | Stage fix | Fixes failing CI, review comments and conflicts |
 | `triage` | Stage triage and the Lightweight Triage bot | Screens tickets before any build |
-| `escalation` | The Complex Escalation bot and the two-failure escalation | Retries a stage once at the escalation model |
+| `escalation` | The Complex Escalation bot, the two-failure escalation and the root-cause step | Retries a stage once at the escalation model and runs the root-cause step after two non-conflict fix rounds |
 | `ideas.models.design` | Idea lane design pass | Follows the Architect list |
 | `ideas.models.criteria` | Idea lane criteria pass | Follows the Spec Validator list |
 
 A stage that fails twice escalates once to models.escalation; after that label the ticket needs-human, comment, release the claim and stop.
+The read-only root-cause step after two non-conflict fix rounds on a pull request also uses models.escalation; conflict rounds do not count.
 The Installer is a maintenance bot with no policy model key.
 A `claude/<model>` entry runs that stage worker in Claude Code itself with `--agent claude --model <model>`; every other id runs through OpenCode.
 When the first entry of a role list fails to start with a clear error, `bin/run.sh` logs it with its reason and tries the next entry; an unknown or timed out start logs and starts nothing else.

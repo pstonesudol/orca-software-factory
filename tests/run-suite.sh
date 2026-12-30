@@ -7,6 +7,7 @@ D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/log" "$T/hold"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+export FACTORY_DOCKER_TIMEOUT=1
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
@@ -17,14 +18,19 @@ case "$*" in
   "auth status") echo "Logged in"; exit 0;;
   "pr list "*)
     [ "${STUB_PR_LIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
+    if [ -n "${STUB_PR_LIST_JSON:-}" ]; then printf '%s\n' "$STUB_PR_LIST_JSON"; exit 0; fi
     [ -n "${STUB_PR_LIST_NUMBER:-}" ] && { printf '[{"number":%s,"state":"open"}]\n' "$STUB_PR_LIST_NUMBER"; exit 0; }
     printf '[]\n'; exit 0;;
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
   "api graphql"*)
     [ "${STUB_THREADS_FAIL:-0}" = 1 ] && exit 1
     case "$*" in
-      *"pageInfo{hasNextPage endCursor}"*)
-        printf '{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}\n'; exit 0;;
+      *"pageInfo{hasNextPage"*)
+        JQEXPR=""; prev=""
+        for a in "$@"; do [ "$prev" = "--jq" ] && JQEXPR="$a"; prev="$a"; done
+        RAW='{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":'"${STUB_THREADS_JSON:-[]}"'}}}}}'
+        if [ -n "$JQEXPR" ]; then printf '%s' "$RAW" | jq -c "$JQEXPR"; else printf '%s' "$RAW"; fi
+        exit 0;;
     esac
     echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
   "api "*"/pulls/"*"/reviews "*)
@@ -172,10 +178,20 @@ case "$1 $2" in
       echo '{"ok":true,"result":{"dispatchId":"disp-starting-1","taskId":"task-1","state":"starting"}}'
       exit 0
     fi
-    if [ -n "${WORKER_COST:-}" ]; then echo "{\"ok\":true,\"result\":{\"dispatchId\":\"disp-run-1\",\"usage\":{\"cost\":$WORKER_COST}}}"
-    else echo '{"ok":true,"result":{"dispatchId":"disp-run-1"}}'; fi;;
+    DISP_ID="${WORKER_DISPATCH_ID:-disp-run-1}"
+    if [ -n "${WORKER_COST:-}" ]; then echo "{\"ok\":true,\"result\":{\"dispatchId\":\"$DISP_ID\",\"usage\":{\"cost\":$WORKER_COST}}}"
+    else echo "{\"ok\":true,\"result\":{\"dispatchId\":\"$DISP_ID\"}}"; fi;;
   "orchestration worker-show")
-    if [ "${WORKER_SHOW_STATE:-running}" = "settled" ]; then echo '{"ok":true,"result":{"stage":"settled","agent":"claude"}}'
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    case " ${WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "simulated worker-show failure for $d" >&2; exit 1;; esac
+    case " ${WORKER_SHOW_GONE_IDS:-} " in *" $d "*) echo '{"ok":false,"error":{"code":"dispatch_not_found","message":"dispatch not found"}}'; exit 1;; esac
+    if [ "${WORKER_SHOW_STATE:-running}" = "settled" ]; then
+      if [ -n "${WORKER_SHOW_WORKER_STATE:-}" ]; then
+        printf '{"ok":true,"result":{"stage":"settled","agent":"claude","worker":{"state":"%s","stage":"settled"}}}\n' "$WORKER_SHOW_WORKER_STATE"
+      else
+        echo '{"ok":true,"result":{"stage":"settled","agent":"claude"}}'
+      fi
     else echo '{"ok":true,"result":{"stage":"running","agent":"claude"}}'; fi;;
   "orchestration worker-list")
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
@@ -985,7 +1001,7 @@ eligible_review_record "$F249" 4
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-249 fix stub/a > "$T/run249.out" 2>&1 || rc=$?
 ok "DEV-759 F2: with the key missing or 0 a run.sh fix start stays real and nothing changes" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F249' >/dev/null"
-ok "DEV-759 F1: with the key missing or 0 run.sh makes no extra forge calls" "! grep -q 'mergeStateStatus,mergeable\\|statusCheckRollup\\|/reviews \\|pr diff\\|--json labels' '$STUB_LOG'"
+ok "DEV-759 F1: with the key missing or 0 run.sh reads the fix-open snapshot for the cause and starts no extra review round" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.fixRounds[-1].cause==\"review_finding\" and (.extraReviewRounds // 0)==0' '$F249' >/dev/null && ! grep -q 'pr diff' '$STUB_LOG'"
 
 echo "--- DEV-759 F1: a hand-started fix is an extra review round only when the review is the only blocker"
 jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
@@ -1111,5 +1127,187 @@ rm -f "$SFT/tmp/ENG-264-review-rounds-question.md"
 rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SFT/bin/run.sh" ENG-264 fix stub/a > "$T/run264.out" 2>&1 || rc=$?
 ok "DEV-759 budget ENG-264: another real blocker at 6 of 6 keeps its normal real counting" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .attempts==1 and .extraReviewRounds==6 and (.reviewRounds.stop // false)==false' '$F264' >/dev/null && [ ! -e '$SFT/tmp/ENG-264-review-rounds-question.md' ]"
 cp "$T/pol.before-f2" "$SFT/intake-policy.json"
+
+echo "--- DEV-818: fix round causes, all open items in the spec, and the root-cause step"
+cp "$SFT/intake-policy.json" "$T/pol.before-818"
+jq '.models.escalation=["esc/a","esc/b"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+set_pr() { "$SFT/bin/claimctl.sh" set-field "$1" prNumber "$2"; }
+run_cause_case() { # KEY EXPECTED ENV...
+  local k=$1 want=$2 f; shift 2
+  new_claim "$k"
+  f="$SFT/state/claims/test-app/$k/state.json"
+  set_pr "$k" 5
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  local rc=0
+  env "$@" "$SFT/bin/run.sh" "$k" fix stub/a > "$T/run-$k.out" 2>&1 || rc=$?
+  ok "$k cause $want: exits 0 and records one round with cause, pr, head and dispatch" "[ $rc = 0 ] && jq -e --arg c '$want' --argjson pr 5 '.stage==\"fix\" and (.fixRounds|length)==1 and .fixRounds[0].cause==\$c and .fixRounds[0].pr==\$pr and .fixRounds[0].head==\"def456\" and .fixRounds[0].dispatch==\"disp-run-1\"' '$f' >/dev/null"
+  ok "$k cause $want: logs one neutral fix_round line with cause, pr and dispatch" "jq -se --arg c '$want' 'map(select(.event==\"fix_round\")) as \$l | (\$l|length)==1 and \$l[0].cause==\$c and \$l[0].pr==5 and \$l[0].dispatch==\"disp-run-1\" and \$l[0].result==\"fix round recorded for PR 5\"' '$SFT/logs/factory.jsonl' >/dev/null"
+}
+run_cause_case ENG-401 failed_check STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]'
+run_cause_case ENG-402 review_finding STUB_UNRESOLVED_THREADS=1
+run_cause_case ENG-403 conflict STUB_MERGEABLE=conflict
+run_cause_case ENG-404 unknown STUB_MERGEABLE_FAIL=1
+run_cause_case ENG-420 unknown STUB_MERGEABLE=unknown
+run_cause_case ENG-405 restart
+run_cause_case ENG-406 failed_check STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_MERGEABLE=conflict STUB_UNRESOLVED_THREADS=1
+run_cause_case ENG-407 review_finding STUB_MERGEABLE=conflict STUB_UNRESOLVED_THREADS=1
+
+new_claim ENG-408
+F408="$SFT/state/claims/test-app/ENG-408/state.json"
+set_pr ENG-408 5
+"$SFT/bin/claimctl.sh" set-json ENG-408 fixStartPending '{"roundKind":"clash","attemptsDelta":1}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_MERGEABLE=conflict STUB_UNRESOLVED_THREADS=1 "$SFT/bin/run.sh" ENG-408 fix stub/a > "$T/run408.out" 2>&1 || rc=$?
+ok "clash precedence: a clash fixStartPending records cause conflict over failed_check, review_finding and conflict" "[ $rc = 0 ] && [ \$(jq '[.fixRounds[] | select(.cause==\"conflict\")] | length' '$F408') = 1 ] && jq -e '(.fixRounds|length)==1 and .fixRounds[0].cause==\"conflict\"' '$F408' >/dev/null && jq -se 'map(select(.event==\"fix_round\" and .cause==\"conflict\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+new_claim ENG-409
+F409="$SFT/state/claims/test-app/ENG-409/state.json"
+set_pr ENG-409 5
+"$SFT/bin/claimctl.sh" set-json ENG-409 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"old-disp-818","at":"2026-01-01T00:00:00Z"}]'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_STATE=settled WORKER_SHOW_WORKER_STATE=failed STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SFT/bin/run.sh" ENG-409 fix stub/a > "$T/run409.out" 2>&1 || rc=$?
+ok "restart precedence: a settled-without-success last round on the same head records cause restart over failed_check" "[ $rc = 0 ] && jq -e '(.fixRounds|length)==2 and .fixRounds[1].cause==\"restart\" and .fixRounds[1].dispatch==\"disp-run-1\"' '$F409' >/dev/null && jq -se 'map(select(.event==\"fix_round\" and .cause==\"restart\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+new_claim ENG-410
+F410="$SFT/state/claims/test-app/ENG-410/state.json"
+set_pr ENG-410 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="stub/a" "$SFT/bin/run.sh" ENG-410 fix stub/a > "$T/run410.out" 2>&1 || rc=$?
+ok "an unknown start with a dispatch exits 7 and records one fix round once" "[ $rc = 7 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-unknown-1\" and (.fixRounds|length)==1 and .fixRounds[0].cause==\"failed_check\" and .fixRounds[0].dispatch==\"disp-unknown-1\"' '$F410' >/dev/null && jq -se 'map(select(.event==\"fix_round\" and .dispatch==\"disp-unknown-1\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+new_claim ENG-411
+F411="$SFT/state/claims/test-app/ENG-411/state.json"
+set_pr ENG-411 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-411 fix stub/a > "$T/run411.out" 2>&1 || rc=$?
+ok "an unknown start without a dispatch exits 7, keeps the mark and records no round yet" "[ $rc = 7 ] && jq -e '.startInProgress.stage==\"fix\" and .startInProgress.cause==\"failed_check\" and .startInProgress.pr==5 and (has(\"fixRounds\")|not)' '$F411' >/dev/null && ! grep -q '\"event\":\"fix_round\"' '$SFT/logs/factory.jsonl'"
+WT411="$HOME/orca/workspaces/test-app/eng-411-wt"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT411}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-adopt-818"}],scope:{source:"all"},nextCursor:null}}')"
+rc=0; STUB_WORKER_LIST="$STUB_WORKER_LIST" "$SFT/bin/run.sh" ENG-411 fix stub/a > "$T/run411-adopt.out" 2>&1 || rc=$?
+ok "a later adoption records the fix round once from the mark and starts no worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-818\" and (.fixRounds|length)==1 and .fixRounds[0].dispatch==\"disp-adopt-818\" and .fixRounds[0].cause==\"failed_check\" and .fixRounds[0].pr==5' '$F411' >/dev/null && jq -se 'map(select(.event==\"fix_round\" and .dispatch==\"disp-adopt-818\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+new_claim ENG-423
+F423="$SFT/state/claims/test-app/ENG-423/state.json"
+WT423="$HOME/orca/workspaces/test-app/eng-423-wt"
+"$SFT/bin/claimctl.sh" set-json ENG-423 startInProgress "$(jq -nc --arg w "$WT423" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-423-1",pr:5,cause:"failed_check",head:"def456"}')"
+"$SFT/bin/claimctl.sh" set-field ENG-423 factoryReleaseReason "stage fix made no progress"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT423}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-rc-adopt-f11"}],scope:{source:"all"},nextCursor:null}}')"
+rc=0; STUB_WORKER_LIST="$STUB_WORKER_LIST" "$SFT/bin/run.sh" ENG-423 fix stub/a > "$T/run423-adopt.out" 2>&1 || rc=$?
+ok "DEV-818 F11: a live root-cause adoption in run.sh keeps factoryReleaseReason and records the root-cause try" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt-f11\" and .factoryReleaseReason==\"stage fix made no progress\" and .rootCause.dispatch==\"disp-rc-adopt-f11\" and (has(\"startInProgress\")|not)' '$F423' >/dev/null"
+
+new_claim ENG-412
+F412="$SFT/state/claims/test-app/ENG-412/state.json"
+set_pr ENG-412 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-412 fix stub/a > "$T/run412.out" 2>&1 || rc=$?
+ok "a failed start records no fix round and no fix_round line" "[ $rc = 1 ] && jq -e '((.fixRounds // []) | length)==0' '$F412' >/dev/null && ! grep -q '\"event\":\"fix_round\"' '$SFT/logs/factory.jsonl'"
+
+new_claim ENG-413
+F413="$SFT/state/claims/test-app/ENG-413/state.json"
+set_pr ENG-413 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_DISPATCH_ID=disp-fix-1 "$SFT/bin/run.sh" ENG-413 fix stub/a > "$T/run413-1.out" 2>&1 || rc=$?
+ok "DEV-818 rounds: round 1 starts a fix worker and records one round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '(.fixRounds|length)==1 and .fixRounds[0].dispatch==\"disp-fix-1\"' '$F413' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_DISPATCH_ID=disp-fix-2 "$SFT/bin/run.sh" ENG-413 fix stub/a > "$T/run413-2.out" 2>&1 || rc=$?
+ok "DEV-818 rounds: round 2 starts a fix worker and records a second round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '(.fixRounds|length)==2 and .fixRounds[1].dispatch==\"disp-fix-2\"' '$F413' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_DISPATCH_ID=disp-rc-1 "$SFT/bin/run.sh" ENG-413 fix stub/a > "$T/run413-3.out" 2>&1 || rc=$?
+ok "DEV-818 rounds: the next start uses the first models.escalation model, starts stage root-cause and exits 8" "[ $rc = 8 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration worker-start .* --model esc/a ' '$STUB_LOG' && jq -se 'map(select(.event==\"worker_start\" and .stage==\"root-cause\" and .model==\"esc/a\" and .dispatch==\"disp-rc-1\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "DEV-818 rounds: the root-cause start writes stage fix and dispatchStage root-cause, sets rootCause and records no fix round" "jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-1\" and .rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-1\" and (.fixRounds|length)==2 and (has(\"startInProgress\")|not)' '$F413' >/dev/null && jq -se 'map(select(.event==\"root_cause\" and .dispatch==\"disp-rc-1\" and .pr==5)) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+printf '## Root cause\n\nThe retry flag was wrong.\n\n## Changed approach\n\nFix the retry flag before the loop.\n' > "$SFT/tmp/ENG-413-root-cause.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_STATE=settled WORKER_SHOW_WORKER_STATE=succeeded WORKER_DISPATCH_ID=disp-fix-3 "$SFT/bin/run.sh" ENG-413 fix stub/a > "$T/run413-4.out" 2>&1 || rc=$?
+ok "DEV-818 note: with a valid note the next start is a fix worker, not root-cause" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration worker-start .* --model stub/a ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"fix\" and .dispatchId==\"disp-fix-3\" and (.fixRounds|length)==3 and .fixRounds[2].dispatch==\"disp-fix-3\"' '$F413' >/dev/null"
+ok "DEV-818 note: the accepted note is copied to the claim directory and the fix spec carries it" "[ -f '$SFT/state/claims/test-app/ENG-413/root-cause.md' ] && cmp -s '$SFT/state/claims/test-app/ENG-413/root-cause.md' '$SFT/tmp/ENG-413-root-cause.md' && grep -q 'Fix the retry flag before the loop.' '$SFT/tmp/ENG-413-fix.md' && grep -q 'Follow the changed approach in this note or say why not.' '$SFT/tmp/ENG-413-fix.md'"
+
+new_claim ENG-414
+F414="$SFT/state/claims/test-app/ENG-414/state.json"
+set_pr ENG-414 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_MERGEABLE=conflict WORKER_DISPATCH_ID=disp-c1 "$SFT/bin/run.sh" ENG-414 fix stub/a > "$T/run414-1.out" 2>&1 || rc=$?
+rc2=0; STUB_MERGEABLE=conflict WORKER_DISPATCH_ID=disp-c2 "$SFT/bin/run.sh" ENG-414 fix stub/a > "$T/run414-2.out" 2>&1 || rc2=$?
+ok "DEV-818 conflict rounds: two conflict rounds start fix workers and record cause conflict" "[ $rc = 0 ] && [ $rc2 = 0 ] && jq -e '(.fixRounds|length)==2 and .fixRounds[0].cause==\"conflict\" and .fixRounds[1].cause==\"conflict\"' '$F414' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' WORKER_DISPATCH_ID=disp-r1 "$SFT/bin/run.sh" ENG-414 fix stub/a > "$T/run414-3.out" 2>&1 || rc=$?
+ok "DEV-818 conflict rounds: one real round after two conflict rounds still starts a fix worker" "[ $rc = 0 ] && jq -e '(.fixRounds|length)==3 and .fixRounds[2].cause==\"failed_check\"' '$F414' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' WORKER_DISPATCH_ID=disp-r2 "$SFT/bin/run.sh" ENG-414 fix stub/a > "$T/run414-4.out" 2>&1 || rc=$?
+ok "DEV-818 conflict rounds: conflict rounds do not count toward the two, so the next non-conflict start is a fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration worker-start .* --model stub/a ' '$STUB_LOG' && jq -e '(has(\"rootCause\")|not) and (.fixRounds|length)==4' '$F414' >/dev/null && ! grep -q '\"event\":\"root_cause\"' '$SFT/logs/factory.jsonl'"
+
+new_claim ENG-415
+F415="$SFT/state/claims/test-app/ENG-415/state.json"
+set_pr ENG-415 5
+"$SFT/bin/claimctl.sh" set-json ENG-415 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+printf '## Root cause\n\nStale root cause.\n\n## Changed approach\n\nStale approach.\n' > "$SFT/state/claims/test-app/ENG-415/root-cause.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_DISPATCH_ID=disp-rc-a "$SFT/bin/run.sh" ENG-415 fix stub/a > "$T/run415-1.out" 2>&1 || rc=$?
+ok "DEV-818 retry: the first root-cause start exits 8 with rootCause tries 1" "[ $rc = 8 ] && jq -e '.rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-a\"' '$F415' >/dev/null"
+ok "DEV-818 due: the first root-cause start deletes a stale accepted root-cause note" "[ ! -e '$SFT/state/claims/test-app/ENG-415/root-cause.md' ]"
+printf '## Root cause\n\nSomething broke.\n\n## Changed approach\n\n   \n' > "$SFT/tmp/ENG-415-root-cause.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_STATE=settled WORKER_SHOW_WORKER_STATE=succeeded WORKER_DISPATCH_ID=disp-rc-b "$SFT/bin/run.sh" ENG-415 fix stub/a > "$T/run415-2.out" 2>&1 || rc=$?
+ok "DEV-818 retry: a half-empty note retries the root-cause step once and deletes the old note" "[ $rc = 8 ] && jq -e '.rootCause.tries==2 and .rootCause.dispatch==\"disp-rc-b\" and (.fixRounds|length)==2' '$F415' >/dev/null && [ ! -e '$SFT/tmp/ENG-415-root-cause.md' ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_STATE=settled WORKER_SHOW_WORKER_STATE=succeeded WORKER_DISPATCH_ID=disp-fix-never "$SFT/bin/run.sh" ENG-415 fix stub/a > "$T/run415-3.out" 2>&1 || rc=$?
+ok "DEV-818 retry: a missing note on the second try exits 9, starts no worker and gives the reason" "[ $rc = 9 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'ended twice without a written note' '$T/run415-3.out' && jq -e '.rootCause.tries==2 and (.fixRounds|length)==2' '$F415' >/dev/null"
+
+new_claim ENG-416
+F416="$SFT/state/claims/test-app/ENG-416/state.json"
+set_pr ENG-416 5
+"$SFT/bin/claimctl.sh" set-json ENG-416 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+"$SFT/bin/claimctl.sh" set-json ENG-416 rootCause '{"pr":5,"tries":1,"dispatch":"disp-rc-live","startedAt":"2026-01-01T00:00:00Z"}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_STATE=running "$SFT/bin/run.sh" ENG-416 fix stub/a > "$T/run416.out" 2>&1 || rc=$?
+ok "DEV-818 busy: a running root-cause worker gives exit 5 and starts nothing" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'claim busy' '$T/run416.out' && jq -e '(.fixRounds|length)==2 and .rootCause.tries==1' '$F416' >/dev/null"
+
+new_claim ENG-417
+F417="$SFT/state/claims/test-app/ENG-417/state.json"
+set_pr ENG-417 5
+"$SFT/bin/claimctl.sh" set-json ENG-417 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+"$SFT/bin/claimctl.sh" set-json ENG-417 rootCause '{"pr":5,"tries":1,"dispatch":"disp-rc-bad","startedAt":"2026-01-01T00:00:00Z"}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_FAIL_IDS="disp-rc-bad" "$SFT/bin/run.sh" ENG-417 fix stub/a > "$T/run417.out" 2>&1 || rc=$?
+ok "DEV-818 busy: an unreadable root-cause worker gives exit 5 and starts nothing" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'claim busy' '$T/run417.out' && jq -e '(.fixRounds|length)==2 and .rootCause.tries==1' '$F417' >/dev/null"
+
+new_claim ENG-418
+F418="$SFT/state/claims/test-app/ENG-418/state.json"
+set_pr ENG-418 5
+"$SFT/bin/claimctl.sh" set-json ENG-418 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+"$SFT/bin/claimctl.sh" set-json ENG-418 rootCause '{"pr":4,"tries":1,"dispatch":"disp-old-rc","startedAt":"2026-01-01T00:00:00Z"}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_DISPATCH_ID=disp-rc-new "$SFT/bin/run.sh" ENG-418 fix stub/a > "$T/run418-1.out" 2>&1 || rc=$?
+ok "DEV-818 F3: a root-cause try for another pull request resets tries to 1 for the new one" "[ $rc = 8 ] && jq -e '.rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-new\"' '$F418' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_STATE=settled WORKER_SHOW_WORKER_STATE=succeeded WORKER_DISPATCH_ID=disp-rc-new-2 "$SFT/bin/run.sh" ENG-418 fix stub/a > "$T/run418-2.out" 2>&1 || rc=$?
+ok "DEV-818 F3: a missing note after one try on the new pull request still starts the second try instead of failing" "[ $rc = 8 ] && jq -e '.rootCause.pr==5 and .rootCause.tries==2 and .rootCause.dispatch==\"disp-rc-new-2\"' '$F418' >/dev/null"
+
+new_claim ENG-419
+F419="$SFT/state/claims/test-app/ENG-419/state.json"
+set_pr ENG-419 5
+"$SFT/bin/claimctl.sh" set-json ENG-419 reviewRounds '{"pr":4,"findings":[{"id":"F9","status":"open","blocking":true}]}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-419 fix stub/a > "$T/run419.out" 2>&1 || rc=$?
+ok "DEV-818 F4: open findings recorded for another pull request do not make this round a review_finding" "[ $rc = 0 ] && jq -e '.fixRounds[0].cause==\"restart\"' '$F419' >/dev/null"
+
+new_claim ENG-421
+F421="$SFT/state/claims/test-app/ENG-421/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-421 reviewRounds '{"pr":4,"findings":[{"id":"F9","status":"open","blocking":true}]}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_PR_LIST_JSON='[{"number":5}]' STUB_UNRESOLVED_THREADS=1 "$SFT/bin/run.sh" ENG-421 fix stub/a > "$T/run421.out" 2>&1 || rc=$?
+ok "DEV-818 F8: run.sh uses the open pull request, not reviewRounds.pr, and records the round under it" "[ $rc = 0 ] && jq -e '.fixRounds[0].pr==5 and .fixRounds[0].cause==\"review_finding\" and .startInProgress==null' '$F421' >/dev/null && grep -q '^gh pr view 5 ' '$STUB_LOG' && ! grep -q '^gh pr view 4 ' '$STUB_LOG'"
+
+new_claim ENG-422
+F422="$SFT/state/claims/test-app/ENG-422/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-422 reviewRounds '{"pr":4,"findings":[]}'
+"$SFT/bin/claimctl.sh" set-json ENG-422 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_PR_LIST_JSON='[{"number":5}]' STUB_UNRESOLVED_THREADS=1 WORKER_DISPATCH_ID=disp-rc-5 "$SFT/bin/run.sh" ENG-422 fix stub/a > "$T/run422.out" 2>&1 || rc=$?
+ok "DEV-818 F8: with two rounds recorded for the open pull request, run.sh starts root-cause for it instead of the earlier PR" "[ $rc = 8 ] && jq -e '.rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-5\" and .dispatchStage==\"root-cause\"' '$F422' >/dev/null"
+
+cp "$T/pol.before-818" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

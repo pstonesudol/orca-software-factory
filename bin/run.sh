@@ -28,7 +28,9 @@
 # exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
 # dispatch is kept at the stage so it counts as an active claim); an exit of 128 or higher (killed by a signal) is
 # read by its callers as the same unknown start result, because run.sh died before it could report or record
-# anything; other nonzero = clear failure (no worker was started, retry next sweep).
+# anything; exit 8 the root-cause step was started (no fix worker started, no fix round charged); exit 9 the root-cause
+# step ended twice without a written note (no fix worker started; bin/remediate.sh asks the owner); other nonzero =
+# clear failure (no worker was started, retry next sweep).
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 HANDOVER_OWNER="${RUN_SH_LOCK_OWNER:-}"
@@ -83,27 +85,29 @@ if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true
   log "$K" "$S" "$RS_LINE"
   exit 6
 fi
+append_docker_note() { # SPEC_FILE STAGE_NAME
+  local spec=$1 logstage=$2 st
+  st=$("$SF/bin/docker-ok.sh" 2>/dev/null) || true
+  case $st in
+    hung|down|missing)
+      printf '%s\n' "Docker is not usable on this machine right now (the daemon is missing, stopped or hung), so do not run any docker command: it can hang and burn the whole stage. Use the local shellcheck and actionlint binaries instead, and note the docker-based checks as not run in your report." >> "$spec"
+      log "$K" "$logstage" "docker not usable, spec says skip docker";;
+    usable) ;;
+    "")
+      log "$K" "$logstage" "docker-ok probe failed or is missing, docker not checked";;
+    *)
+      log "$K" "$logstage" "docker-ok probe returned unexpected status: $st";;
+  esac
+}
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
-F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
+F=""
+if [ "$S" != fix ]; then
+  F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
+fi
+if [ "$S" = qa ]; then
+  append_docker_note "$F" "$S"
+fi
 RP_CLEARED=0
-case $S in
-  qa|fix)
-    st=$("$SF/bin/docker-ok.sh" 2>/dev/null) || true
-    case $st in
-      hung|down|missing)
-        printf '%s\n' "Docker is not usable on this machine right now (the daemon is missing, stopped or hung), so do not run any docker command: it can hang and burn the whole stage. Use the local shellcheck and actionlint binaries instead, and note the docker-based checks as not run in your report." >> "$F"
-        log "$K" "$S" "docker not usable, spec says skip docker";;
-      usable) ;;
-      "")
-        log "$K" "$S" "docker-ok probe failed or is missing, docker not checked";;
-      *)
-        log "$K" "$S" "docker-ok probe returned unexpected status: $st";;
-    esac;;
-esac
-CANDIDATES=()
-while IFS= read -r CAND; do
-  [ -n "$CAND" ] && CANDIDATES[${#CANDIDATES[@]}]="$CAND"
-done < <(model_candidates "$(stage_role "$S")" "$M")
 # Probe for a mark this same claim may already carry, before writing a fresh one: a manual or
 # Factory Lead retry run right after a killed run.sh, before the next sweep resolves it, must not
 # start a second worker. A live worker is adopted (recorded on the claim) and nothing is started;
@@ -114,8 +118,12 @@ case "$SF_START_PROBE" in
   live)
     echo "claim busy: $K (dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE)"
     log "$K" "$S" "claim busy: dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE start in progress, recorded on the claim"
+    ADOPT_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || ADOPT_RELEASE_REASON=""
     apply_fix_start_update "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"
     "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH" >/dev/null 2>&1 || true
+    if [ "$SF_START_PROBE_STAGE" = root-cause ] && [ -n "$ADOPT_RELEASE_REASON" ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$ADOPT_RELEASE_REASON" >/dev/null 2>&1 || true
+    fi
     exit 5;;
   unreadable)
     echo "claim busy: $K (a start is already in progress and Orca could not be read)"
@@ -156,7 +164,7 @@ if [ "$S" = fix ]; then
     J_AUTO=$(max_auto_extra_review_rounds 2>/dev/null) || J_AUTO=0
     [[ "$J_AUTO" =~ ^[0-9]+$ ]] || J_AUTO=0
     if [ "$J_AUTO" -gt 0 ]; then
-      J_PR=$(claim_pr_number "$J_F")
+      J_PR=$(fix_pr_number "$K" "$J_F")
       if [[ "$J_PR" =~ ^[0-9]+$ ]]; then
         if review_extra_round_eligible "$J_F" "$J_PR"; then
           if ! round_budget_ok "$J_F" review 0; then
@@ -200,7 +208,70 @@ restore_fix_proof() {
   fi
   FIX_PROOF_CHANGED=0
 }
+START_STAGE=$S
+START_MODEL=$M
+START_CAUSE=""
+START_PR=""
+START_HEAD=""
 if [ "$S" = fix ]; then
+  F_STATE="$(claim_dir "$K")/state.json"
+  FIX_PR=$(fix_pr_number "$K" "$F_STATE" 2>/dev/null || true)
+  START_PR=$FIX_PR
+  SNAP_FILE="$TMP/$K-start-snapshot.$$.json"
+  if [ -n "$START_PR" ]; then
+    ( fix_open_snapshot "$K" "$START_PR" ) > "$SNAP_FILE" 2>/dev/null || true
+  fi
+  if [ ! -s "$SNAP_FILE" ]; then
+    jq -n '{pr:null, findings:[], threads:null, change_requests:null, change_requests_blocked_by:null, mergeable:null, conflict:null, failed_checks:null, running_checks:null, head:null, unreadable:["pull_request"]}' > "$SNAP_FILE" 2>/dev/null || true
+  fi
+  START_CAUSE=$(fix_round_cause "$F_STATE" "$START_PR" "$SNAP_FILE")
+  START_HEAD=$(jq -r 'if (.head|type)=="string" then .head else empty end' "$SNAP_FILE" 2>/dev/null || true)
+  rm -f "$SNAP_FILE"
+  ROOT_STATE=$(root_cause_state "$F_STATE" "$START_PR" "$START_CAUSE")
+  case "$ROOT_STATE" in
+    busy)
+      echo "claim busy: $K (the root-cause step is still running or its status could not be read)"
+      log "$K" fix "claim busy: the root-cause step for PR ${START_PR:-none} is still running or could not be read"
+      exit 5;;
+    failed)
+      echo "root-cause step failed for $K: it ended twice without a written note; no fix worker started"
+      log "$K" fix "root-cause step failed for PR ${START_PR:-none}: it ended twice without a written note; no fix worker started"
+      exit 9;;
+    due)
+      START_STAGE=root-cause
+      clear_fix_start_update "$K"
+      rm -f "$TMP/$K-root-cause.md" "$(claim_dir "$K")/root-cause.md"
+      START_MODEL=$(policy '.models.escalation[0] // empty' 2>/dev/null) || START_MODEL=""
+      if [ -z "$START_MODEL" ]; then
+        echo "no models.escalation entry to start the root-cause step for $K" >&2
+        log "$K" fix "no models.escalation entry to start the root-cause step; starting no worker"
+        exit 1
+      fi
+      F=$("$SF/bin/stage.sh" "$K" root-cause "$X") || exit 1
+      ;;
+    ready)
+      START_STAGE=fix
+      ACC_NOTE="$(claim_dir "$K")/root-cause.md"
+      CAND_NOTE="$TMP/$K-root-cause.md"
+      if root_cause_note_valid "$CAND_NOTE"; then
+        if ! { cp "$CAND_NOTE" "$ACC_NOTE.tmp.$$" && mv "$ACC_NOTE.tmp.$$" "$ACC_NOTE"; }; then
+          rm -f "$ACC_NOTE.tmp.$$"
+          echo "could not accept the root-cause note for $K" >&2
+          log "$K" fix "could not copy the root-cause note into the claim directory, starting no worker"
+          exit 1
+        fi
+      fi
+      F=$("$SF/bin/stage.sh" "$K" fix "$X") || exit 1
+      append_docker_note "$F" fix
+      ;;
+    *)
+      START_STAGE=fix
+      F=$("$SF/bin/stage.sh" "$K" fix "$X") || exit 1
+      append_docker_note "$F" fix
+      ;;
+  esac
+fi
+if [ "$START_STAGE" = fix ]; then
   CLR_F="$(claim_dir "$K")/state.json"
   if [ -f "$CLR_F" ]; then
     if jq -e 'has("clashCountedHead")' "$CLR_F" >/dev/null 2>&1; then
@@ -238,10 +309,15 @@ if [ "$S" = fix ]; then
     fi
   fi
 fi
-if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" '{stage:$s,worktree:$w,at:$at,by:$by}')"; then
+START_MARK_JSON=$(jq -nc --arg s "$START_STAGE" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" --arg pr "$START_PR" --arg cause "$START_CAUSE" --arg head "$START_HEAD" '
+  {stage:$s,worktree:$w,at:$at,by:$by}
+  + (if $s == "fix" or $s == "root-cause" then
+       {cause:$cause, head:$head} + (if ($pr|test("^[0-9]+$")) then {pr:($pr|tonumber)} else {pr:null} end)
+     else {} end)')
+if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$START_MARK_JSON"; then
   restore_fix_proof
   echo "could not record a start mark for $K, starting no worker" >&2
-  log "$K" "$S" "could not record a start mark, starting no worker"
+  log "$K" "$START_STAGE" "could not record a start mark, starting no worker"
   exit 1
 fi
 # For a counted direct round (an eligible extra review round, or a normal real-problem round
@@ -251,7 +327,7 @@ fi
 # leaves it for the later adoption to apply once, and a proven failed start clears it and
 # charges nothing.
 RUN_DIRECT_FIX_PENDING=0
-if [ "$S" = fix ] && [ "$RUN_DIRECT_FIX_COUNT_ROUND" = 1 ]; then
+if [ "$START_STAGE" = fix ] && [ "$RUN_DIRECT_FIX_COUNT_ROUND" = 1 ]; then
   RUN_DIRECT_FIX_PENDING_JSON=$(jq -nc --arg k "$RUN_DIRECT_FIX_KIND" --arg pd "$RUN_DIRECT_FIX_PRIOR" '{roundKind:$k, attemptsDelta:1, priorDispatchId:$pd, staleReviewPending:false}')
   if ! "$SF/bin/claimctl.sh" set-json "$K" fixStartPending "$RUN_DIRECT_FIX_PENDING_JSON"; then
     restore_fix_proof
@@ -280,6 +356,10 @@ if [ "$S" = review ] && [ -f "$CS" ] && [ -n "$(jq -r '.reviewPostedHead // empt
   jq 'del(.reviewPostedHead, .reviewPostedAt)' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS" && RP_CLEARED=1
   log "$K" review "new review worker started: cleared reviewPostedHead so the head is reviewed again"
 fi
+CANDIDATES=()
+while IFS= read -r CAND; do
+  [ -n "$CAND" ] && CANDIDATES[${#CANDIDATES[@]}]="$CAND"
+done < <(model_candidates "$(stage_role "$START_STAGE")" "$START_MODEL")
 STARTED=0
 for CAND in "${CANDIDATES[@]}"; do
   AGENT_ARGS=()
@@ -304,21 +384,24 @@ for CAND in "${CANDIDATES[@]}"; do
     EXTRA=""
     if [ -n "$D" ]; then
       REL_REASON=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || REL_REASON=""
-      "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
+      if [ "$START_STAGE" = fix ] || [ "$START_STAGE" = root-cause ]; then
+        record_round_start "$K" "$START_STAGE" "$D" || true
+      fi
+      "$SF/bin/claimctl.sh" set-stage "$K" "$START_STAGE" "$D"
       if [ -n "$REL_REASON" ]; then "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$REL_REASON"; fi
       EXTRA="dispatch $D recorded on the claim"
     fi
     [ -n "$NOTE" ] && EXTRA="${EXTRA:+$EXTRA; }$NOTE"
-    log "$K" "$S" "worker start result unknown for model $CAND: $REASON${EXTRA:+; $EXTRA}; starting no other model"
+    log "$K" "$START_STAGE" "worker start result unknown for model $CAND: $REASON${EXTRA:+; $EXTRA}; starting no other model"
     if [ "$RP_CLEARED" = 1 ]; then
       jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
     fi
     exit 7
   fi
-  log "$K" "$S" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
+  log "$K" "$START_STAGE" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
 done
 if [ "$STARTED" != 1 ]; then
-  log "$K" "$S" "worker start FAILED"
+  log "$K" "$START_STAGE" "worker start FAILED"
   clear_direct_fix_pending
   "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
   restore_fix_proof
@@ -329,8 +412,15 @@ if [ "$STARTED" != 1 ]; then
 fi
 # A new review request on the worker route clears any earlier approval until this review records its own verdict.
 [ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
-"$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
-if [ "$RUN_DIRECT_FIX_PENDING" = 1 ]; then
+START_REL=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || START_REL=""
+if [ "$START_STAGE" = fix ] || [ "$START_STAGE" = root-cause ]; then
+  record_round_start "$K" "$START_STAGE" "$D" || true
+fi
+"$SF/bin/claimctl.sh" set-stage "$K" "$START_STAGE" "$D"
+if [ "$START_STAGE" = root-cause ] && [ -n "$START_REL" ]; then
+  "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$START_REL"
+fi
+if [ "$RUN_DIRECT_FIX_PENDING" = 1 ] && [ "$START_STAGE" = fix ]; then
   if apply_fix_start_update "$K" fix "$D"; then
     RUN_DIRECT_FIX_PENDING=0
     if [ "$RUN_DIRECT_FIX_KIND" = review ]; then
@@ -340,8 +430,10 @@ if [ "$RUN_DIRECT_FIX_PENDING" = 1 ]; then
     fi
   fi
 fi
-MF=$(stage_model_field "$S")
+MF=$(stage_model_field "$START_STAGE")
 [ -z "$MF" ] || "$SF/bin/claimctl.sh" set-field "$K" "$MF" "$M"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
-log_worker "$K" "$S" "$M" "$D" "$C"
-echo "{\"k\":\"$K\",\"s\":\"$S\",\"d\":\"$D\"}"
+log_worker "$K" "$START_STAGE" "$M" "$D" "$C"
+echo "{\"k\":\"$K\",\"s\":\"$START_STAGE\",\"d\":\"$D\"}"
+[ "$START_STAGE" = root-cause ] && exit 8
+exit 0

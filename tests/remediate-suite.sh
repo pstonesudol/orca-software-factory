@@ -26,6 +26,12 @@ case "$*" in
     cat "${STUB_PRLIST_FILE:-/dev/null}" 2>/dev/null || echo '[]'
     exit 0;;
   "api graphql"*)
+    if [ -n "${STUB_THREADS_FAIL_NTH:-}" ]; then
+      cnt_file="$STUB_FAIL_ONCE_DIR/threads-calls"
+      n=$(( $(cat "$cnt_file" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$cnt_file"
+      if [ "$n" = "$STUB_THREADS_FAIL_NTH" ]; then echo "gh: simulated graphql failure on call $n" >&2; exit 1; fi
+    fi
     [ "${STUB_THREADS_FAIL:-0}" = 1 ] && { echo "gh: simulated graphql failure" >&2; exit 1; }
     echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
   "api "*"/pulls/"*"/reviews "*)
@@ -159,7 +165,7 @@ case "$1 $2" in
   "orchestration worker-start")
     if [ -n "${STUB_WORKER_START_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_START_RAW"; exit "${STUB_WORKER_START_RC:-1}"; fi
     [ -n "$STUB_WORKER_STARTED_FILE" ] && touch "$STUB_WORKER_STARTED_FILE"
-    echo '{"ok":true,"result":{"dispatchId":"disp-1"}}'; exit 0;;
+    echo "{\"ok\":true,\"result\":{\"dispatchId\":\"${STUB_WORKER_DISPATCH_ID:-disp-1}\"}}"; exit 0;;
   "orchestration worker-list")
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
@@ -3902,6 +3908,238 @@ jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" \
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_COMPLETED="disp-1=2020-02-02T00:00:00Z" STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_SHOW_COMPLETED="2020-01-15T00:00:00Z" run)
 ok "F5 handed-on fix: latest dispatch disp-2 finished before the review, so it restarts the fix" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && grep -q 'unaddressed factory review findings' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818: root-cause step, exit 8 and exit 9 behaviour"
+jq '.limits.maxRemediationAttempts=2 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=0 | .limits.maxReviewRounds=3 | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+claim released 0
+jq '.attempts=1 | .clashRounds=2 | .extraReviewRounds=1 | .factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"review_finding",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rm -f "$SFT/tmp/ENG-1-root-cause.md" "$SFT/state/claims/test-app/ENG-1/root-cause.md"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded run)
+ok "DEV-818 exit 8: remediate exits 0, starts the root-cause step on models.escalation and no fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -se 'map(select(.event==\"worker_start\" and .stage==\"root-cause\" and .model==\"stub/a\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && ! jq -se 'any(.[]; .event==\"worker_start\" and .stage==\"fix\")' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "DEV-818 exit 8: attempts, clashRounds and extraReviewRounds are unchanged and no fix round is recorded" "jq -e '.attempts==1 and .clashRounds==2 and .extraReviewRounds==1 and (.fixRounds|length)==2 and .rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-1\" and .stage==\"fix\" and .dispatchStage==\"root-cause\"' '$F' >/dev/null"
+ok "DEV-818 exit 8: the pr-5 lock is freed and the claim is ready for the next sweep" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "DEV-818 exit 8: a released claim keeps its factory release marker and its Linear status returns to claim state" "jq -e '.factoryReleaseReason==\"stage fix made no progress\"' '$F' >/dev/null && grep -q '^orca linear status set ENG-1 --to In Progress' '$STUB_LOG'"
+
+rm -f "$STUB_LINEAR_LABELS_FILE"
+printf '## Root cause\n\nThe thread stayed open because the retry flag was wrong.\n\n## Changed approach\n\nFix the retry flag first.\n' > "$SFT/tmp/ENG-1-root-cause.md"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_DISPATCH_ID=disp-fix-2 run)
+ok "DEV-818 next sweep: with a valid note it starts one fix worker and charges one round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -se 'map(select(.event==\"worker_start\" and .stage==\"fix\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && jq -e '.stage==\"fix\" and .dispatchStage==\"fix\" and .dispatchId==\"disp-fix-2\" and .attempts==2 and .clashRounds==2 and .extraReviewRounds==1 and (.fixRounds|length)==3 and .fixRounds[2].dispatch==\"disp-fix-2\" and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
+ok "DEV-818 next sweep: the accepted note is copied to the claim and the fix spec carries it" "[ -f '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'Fix the retry flag first.' '$SFT/tmp/ENG-1-fix.md' && grep -q 'Follow the changed approach in this note or say why not.' '$SFT/tmp/ENG-1-fix.md' && grep -q 'fix worker started for PR 5: blocker 1 unresolved review thread(s), round 2 of 2' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F1: a finished root-cause worker with no blocker left moves on to review without charging a round"
+claim fix 2
+jq '.dispatchId="disp-rc-done" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-done",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "a finished root-cause worker with no fixable blocker starts a review worker and charges no round at the attempts cap" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==2 and (.fixRounds|length)==2 and (.ownerAskedAt // null)==null' '$F' >/dev/null && ! grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F1: a finished root-cause worker with nothing left and a current approval continues the merge queue without charging a round"
+claim fix 2
+jq '.dispatchId="disp-rc-done" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-done",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=true | .reviewPostedHead="def456"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$SFT/bin/merge.sh" "$T/merge.real818"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.real818" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "a finished root-cause worker with nothing left and a current approval continues the merge queue with no round charge" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==2 and (.clashRounds // 0)==0 and (.extraReviewRounds // 0)==0 and (.extraReviewRetries // 0)==0 and (.fixRounds|length)==2' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818: an exhausted limit asks the owner without a root-cause step"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+claim fix 2
+jq '.fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "DEV-818 limit: a used-up real-round limit asks the owner and starts no root-cause step" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'root-cause step' '$SFT/logs/factory.jsonl' && jq -e '.ownerAskedAt != null and .attempts==2 and (has(\"rootCause\")|not) and (.fixRounds|length)==2' '$F' >/dev/null && grep -q 'limits.maxRemediationAttempts (2 of 2 fix rounds used)' '$STUB_LOG'"
+
+echo "--- DEV-818: state failed asks the owner once without starting a worker"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md"
+claim fix 0
+jq '.fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:2,dispatch:"disp-rc-failed",startedAt:"2026-01-01T00:00:00Z"}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/tmp/ENG-1-root-cause.md"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded run)
+ok "DEV-818 state failed: asks the owner with the root-cause blocker and existing real-round limit values, once" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c '^orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && grep -q 'the root-cause step ended twice without a written note' '$STUB_LOG' && grep -q 'limits.maxRemediationAttempts (0 of 2 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .ownerAskBlocker==\"the root-cause step ended twice without a written note\" and .ownerAskLimitKey==\"limits.maxRemediationAttempts\" and .rootCause.tries==2 and (.fixRounds|length)==2' '$F' >/dev/null"
+printf '[{"name":"needs-human"}]\n' > "$STUB_LINEAR_LABELS_FILE"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded run)
+ok "DEV-818 state failed: a later sweep asks no second time and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^orca linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca linear label add ENG-1' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- DEV-818: --dry with state due writes nothing"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+claim fix 0
+jq '.fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/dry818.before"
+rc=$(STUB_UNRESOLVED_THREADS=1 run_dry)
+ok "DEV-818 dry due: prints WOULD start the root-cause step for the key, starts nothing and writes nothing" "[ $rc = 0 ] && grep -qx 'WOULD start the root-cause step for ENG-1' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/dry818.before' && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+
+echo "--- DEV-818 F2: a read that fails only on the second call leaves the unhandled change request and its tokens intact"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_THREADS_FAIL_NTH=2 STUB_HEAD_SHA=aaa111 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "DEV-818 F2: the fix starts and records the unhandled change request tokens despite the snapshot read failure" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q '^gh api graphql' '$STUB_LOG' && jq -e --arg t \"$CR_TOKEN\" '.attempts==1 and .pendingChangesRequested==\$t and .pendingChangesRequestedHead==\"aaa111\" and .pendingChangesRequestedPr==\"5\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "DEV-818 F2: after the head moves the same change request is handled with no second worker and no second round" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e --arg t \"$CR_TOKEN\" '.attempts==1 and (.handledChangesRequested // \"\") == \$t and (.pendingChangesRequested // null)==null' '$F' >/dev/null"
+
+echo "--- DEV-818 F6: a released claim handed on to review after root-cause removes its factory needs-human labels"
+jq '.limits.maxRemediationAttempts=2 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=0 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -f "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+claim released 0
+jq '.attempts=1 | .factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"review_finding",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_DISPATCH_ID=disp-rc-f6 run)
+ok "DEV-818 F6 exit 8: root-cause starts and the factory labels stay for the later fix start" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .factoryReleaseReason==\"stage fix made no progress\"' '$F' >/dev/null && grep -qx needs-human '$STUB_LABELS_FILE' && ! grep -q 'linear label remove ENG-1' '$STUB_LOG'"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_DISPATCH_ID=disp-review-f6 run)
+ok "DEV-818 F6 hand-on: the root-cause hand-on to review removes both factory labels before set-stage" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && grep -q '^gh pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && ! grep -qx needs-human '$STUB_LABELS_FILE' && jq -e '.stage==\"review\" and (.factoryReleaseReason // \"\") == \"\" and (.factoryLabelRemovalTicketPending // false) == false and (.factoryLabelRemovalPrPending // false) == false' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+printf 'clean\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "DEV-818 F6 next sweep: no owner-only hold remains for the removed ticket label" "[ $rc = 0 ] && ! grep -q 'owner-only hold' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F6: a root-cause hand-on to the merge queue removes factory labels before launching merge"
+rm -f "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+claim fix 2
+jq '.dispatchId="disp-rc-merge" | .dispatchStage="root-cause" | .factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-merge",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=true | .reviewPostedHead="def456"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+cp "$SFT/bin/merge.sh" "$T/merge.real-f6"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.real-f6" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "DEV-818 F6 merge hand-on: both factory labels are removed before merge.sh starts" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && grep -q '^gh pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && ! grep -qx needs-human '$STUB_LABELS_FILE'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F10: the root-cause hand-on to the merge queue records the first try free and bounds a second sweep"
+jq '.limits.maxRemediationAttempts=1 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=0 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+printf 'clean\n' > "$STUB_LABELS_FILE"
+claim fix 0
+jq '.dispatchId="disp-rc-handoff" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-handoff",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=true | .reviewPostedHead="def456"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/merge.sh" "$T/merge.real-f10"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+ok "DEV-818 F10 first hand-on: launches merge without charging a round and records the hand-on" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==0 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+ok "DEV-818 F10 second sweep: charges one attempt and retries the merge queue within budget" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "DEV-818 F10 third sweep: the budget is used up, asks the owner and launches no merge" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.attempts==1 and .ownerAskedAt != null and .ownerAskBlocker==\"a finished fix that could not be moved on to review or merge\"' '$F' >/dev/null && grep -q 'limits.maxRemediationAttempts (1 of 1 fix rounds used)' '$STUB_LOG'"
+cp "$T/merge.real-f10" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F11: adopting a live root-cause start keeps the factory release marker"
+WT="$HOME/orca/workspaces/test-app/eng-1-work"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+claim released 0
+jq '.factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" '{stage:"root-cause",worktree:$w,at:"2026-12-25T17:00:00Z",by:"run-ENG-1-1",pr:5,cause:"failed_check",head:"def456"}')"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-rc-adopt-f11)]")" run)
+ok "DEV-818 F11 adoption: records the root-cause dispatch and keeps factoryReleaseReason for the needs-human labels" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt-f11\" and .factoryReleaseReason==\"stage fix made no progress\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+printf 'clean\n' > "$STUB_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F6: a root-cause hand-on to bot review removes factory labels before requesting it"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 2
+jq '.dispatchId="disp-rc-bot" | .dispatchStage="root-cause" | .factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-bot",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+cp "$SFT/bin/review-stage.sh" "$T/review-stage.real-f6"
+cat > "$SFT/bin/review-stage.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "review-stage.sh args: $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/review-stage.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+cp "$T/review-stage.real-f6" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+ok "DEV-818 F6 bot hand-on: both factory labels are removed before the bot review request" "[ $rc = 0 ] && grep -qF 'review-stage.sh args: start ENG-1 5' '$STUB_LOG' && grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && grep -q '^gh pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && ! grep -qx needs-human '$STUB_LABELS_FILE'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+printf 'clean\n' > "$STUB_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 thread: failed review starts after the root-cause hand-on are counted and capped"
+jq '.limits.maxRemediationAttempts=2 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=0 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 0
+jq '.dispatchId="disp-rc-retry" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-retry",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.real-retry"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "run.sh-stub $*" >> "$STUB_LOG"
+exit 1
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "first failed review start after root-cause: the initial hand-on ran once and the failure charges one attempt and marks the retry" "[ $rc = 0 ] && grep -q 'run.sh-stub ENG-1 review' '$STUB_LOG' && jq -e '.attempts==1 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "second failed review start after root-cause: still within the limit, it retries and charges the second attempt" "[ $rc = 0 ] && grep -q 'run.sh-stub ENG-1 review' '$STUB_LOG' && jq -e '.attempts==2 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "third sweep after the failed hand-offs: the budget is used up, the owner is asked and no review start is retried" "[ $rc = 0 ] && ! grep -q 'run.sh-stub' '$STUB_LOG' && jq -e '.attempts==2 and .ownerAskedAt != null and .ownerAskBlocker==\"a finished fix that could not be moved on to review or merge\"' '$F' >/dev/null && grep -q 'limits.maxRemediationAttempts (2 of 2 fix rounds used)' '$STUB_LOG'"
+cp "$T/run.real-retry" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 thread: a failed bot review request after the root-cause hand-on is counted and capped"
+jq '.stageRouting.codeReviewer="bot" | .limits.maxRemediationAttempts=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 0
+jq '.dispatchId="disp-rc-bot-retry" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-bot-retry",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/review-stage.sh" "$T/review-stage.real-retry"
+cat > "$SFT/bin/review-stage.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "review-stage.sh args: $*" >> "$STUB_LOG"
+exit 1
+EOS
+chmod +x "$SFT/bin/review-stage.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "first failed bot review request after root-cause: the failure charges one attempt and marks the retry" "[ $rc = 0 ] && grep -qF 'review-stage.sh args: start ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "second sweep after the failed bot review requests: the budget is used up and the owner is asked before another request" "[ $rc = 0 ] && ! grep -q 'review-stage.sh args' '$STUB_LOG' && jq -e '.attempts==1 and .ownerAskedAt != null and .ownerAskBlocker==\"a finished fix that could not be moved on to review or merge\"' '$F' >/dev/null && grep -q 'limits.maxRemediationAttempts (1 of 1 fix rounds used)' '$STUB_LOG'"
+cp "$T/review-stage.real-retry" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+jq '.limits.maxRemediationAttempts=2 | del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
