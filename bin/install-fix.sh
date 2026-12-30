@@ -68,7 +68,21 @@ LOCK_BIN="$TARGET/bin/lock.sh"
 INSTALL_LOCK_OWNER=""
 INSTALL_LOCK_FALLBACK=0
 INSTALL_LOCK_REFRESH_PID=""
+INSTALLER_PID=$$
 WORK=""
+installer_process_start() { # PID
+  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+INSTALLER_START=$(installer_process_start "$$")
+installer_alive() { # PID START
+  local pid=$1 start=$2 live
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -n "$start" ] || return 0
+  live=$(installer_process_start "$pid")
+  [ -n "$live" ] || return 0
+  [ "$live" = "$start" ]
+}
 refresh_install_lock() {
   if [ "${INSTALL_LOCK_FALLBACK:-0}" = 1 ]; then
     local tmp
@@ -90,12 +104,14 @@ start_install_lock_refresh() {
     trap - EXIT
     trap 'kill "${SLEEP_PID:-}" 2>/dev/null || true; exit 0' TERM INT HUP
     SLEEP_PID=""
-    while :; do
+    while installer_alive "$INSTALLER_PID" "$INSTALLER_START"; do
       sleep "$interval" &
       SLEEP_PID=$!
       wait "$SLEEP_PID" 2>/dev/null || exit 0
+      installer_alive "$INSTALLER_PID" "$INSTALLER_START" || exit 0
       refresh_install_lock
     done
+    exit 0
   ) &
   INSTALL_LOCK_REFRESH_PID=$!
 }

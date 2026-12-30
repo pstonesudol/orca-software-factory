@@ -370,6 +370,34 @@ rc=0; wait "$install_pid" || rc=$?
 if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
 ok "refresh: the install finishes after the wait and releases the lock" "[ '$rc' = 0 ] && [ ! -d '$SFT/state/locks/install' ]"
 
+echo "--- killing the installer stops its install lock refresh heartbeat"
+reset_home
+restore_template
+STUB_PR_JSON="$PR_JSON_ORIG"
+jq '.limits.maxConcurrentChecks = 1' "$SFT/intake-policy.json" > "$T/pol.refresh2" && mv "$T/pol.refresh2" "$SFT/intake-policy.json"
+: > "$T/hold2.started"
+FACTORY_SF="$SFT" FACTORY_CHECK_POLL_SECONDS=0.05 "$SFT/bin/with-check.sh" -- bash -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.05; done' _ "$T/hold2.started" "$T/hold2.release" >/dev/null 2>"$T/hold2.err" &
+hold2_pid=$!
+wait_for 5 test -f "$T/hold2.started"
+FACTORY_INSTALL_LOCK_REFRESH_SECONDS=1 "$T/template/bin/install-fix.sh" 1 >"$T/out2" 2>"$T/err2" &
+kill_install_pid=$!
+two_tickets2() { [ "$(ls "$SFT/state/checks"/*.json 2>/dev/null | wc -l | tr -d ' ')" = 2 ]; }
+ok "kill test: the installer holds the install lock while its suite waits in the check queue" "wait_for 30 two_tickets2 && [ -f '$SFT/state/locks/install/owner.json' ]"
+since_before=$(jq -r .since "$SFT/state/locks/install/owner.json" 2>/dev/null || true)
+since_changed() { [ -n "$1" ] && [ "$(jq -r .since "$SFT/state/locks/install/owner.json" 2>/dev/null)" != "$1" ]; }
+ok "kill test: the install lock refresh heartbeat is running" "wait_for 5 since_changed '$since_before'"
+hb_pid=$(LC_ALL=C ps -e -o pid=,ppid=,args= 2>/dev/null | awk -v p="$kill_install_pid" '$2==p && /install-fix\.sh/ {print $1; exit}')
+ok "kill test: the install lock refresh subshell is a child of the installer" "[ -n '$hb_pid' ]"
+kill -KILL "$kill_install_pid" 2>/dev/null || true
+wait "$kill_install_pid" 2>/dev/null || true
+ok "kill test: the orphaned refresh subshell exits after the installer is killed" "wait_for 5 ! kill -0 '$hb_pid' 2>/dev/null"
+since_final=$(jq -r .since "$SFT/state/locks/install/owner.json" 2>/dev/null || true)
+ok "kill test: the install lock since time stops advancing after the installer dies" "[ -n '$since_final' ] && ! wait_for 2 since_changed '$since_final'"
+: > "$T/hold2.release"
+wait "$hold2_pid" 2>/dev/null || true
+ok "kill test: the orphaned suite waiter finishes and leaves no check ticket" "wait_for 10 [ -z \"\$(ls '$SFT/state/checks'/*.json 2>/dev/null)\" ]"
+rm -rf "$SFT/state/locks/install"
+
 echo "--- merged PR with a merge commit"
 reset_home
 restore_template
