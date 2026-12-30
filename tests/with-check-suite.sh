@@ -655,6 +655,24 @@ FACTORY_SF="$SFN" "$D/bin/with-check.sh" -- true >/dev/null 2>&1
 ok "pass-through: with-check writes no state/running record" "[ ! -d '$SFN/state/running' ] || [ -z \"\$(find '$SFN/state/running' -type f 2>/dev/null)\" ]"
 
 write_policy 1
+fresh_events markerrestart
+printf '{"setAt":"%s"}\n' "$(date -u +%FT%TZ)" > "$SF/state/replacing.json"
+env -u FACTORY_RESTART_COUNT FACTORY_READONLY=0 FACTORY_SF="$SF" \
+  "$D/bin/with-check.sh" -- sh -c 'printf "%s\n%s\n%s\n" "$PATH" "${FACTORY_READONLY-UNSET}" "${FACTORY_RESTART_COUNT-UNSET}" > "$1"' _ "$T/env-after" \
+  >/dev/null 2>"$EVENTS/mr.err" &
+mrpid=$!
+printf '%s\n' "$mrpid" >> "$T/bgpids"
+ok "marker restart: the check waits while the replacement marker is live" "wait_for 5 sh -c 'LC_ALL=C ps -o stat= -p \"$mrpid\" 2>/dev/null | grep -q S'"
+rm -f "$SF/state/replacing.json"
+ok "marker restart: the check runs after the marker clears" "wait_for 5 test -f '$T/env-after'"
+wait "$mrpid" || true
+mr_path=$(sed -n 1p "$T/env-after" 2>/dev/null)
+mr_ro=$(sed -n 2p "$T/env-after" 2>/dev/null)
+mr_rc=$(sed -n 3p "$T/env-after" 2>/dev/null)
+ok "marker restart: the command keeps the original PATH" "[ \"\$mr_path\" = \"\$expected_path\" ]"
+ok "marker restart: the command keeps the caller's exported FACTORY_READONLY and no restart count" "[ \"\$mr_ro\" = 0 ] && [ \"\$mr_rc\" = UNSET ]"
+
+write_policy 1
 fresh_events sigtermwait
 launch_check "$EVENTS/termA.err" -- "$T/bin/hold-cmd" TA
 ok "TERM while waiting: the held check started" "wait_for 5 test -f '$EVENTS/started-TA'"
