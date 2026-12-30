@@ -305,7 +305,7 @@ sqlite3 "$T/empty.db" "CREATE TABLE x(a);"
 rc=0; FACTORY_CONTEXT_OPENCODE_DB="$T/empty.db" bash "$SCRIPT" --days 1 --json > "$T/empty.json" 2>/dev/null || rc=$?
 ok "a table-less database is named, incomplete and gives null sizes" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"opencode\")][0].status == \"unreadable\") and ([.workers[] | select(.dispatch == \"ctx_src_oc\")][0] | .tokens == null and .over == null and .reason == \"source-unreadable\")' '$T/empty.json' >/dev/null"
 mkdir -p "$T/no-sqlite-bin"
-for c in jq mktemp date sed grep find xargs tr sort touch rm basename cat; do
+for c in jq mktemp date sed grep find xargs tr sort touch rm basename cat mv; do
   p=$(command -v "$c" 2>/dev/null) || continue
   ln -sf "$p" "$T/no-sqlite-bin/$c"
 done
@@ -429,6 +429,24 @@ MANY_TS=$(utc_ago 10 M)
 } > "$MANY_LOG"
 rc=0; FACTORY_LOG="$MANY_LOG" bash "$SCRIPT" --days 1 --json > "$T/many-ids.json" 2> "$T/many-ids.err" || rc=$?
 ok "many Claude dispatch ids are matched without a large grep argument" "[ $rc = 0 ] && jq -e '.complete == true and ([.sources[] | select(.name == \"claude\")][0].status == \"ok\") and ([.workers[] | select(.dispatch == \"ctx_main\")][0].tokens == 1000) and (.workers | length) == 5001' '$T/many-ids.json' >/dev/null"
+
+# 19. A failed jq call exits 2 instead of being replaced by an empty list.
+mkdir -p "$T/fail-jq-bin"
+REAL_JQ=$(command -v jq)
+cat > "$T/fail-jq-bin/jq" <<SH
+#!/bin/bash
+for a in "\$@"; do
+  if [ -n "\${FAIL_JQ_MATCH:-}" ]; then
+    case "\$a" in *"\$FAIL_JQ_MATCH"*) echo "simulated jq failure" >&2; exit 5;; esac
+  fi
+done
+exec "$REAL_JQ" "\$@"
+SH
+chmod +x "$T/fail-jq-bin/jq"
+rc=0; FAIL_JQ_MATCH=--slurpfile PATH="$T/fail-jq-bin:$PATH" bash "$SCRIPT" --days 1 --json > "$T/jq-fail-workers.out" 2> "$T/jq-fail-workers.err" || rc=$?
+ok "a failed jq call for target sessions exits 2" "[ $rc = 2 ] && grep -q 'jq failed' '$T/jq-fail-workers.err' && [ ! -s '$T/jq-fail-workers.out' ]"
+rc=0; FAIL_JQ_MATCH='select(.kind == "step")' PATH="$T/fail-jq-bin:$PATH" bash "$SCRIPT" --days 1 --json > "$T/jq-fail-steps.out" 2> "$T/jq-fail-steps.err" || rc=$?
+ok "a failed jq call splitting Claude steps exits 2" "[ $rc = 2 ] && grep -q 'jq failed' '$T/jq-fail-steps.err' && [ ! -s '$T/jq-fail-steps.out' ]"
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

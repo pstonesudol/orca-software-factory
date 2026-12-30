@@ -52,6 +52,7 @@ fi
 command -v jq >/dev/null 2>&1 || { echo "context-size: jq is not installed" >&2; exit 2; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ofs-context-size.XXXXXX") || { echo "context-size: cannot create a temporary folder" >&2; exit 2; }
 trap 'rm -rf "$WORK"' EXIT INT TERM
+jq_failed() { echo "context-size: jq failed" >&2; exit 2; }
 
 # Resolve the limit from the policy. A missing policy, key or invalid value gives the default.
 LIMIT=200000
@@ -74,7 +75,7 @@ else
 fi
 
 write_status() { # STATUS MESSAGE FILE
-  jq -n --arg s "$1" --arg m "$2" '{status:$s,message:(if $m == "" then null else $m end)}' > "$3"
+  jq -n --arg s "$1" --arg m "$2" '{status:$s,message:(if $m == "" then null else $m end)}' > "$3" || jq_failed
 }
 
 # 1. Worker starts from the factory log.
@@ -104,8 +105,9 @@ jq -R -c --arg dispatch "$DISPATCH" --argjson cutoff "$CUTOFF" '
    source: (if ($model | startswith("claude/")) then "claude" else "opencode" end),
    start: $epoch}
 ' "$LOG" > "$WORK/workers_in.jsonl" 2>/dev/null || { echo "context-size: cannot read the factory log" >&2; exit 2; }
-jq -s 'sort_by((.start // 0), .dispatch) | group_by(.dispatch) | map(max_by(.start // 0))' "$WORK/workers_in.jsonl" > "$WORK/workers_in.json"
-if [ -n "$DISPATCH" ] && [ "$(jq 'length' "$WORK/workers_in.json")" -eq 0 ]; then
+jq -s 'sort_by((.start // 0), .dispatch) | group_by(.dispatch) | map(max_by(.start // 0))' "$WORK/workers_in.jsonl" > "$WORK/workers_in.json" || jq_failed
+WORKER_COUNT=$(jq 'length' "$WORK/workers_in.json") || jq_failed
+if [ -n "$DISPATCH" ] && [ "$WORKER_COUNT" -eq 0 ]; then
   echo "context-size: dispatch id not found in the log: $DISPATCH" >&2
   exit 2
 fi
@@ -139,11 +141,11 @@ if [ -e "$BOTS" ] || [ -L "$BOTS" ]; then
       bot=$(basename "$dir")
       resolved=$(cd -P "$dir" 2>/dev/null && pwd -P) || resolved="$dir"
       project=$(printf '%s' "$resolved" | sed 's/[^A-Za-z0-9]/-/g')
-      jq -cn --arg bot "$bot" --arg dir "$dir" --arg project "$project" '{bot:$bot,dir:$dir,project:$project}' >> "$WORK/bots.jsonl"
+      jq -cn --arg bot "$bot" --arg dir "$dir" --arg project "$project" '{bot:$bot,dir:$dir,project:$project}' >> "$WORK/bots.jsonl" || jq_failed
     done
   fi
 fi
-jq -s 'unique_by(.dir)' "$WORK/bots.jsonl" > "$WORK/bots.json"
+jq -s 'unique_by(.dir)' "$WORK/bots.jsonl" > "$WORK/bots.json" || jq_failed
 
 # 3. OpenCode database source.
 OC_STATUS=ok
@@ -194,7 +196,7 @@ if [ "$OC_STATUS" = ok ]; then
       (.raw // "") as $r |
       ([$r | match("ctx_[A-Za-z0-9_]+")] | if length > 0 then .[0].string else null end) as $id |
       {session:.session, seq:.seq, time:.time, dispatch:$id}
-    ' "$WORK/oc_dispatch_raw.jsonl" > "$WORK/oc_dispatch.json" 2>/dev/null || { OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_dispatch.json"; }
+    ' "$WORK/oc_dispatch_raw.jsonl" > "$WORK/oc_dispatch.json" 2>/dev/null || jq_failed
   fi
 fi
 
@@ -204,10 +206,10 @@ if [ "$OC_STATUS" = ok ]; then
     ($workers[0] | map(select(.source == "opencode") | .dispatch)) as $ids |
     select(.dispatch != null) | . as $d |
     select($ids | index($d.dispatch)) | $d.session
-  ' "$WORK/oc_dispatch.json" 2>/dev/null | sort -u > "$WORK/oc_target_sessions.txt" || : > "$WORK/oc_target_sessions.txt"
+  ' "$WORK/oc_dispatch.json" 2>/dev/null | sort -u > "$WORK/oc_target_sessions.txt" || jq_failed
   SESS_SQL=$(sql_in_list "$WORK/oc_target_sessions.txt")
   if [ -z "$DISPATCH" ]; then
-    jq -r '.[].dir' "$WORK/bots.json" > "$WORK/lead_dirs.txt" 2>/dev/null || : > "$WORK/lead_dirs.txt"
+    jq -r '.[].dir' "$WORK/bots.json" > "$WORK/lead_dirs.txt" 2>/dev/null || jq_failed
     DIRS_SQL=$(sql_in_list "$WORK/lead_dirs.txt")
     CUTOFF_MS=$((CUTOFF * 1000))
     LEAD_CLAUSE="OR (s.directory IN ($DIRS_SQL) AND m.time_created >= $CUTOFF_MS)"
@@ -235,7 +237,8 @@ if [ "$OC_STATUS" = ok ]; then
   if ! sqlite3 -readonly -cmd ".timeout 5000" "$OPENCODE_DB" < "$WORK/oc_steps.sql" > "$WORK/oc_steps_raw.jsonl" 2>"$WORK/oc.err"; then
     OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_steps_raw.jsonl" "$WORK/oc_dispatch.json"
   else
-    if jq -s 'map(select(.valid != 1)) | length > 0' "$WORK/oc_steps_raw.jsonl" 2>/dev/null | grep -qx true; then
+    invalid_rows=$(jq -s 'map(select(.valid != 1)) | length > 0' "$WORK/oc_steps_raw.jsonl") || jq_failed
+    if [ "$invalid_rows" = true ]; then
       OC_STATUS=partial; OC_MSG="some opencode rows could not be read"
     fi
     jq -c '
@@ -249,12 +252,12 @@ if [ "$OC_STATUS" = ok ]; then
                elif $ok and (.model_id | type) == "string" then .model_id
                else null end)}
       | select((.valid == true and .tokens > 0) or (.valid == false))
-    ' "$WORK/oc_steps_raw.jsonl" > "$WORK/oc_steps.jsonl" 2>/dev/null || { OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_steps.jsonl"; }
-    jq -s '.' "$WORK/oc_steps.jsonl" > "$WORK/oc_steps.json"
+    ' "$WORK/oc_steps_raw.jsonl" > "$WORK/oc_steps.jsonl" 2>/dev/null || jq_failed
+    jq -s '.' "$WORK/oc_steps.jsonl" > "$WORK/oc_steps.json" || jq_failed
   fi
 fi
-jq -s '.' "$WORK/oc_dispatch.json" > "$WORK/oc_dispatch_arr.json"
-mv "$WORK/oc_dispatch_arr.json" "$WORK/oc_dispatch.json"
+jq -s '.' "$WORK/oc_dispatch.json" > "$WORK/oc_dispatch_arr.json" || jq_failed
+mv "$WORK/oc_dispatch_arr.json" "$WORK/oc_dispatch.json" || jq_failed
 if [ "$OC_STATUS" != ok ] && [ "$OC_STATUS" != partial ]; then
   echo '[]' > "$WORK/oc_dispatch.json"
   echo '[]' > "$WORK/oc_steps.json"
@@ -349,7 +352,7 @@ fi
 
 if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
   # Worker files that mention one of the target Claude dispatch ids.
-  jq -r '.[] | select(.source == "claude") | .dispatch' "$WORK/workers_in.json" > "$WORK/claude_ids.txt" 2>/dev/null || : > "$WORK/claude_ids.txt"
+  jq -r '.[] | select(.source == "claude") | .dispatch' "$WORK/workers_in.json" > "$WORK/claude_ids.txt" 2>/dev/null || jq_failed
   if [ -s "$WORK/claude_ids.txt" ]; then
     sed 's/^/--dispatch-id /' "$WORK/claude_ids.txt" > "$WORK/claude_pat.txt" || { echo "context-size: cannot write a temporary file" >&2; exit 2; }
     : > "$WORK/cl_candidates.txt"
@@ -365,18 +368,19 @@ if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
     fi
     if [ -s "$WORK/cl_candidates.txt" ]; then
       : > "$WORK/cl_jq.err"
-      tr '\n' '\0' < "$WORK/cl_candidates.txt" | xargs -0 -n 1 jq -R -c -f "$WORK/claude_worker.jq" > "$WORK/cl_raw.jsonl" 2>"$WORK/cl_jq.err"
-      if [ $? -ne 0 ] || [ -s "$WORK/cl_jq.err" ]; then
-        CL_STATUS=partial; CL_MSG="some claude files could not be read"
+      if ! tr '\n' '\0' < "$WORK/cl_candidates.txt" | xargs -0 -n 1 jq -R -c -f "$WORK/claude_worker.jq" > "$WORK/cl_raw.jsonl" 2>"$WORK/cl_jq.err" || [ -s "$WORK/cl_jq.err" ]; then
+        jq_failed
       fi
-      jq -c 'select(.kind == "dispatch") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_dispatch.jsonl" 2>/dev/null || : > "$WORK/cl_dispatch.jsonl"
-      jq -c 'select(.kind == "step") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_steps.jsonl" 2>/dev/null || : > "$WORK/cl_steps.jsonl"
+      jq -c 'select(.kind == "dispatch") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_dispatch.jsonl" 2>/dev/null || jq_failed
+      jq -c 'select(.kind == "step") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_steps.jsonl" 2>/dev/null || jq_failed
     fi
   fi
 fi
 
 if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
-  if [ -z "$DISPATCH" ] && [ -s "$WORK/bots.json" ] && [ "$(jq 'length' "$WORK/bots.json")" -gt 0 ]; then
+  BOTS_COUNT=$(jq 'length' "$WORK/bots.json") || jq_failed
+  if [ -z "$DISPATCH" ] && [ "$BOTS_COUNT" -gt 0 ]; then
+    jq -r '.[] | [.bot, .project] | @tsv' "$WORK/bots.json" > "$WORK/bots.tsv" || jq_failed
     while IFS=$'\t' read -r bot project; do
       [ -n "$bot" ] || continue
       projdir="$CLAUDE_DIR/$project"
@@ -389,20 +393,26 @@ if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
       fi
       : > "$WORK/cl_lead_find.err"
       : > "$WORK/cl_lead.err"
+      : > "$WORK/cl_lead_files.bin"
       if [ -n "$REF" ]; then
-        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -newer "$REF" -print0 2>"$WORK/cl_lead_find.err" | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>"$WORK/cl_lead.err"
+        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -newer "$REF" -print0 > "$WORK/cl_lead_files.bin" 2>"$WORK/cl_lead_find.err"
       else
-        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -print0 2>"$WORK/cl_lead_find.err" | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>"$WORK/cl_lead.err"
+        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -print0 > "$WORK/cl_lead_files.bin" 2>"$WORK/cl_lead_find.err"
       fi
-      if [ $? -ne 0 ] || [ -s "$WORK/cl_lead_find.err" ] || [ -s "$WORK/cl_lead.err" ]; then
+      if [ $? -ne 0 ] || [ -s "$WORK/cl_lead_find.err" ]; then
         CL_STATUS=partial; CL_MSG="some claude files could not be read"
       fi
-    done < <(jq -r '.[] | [.bot, .project] | @tsv' "$WORK/bots.json" 2>/dev/null)
+      if [ -s "$WORK/cl_lead_files.bin" ]; then
+        if ! xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" < "$WORK/cl_lead_files.bin" >> "$WORK/cl_leads_raw.jsonl" 2>"$WORK/cl_lead.err" || [ -s "$WORK/cl_lead.err" ]; then
+          jq_failed
+        fi
+      fi
+    done < "$WORK/bots.tsv"
   fi
 fi
-jq -s '.' "$WORK/cl_dispatch.jsonl" > "$WORK/cl_dispatch.json" 2>/dev/null || echo '[]' > "$WORK/cl_dispatch.json"
-jq -s '.' "$WORK/cl_steps.jsonl" > "$WORK/cl_steps.json" 2>/dev/null || echo '[]' > "$WORK/cl_steps.json"
-jq -s '.' "$WORK/cl_leads_raw.jsonl" > "$WORK/cl_leads.json" 2>/dev/null || echo '[]' > "$WORK/cl_leads.json"
+jq -s '.' "$WORK/cl_dispatch.jsonl" > "$WORK/cl_dispatch.json" || jq_failed
+jq -s '.' "$WORK/cl_steps.jsonl" > "$WORK/cl_steps.json" || jq_failed
+jq -s '.' "$WORK/cl_leads_raw.jsonl" > "$WORK/cl_leads.json" || jq_failed
 write_status "$CL_STATUS" "$CL_MSG" "$WORK/cl_status.json"
 
 # 5. Assemble the report in one jq pass.
