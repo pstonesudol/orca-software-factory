@@ -461,6 +461,9 @@ reset_status; clear_stubs; export STUB_idea_list_OUT='SPLIT ENG-5; rm -rf x'; ru
 ok "ideas: a SPLIT line that is not a plain ticket key runs nothing" "! grep -q '^idea-split ' '$T/calls'"
 reset_status; clear_stubs; export STUB_idea_list_OUT='SPLIT ENG-5' STUB_idea_split_RC=2; run ideas
 ok "ideas: a failed split is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"idea-split.sh\" and .failures[0].exitCode==2' '$(RJ ideas)' >/dev/null"
+reset_status; clear_stubs; export STUB_idea_list_OUT='SPLIT ENG-5' STUB_idea_split_OUT='create failed for: Child: rejected
+only 0 of 1 children created, will retry'; run ideas
+ok "ideas: an incomplete split is a failure report even when idea-split exits 0" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"idea-split.sh\" and (.failures[0].lines|index(\"only 0 of 1 children created, will retry\") != null)' '$(RJ ideas)' >/dev/null"
 reset_status; clear_stubs; export STUB_idea_list_RC=2; run ideas
 ok "ideas: a failed idea list is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"idea-list.sh\"' '$(RJ ideas)' >/dev/null"
 
@@ -480,6 +483,18 @@ reset_status; clear_stubs; export STUB_approvals_OUT='waiting ENG-1 PR 5 since 2
 ok "approvals: a claim that is only waiting starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_RC=2 STUB_approvals_OUT='approvals.sh: cannot read state for PR 5'; run approvals
 ok "approvals: a failed approvals.sh is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"approvals.sh\" and .failures[0].exitCode==2' '$(RJ approvals)' >/dev/null"
+cat > "$SF/precheck-approvals.sh" <<'EOS'
+#!/bin/bash
+for f in "$HOME"/.orca/software-factory/state/sweeps/approvals/work.*/failures.ndjson; do
+  [ -f "$f" ] || continue
+  printf '%s\n' '{"broken":' >> "$f"
+done
+exit 0
+EOS
+chmod +x "$SF/precheck-approvals.sh"
+reset_status; clear_stubs; export STUB_approvals_RC=3 STUB_approvals_OUT='approvals.sh failed'; run approvals
+ok "a malformed ndjson line never drops the report or its valid failures" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and (.failures|length)==1 and .failures[0].script==\"approvals.sh\" and .failures[0].exitCode==3' '$(RJ approvals)' >/dev/null"
+printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-approvals.sh
 jq '.repositories["Second App"] = (.repositories["Test App"] | .github="acme/second-app" | .slug="second-app") | .linear.excludedProjects=["acme/second-app"]' "$P" > "$T/p" && cp "$P" "$T/p.keep" && mv "$T/p" "$P"
 cat > "$SF/bin/approvals.sh" <<'EOS'
 #!/bin/bash

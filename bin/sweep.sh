@@ -413,6 +413,8 @@ job_main() {
                       record_output idea-split.sh "$LAST_RC" "$LAST_OUT"
                       if [ "$LAST_RC" != 0 ] && [ "$LAST_RC" != 5 ]; then
                         record_failure idea-split.sh "$LAST_RC" "$LAST_OUT"
+                      elif [ "$LAST_RC" = 0 ] && grep -qE '^create failed|children created, will retry' "$LAST_OUT" 2>/dev/null; then
+                        record_failure idea-split.sh 1 "$LAST_OUT"
                       fi
                     fi;;
                   "IDEA "*|"PROJECT "*|"REVISE "*) add_decision "$line";;
@@ -444,7 +446,16 @@ job_main() {
     esac
   fi
 
-  local outcome dec_count fail_count seconds fin rj
+  local outcome dec_count fail_count seconds fin rj cleanf
+  # Keep every valid ndjson line even if an interrupted write left a malformed one, so one bad
+  # line never drops the whole report.
+  for cleanf in "$decs" "$fails" "$outs"; do
+    if jq -Rc 'fromjson? // empty' "$cleanf" > "$cleanf.clean" 2>/dev/null; then
+      mv -f "$cleanf.clean" "$cleanf" 2>/dev/null || { rm -f "$cleanf.clean"; : > "$cleanf"; }
+    else
+      rm -f "$cleanf.clean" 2>/dev/null; : > "$cleanf"
+    fi
+  done
   dec_count=$(wc -l < "$decs" 2>/dev/null | tr -d ' '); dec_count=${dec_count:-0}
   fail_count=$(wc -l < "$fails" 2>/dev/null | tr -d ' '); fail_count=${fail_count:-0}
   if [ "$fail_count" -gt 0 ]; then outcome=failure
@@ -769,7 +780,11 @@ main() {
     lpid=$(cat "$dir/job.lock/pid" 2>/dev/null || true)
     if process_alive "$lpid"; then exit 1; fi
     if [ -z "$lpid" ]; then
-      lmt=$(stat -f '%m' "$dir/job.lock" 2>/dev/null || stat -c '%Y' "$dir/job.lock" 2>/dev/null) || lmt=""
+      lmt=$(stat -f '%m' "$dir/job.lock" 2>/dev/null) || lmt=""
+      case "$lmt" in
+        ''|*[!0-9]*) lmt=$(stat -c '%Y' "$dir/job.lock" 2>/dev/null) || lmt="";;
+      esac
+      case "$lmt" in ''|*[!0-9]*) lmt="";; esac
       lnow=$(now_epoch)
       if [ -n "$lmt" ] && [ $(( lnow - lmt )) -lt 10 ]; then exit 1; fi
     fi
