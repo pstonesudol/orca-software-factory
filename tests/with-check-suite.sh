@@ -488,7 +488,8 @@ ok "e2e wait: the first e2e run starts" "wait_for 5 test -f '$EVENTS/started-F1'
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" F2 >/dev/null 2>"$EVENTS/f2.err" &
 f2pid=$!
 printf '%s\n' "$f2pid" >> "$T/bgpids"
-ok "e2e wait: the second e2e run waits for the exclusive e2e place" "wait_for 5 file_has '$EVENTS/f2.err' 'with-check: waiting for a free check slot'"
+ok "e2e wait: the second e2e run waits for the e2e lock" "wait_for 5 file_has '$EVENTS/f2.err' 'lock: waiting for e2e'"
+ok "e2e wait: the second e2e run takes no check ticket while it waits for the lock" "ticket_count_is 1"
 ok "e2e wait: the second e2e run has not started" "[ ! -e '$EVENTS/started-F2' ]"
 launch_check "$EVENTS/nf.err" -- "$T/bin/hold-cmd" NF
 ok "e2e wait: a later normal check starts while the second e2e waits" "wait_for 5 test -f '$EVENTS/started-NF'"
@@ -502,6 +503,27 @@ ok "e2e wait: the runs and the passing normal check started in queue order" "[ \
 wait "$f1pid" || true
 wait "$f2pid" || true
 wait_for 5 test -f "$EVENTS/ended-F2"
+wait_for 5 no_tickets
+
+echo "--- an e2e run waiting for the install lock takes no check slot"
+write_policy 1
+fresh_events e2einstall
+mkdir -p "$SF/state/locks/install"
+printf '{"owner":"installer","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SF/state/locks/install/owner.json"
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" EI >/dev/null 2>"$EVENTS/ei.err" &
+eipid=$!
+printf '%s\n' "$eipid" >> "$T/bgpids"
+ok "e2e install wait: the e2e run waits for the install lock" "wait_for 5 file_has '$EVENTS/ei.err' 'lock: waiting for e2e'"
+ok "e2e install wait: no e2e lock or check ticket was taken" "[ ! -d '$SF/state/locks/e2e' ] && no_tickets"
+rc=0
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_WAIT_MAX_MIN=0 "$D/bin/with-check.sh" -- touch "$T/normal-during-install-ran" >/dev/null 2>"$EVENTS/normal.err" || rc=$?
+ok "e2e install wait: a normal check still runs at limit 1 while the e2e run waits" "[ '$rc' = 0 ] && [ -e '$T/normal-during-install-ran' ]"
+ok "e2e install wait: the e2e run has still not started" "[ ! -e '$EVENTS/started-EI' ]"
+rm -rf "$SF/state/locks/install"
+ok "e2e install wait: the e2e run starts once the install lock is released" "wait_for 5 test -f '$EVENTS/started-EI'"
+: > "$EVENTS/release-EI"
+wait "$eipid" || true
+wait_for 5 test -f "$EVENTS/ended-EI"
 wait_for 5 no_tickets
 
 echo "--- nested call with limit 1, and a ticket from another factory folder is ignored"
