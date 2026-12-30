@@ -326,6 +326,26 @@ chmod +x "$T/sqlite-stdin-bin/sqlite3"
 rc=0; PATH="$T/sqlite-stdin-bin:$PATH" bash "$SCRIPT" --days 1 --json > "$T/sqlite-stdin.json" 2>/dev/null || rc=$?
 ok "the OpenCode SQL is passed to sqlite3 on stdin" "[ $rc = 0 ] && jq -e '.complete == true and ([.workers[] | select(.dispatch == \"ctx_under\")][0].tokens == 199999)' '$T/sqlite-stdin.json' >/dev/null"
 
+# Invalid OpenCode step rows keep their run and report it source-unreadable.
+BAD_DB="$T/invalid-steps.db"
+db_init "$BAD_DB"
+db_session "$BAD_DB" ses_bad "" "$F/worktrees/under"
+db_dispatch "$BAD_DB" ses_bad 5 "$T_M1" ctx_bad
+db_step "$BAD_DB" ses_bad 10 "$T_M1" 5000 0 0 0
+db_msg "$BAD_DB" ses_bad assistant 20 "$T_M1" '{"tokens":{"input":300000'
+db_session "$BAD_DB" ses_good "" "$F/worktrees/equal"
+db_dispatch "$BAD_DB" ses_good 5 "$T_M1" ctx_good
+db_step "$BAD_DB" ses_good 10 "$T_M1" 1000 0 0 0
+db_session "$BAD_DB" ses_bad_lead "" "$LEAD_DIR"
+db_msg "$BAD_DB" ses_bad_lead assistant 10 "$T_M1" '{"tokens":'
+INVALID_LOG="$T/invalid-log.jsonl"
+: > "$INVALID_LOG"
+printf '{"time":"%s","project":"P","issue":"DEV-90","stage":"dev","result":"worker started","event":"worker_start","model":"opencode-go/model-a","dispatch":"ctx_bad"}\n' "$(utc_ago 10 M)" >> "$INVALID_LOG"
+printf '{"time":"%s","project":"P","issue":"DEV-91","stage":"dev","result":"worker started","event":"worker_start","model":"opencode-go/model-a","dispatch":"ctx_good"}\n' "$(utc_ago 10 M)" >> "$INVALID_LOG"
+rc=0; FACTORY_CONTEXT_OPENCODE_DB="$BAD_DB" FACTORY_LOG="$INVALID_LOG" bash "$SCRIPT" --days 1 --json > "$T/invalid-steps.json" 2>/dev/null || rc=$?
+ok "an invalid OpenCode step marks its owning run source-unreadable, not an earlier step" "[ $rc = 0 ] && jq -e '.complete == false and ([.sources[] | select(.name == \"opencode\")][0] | .status == \"partial\" and .message != null) and ([.workers[] | select(.dispatch == \"ctx_bad\")][0] | .tokens == null and .peak == null and .at == null and .over == null and .reason == \"source-unreadable\") and ([.workers[] | select(.dispatch == \"ctx_good\")][0].tokens == 1000)' '$T/invalid-steps.json' >/dev/null"
+ok "an invalid OpenCode step marks its owning lead chat not measured" "jq -e '.leads | map(select(.session == \"ses_bad_lead\")) | length == 1 and .[0].tokens == null and .[0].over == null and .[0].reason == \"source-unreadable\"' '$T/invalid-steps.json' >/dev/null"
+
 # 13. Reasons.
 ok "a logged run with no session is no-session and one with no step is no-step" "jq -e '([.workers[] | select(.dispatch == \"ctx_nosession\")][0] | .reason == \"no-session\" and .tokens == null and .over == null) and ([.workers[] | select(.dispatch == \"ctx_nostep\")][0] | .reason == \"no-step\" and .tokens == null and .over == null)' '$T/base.json' >/dev/null"
 

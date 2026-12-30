@@ -239,14 +239,16 @@ if [ "$OC_STATUS" = ok ]; then
       OC_STATUS=partial; OC_MSG="some opencode rows could not be read"
     fi
     jq -c '
+      (.valid == 1) as $ok |
       {session:.session, seq:.seq,
        time: (if (.time | type) == "number" then ((.time / 1000) | floor) else null end),
        dir:.dir,
-       tokens: ((.tokens // 0) | if type == "number" then . else 0 end),
-       model: (if (.provider | type) == "string" and (.provider | length) > 0 and (.model_id | type) == "string" and (.model_id | length) > 0 then "\(.provider)/\(.model_id)"
-               elif (.model_id | type) == "string" then .model_id
+       valid: $ok,
+       tokens: (if $ok then ((.tokens // 0) | if type == "number" then . else 0 end) else null end),
+       model: (if $ok and (.provider | type) == "string" and (.provider | length) > 0 and (.model_id | type) == "string" and (.model_id | length) > 0 then "\(.provider)/\(.model_id)"
+               elif $ok and (.model_id | type) == "string" then .model_id
                else null end)}
-      | select(.tokens > 0)
+      | select((.valid == true and .tokens > 0) or (.valid == false))
     ' "$WORK/oc_steps_raw.jsonl" > "$WORK/oc_steps.jsonl" 2>/dev/null || { OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_steps.jsonl"; }
     jq -s '.' "$WORK/oc_steps.jsonl" > "$WORK/oc_steps.json"
   fi
@@ -415,18 +417,23 @@ def owner_steps($dispatches; $steps):
     $st + {owner: (if $o == null then null else $o.dispatch end)}
   );
 def measure_dispatch($id; $owned; $limit):
-  ($owned | map(select(.owner == $id)) | group_by(.session) |
-    map(
-      sort_by(.seq) as $ss |
-      ($ss | last) as $last |
-      {session: .[0].session, tokens: $last.tokens,
-       peak: ($ss | map(.tokens) | max),
-       time: (if ($last.time | type) == "number" then $last.time else -1 end)}
-    ) | max_by(.time)
-  ) as $best |
-  if $best == null then {ok: false, reason: "no-step"}
-  else {ok: true, tokens: $best.tokens, peak: $best.peak,
-        at: ($best.time | iso), over: ($best.tokens >= $limit)}
+  ($owned | map(select(.owner == $id))) as $rows |
+  if ($rows | map(select(.valid == false)) | length) > 0 then
+    {ok: false, reason: "source-unreadable"}
+  else
+    ($rows | group_by(.session) |
+      map(
+        sort_by(.seq) as $ss |
+        ($ss | last) as $last |
+        {session: .[0].session, tokens: $last.tokens,
+         peak: ($ss | map(.tokens) | max),
+         time: (if ($last.time | type) == "number" then $last.time else -1 end)}
+      ) | max_by(.time)
+    ) as $best |
+    if $best == null then {ok: false, reason: "no-step"}
+    else {ok: true, tokens: $best.tokens, peak: $best.peak,
+          at: ($best.time | iso), over: ($best.tokens >= $limit)}
+    end
   end;
 def worker_row($w; $dispatches; $owned; $status; $limit):
   def unmeasured($reason):
@@ -451,17 +458,22 @@ def lead_rows($steps; $source; $limit):
   $steps | group_by([.bot, .session]) |
   map(
     sort_by(.seq) as $ss |
-    ($ss | last) as $last |
-    {bot: .[0].bot, session: .[0].session, model: $last.model, source: $source,
-     tokens: $last.tokens, peak: ($ss | map(.tokens) | max),
-     at: ($last.time | iso), over: ($last.tokens >= $limit)}
+    if ($ss | map(select(.valid == false)) | length) > 0 then
+      {bot: .[0].bot, session: .[0].session, model: null, source: $source,
+       tokens: null, peak: null, at: null, over: null, reason: "source-unreadable"}
+    else
+      ($ss | last) as $last |
+      {bot: .[0].bot, session: .[0].session, model: $last.model, source: $source,
+       tokens: $last.tokens, peak: ($ss | map(.tokens) | max),
+       at: ($last.time | iso), over: ($last.tokens >= $limit), reason: null}
+    end
   );
 
 ($oc[0]) as $oc_state |
 ($cl[0]) as $cl_state |
 ($workers[0]) as $win |
 ($oc_dispatch[0]) as $oc_dispatches |
-($oc_steps[0] | map(select((.tokens | type) == "number" and .tokens > 0))) as $oc_steps_norm |
+($oc_steps[0] | map(select(.valid == false or ((.tokens | type) == "number" and .tokens > 0)))) as $oc_steps_norm |
 ($cl_dispatch[0]) as $cl_dispatches |
 ($cl_steps[0] | map(select((.tokens | type) == "number" and .tokens > 0))) as $cl_steps_norm |
 ($cl_leads[0] | map(select((.tokens | type) == "number" and .tokens > 0))) as $cl_lead_steps |
