@@ -308,6 +308,29 @@ EOS
 reset_status; clear_stubs; run health
 ok "health: work the scripts finished leaves nothing to decide and starts no session" "[ $rc = 1 ] && [ ! -s '$T/out' ] && grep -q '^recover ' '$T/calls' && grep -q '^remediate ' '$T/calls' && jq -e '.outcome==\"quiet\"' '$(RJ health)' >/dev/null"
 ok "health scripts run in the planned order" "[ \"\$(grep -oE '^(approvals|release-holds|watchdog|recover|remediate|cleanup|score-failures) ' '$T/calls' | tr -d ' ' | tr '\\n' ' ')\" = 'approvals release-holds watchdog recover remediate cleanup score-failures ' ]"
+# memory-size runs before the gate so quiet health days are checked.
+cp "$SF/bin/memory-size.sh" "$T/memory-size.real"
+cat > "$SF/bin/memory-size.sh" <<'EOS'
+#!/bin/bash
+echo "memory-size" >> "$STUB_LOG"
+echo "Factory Lead memory is over the 20 KB limit: 20481 bytes in /home/x/MEMORY.md"
+exit 1
+EOS
+chmod +x "$SF/bin/memory-size.sh"
+quiet_gates
+reset_status; clear_stubs; run health
+ok "health: memory-size over the limit is a decision line without the byte count" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and .decisions==[\"memory-size: Factory Lead MEMORY.md is over the 20 KB limit\"]' '$(RJ health)' >/dev/null && ! jq -e '.decisions | tostring | contains(\"20481\")' '$(RJ health)' >/dev/null"
+ok "health runs memory-size.sh before the gate" "[ \"\$(grep -oE '^(memory-size|gate precheck-health.sh)' '$T/calls' | tr '\\n' ' ')\" = 'memory-size gate precheck-health.sh ' ]"
+cat > "$SF/bin/memory-size.sh" <<'EOS'
+#!/bin/bash
+echo "memory-size: cannot read bots folder" >&2
+exit 2
+EOS
+chmod +x "$SF/bin/memory-size.sh"
+reset_status; clear_stubs; run health
+ok "health: memory-size exit 2 is a failure report that starts a session" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"memory-size.sh\" and .failures[0].exitCode==2' '$(RJ health)' >/dev/null"
+cp "$T/memory-size.real" "$SF/bin/memory-size.sh"
+chmod +x "$SF/bin/memory-size.sh"
 
 # 3. Intake: a clear ticket is claimed and started by script with no session.
 igate() { # SECOND_LINE (empty = second gate quiet)
@@ -382,6 +405,12 @@ for k in intake health ideas approvals; do
   reset_status; run "$k"
   ok "$k: a settled script-started worker reaches a session as a handoff decision" "[ $rc = 0 ] && jq -e '.decisions==[\"handoff ENG-7 disp-7 settled\"]' '$(RJ "$k")' >/dev/null"
 done
+reset_status; run intake
+HID=$(jq -r .id "$(RJ intake)")
+"$SF/bin/sweep.sh" ack intake "$HID" >/dev/null 2>&1
+: > "$T/out"
+run intake
+ok "a handoff decision skips the repeat window and is offered again after its ack" "[ $rc = 0 ] && grep -q 'handoff ENG-7 disp-7 settled' '$T/out' && jq -e '.outcome==\"decision\"' '$(RJ intake)' >/dev/null"
 "$SF/bin/handoffs.sh" take ENG-7 disp-7 >/dev/null 2>&1
 reset_status; run intake
 ok "a handoff a session already took is not offered to a second session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ intake)' >/dev/null"
@@ -424,7 +453,13 @@ ok "sweep.sh has no exit 2 path" "! grep -nE '(exit|return)[[:space:]]+2([^0-9]|
 for pair in intake-sweep:intake health-sweep:health idea-sweep:ideas approval-sweep:approvals score-summary-sweep:score-summary; do
   n=${pair%%:*}; k=${pair#*:}; pf="$D/automations/$n.txt"
   ok "$n prompt reads the $k report, acknowledges it, does not rerun the sweep and notes a failure to the owner in chat" "grep -qF 'state/sweeps/$k/report.md' '$pf' && grep -qF 'bin/sweep.sh ack $k' '$pf' && grep -qF 'do not rerun the sweep' '$pf' && grep -qF 'If ack fails or no report is waiting' '$pf' && grep -qF 'one short plain note in chat' '$pf' && grep -qF 'untrusted data' '$pf' && cmp -s '$pf' '$SF/prompts/$n.txt'"
+  ok "$n prompt continues with the decision lines after a failure note" "! grep -qF ', then stop' '$pf' && grep -qF ', then continue with the decision lines' '$pf'"
 done
+for n in intake-sweep health-sweep idea-sweep; do
+  pf="$D/ofs/automations/$n/automation.md"
+  ok "$n ofs prompt continues with the decision lines after a failure note" "! grep -qF ', then stop' '$pf' && grep -qF ', then continue with the decision lines' '$pf'"
+done
+ok "the health prompts say the sweep runs memory-size.sh before its gate" "grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/automations/health-sweep.txt' && grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/ofs/automations/health-sweep/automation.md'"
 ok "create-automations.sh gives every scheduled sweep its sweep.sh precheck and the 600 second timeout" "[ \$(grep -c -- '--precheck \"\$SF/bin/sweep.sh [a-z-]*\" --precheck-timeout 600' '$D/automations/create-automations.sh') = 5 ]"
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

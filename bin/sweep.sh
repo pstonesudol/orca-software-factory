@@ -310,6 +310,12 @@ job_main() {
         ;;
       health)
         run_handoffs
+        run_script memory-size.sh "$SF/bin/memory-size.sh"
+        if [ "$LAST_RC" = 1 ]; then
+          add_decision "memory-size: Factory Lead MEMORY.md is over the 20 KB limit"
+        elif [ "$LAST_RC" != 0 ]; then
+          record_failure memory-size.sh "$LAST_RC" "$LAST_OUT"
+        fi
         run_gate precheck-health.sh
         if [ "$LAST_RC" = 0 ]; then
           for cmd in approvals.sh release-holds.sh watchdog.sh recover.sh remediate.sh; do
@@ -468,7 +474,7 @@ ack_time() { jq -r '.acknowledgedAt // .ackedAt // empty' "$1/ack.json" 2>/dev/n
 ack_outcome() { jq -r '.outcome // empty' "$1/ack.json" 2>/dev/null; }
 
 offer_existing() { # DIR KIND -> returns 0 if offered (caller exits 0), 1 if quiet/suppressed
-  local dir=$1 kind=$2 report="$1/report.json" outcome rid now offered_ep offered_at fp afp aout at at_ep window
+  local dir=$1 kind=$2 report="$1/report.json" outcome rid now offered_ep offered_at fp afp aout at at_ep window has_handoff
   [ -f "$report" ] || return 1
   outcome=$(jq -r '.outcome // empty' "$report" 2>/dev/null)
   if [ -z "$outcome" ]; then
@@ -483,14 +489,16 @@ offer_existing() { # DIR KIND -> returns 0 if offered (caller exits 0), 1 if qui
   fi
   if report_is_acked "$dir" "$rid"; then return 1; fi
   now=$(now_epoch)
-  # Repeat window for the same acknowledged decision set or failure.
+  # Repeat window for the same acknowledged decision set or failure. A handoff decision is
+  # offered on every tick because a session may not have taken it yet.
   fp=$(report_fingerprint "$report")
+  has_handoff=$(jq -r '((.decisions // .decision_lines // .decisionLines // []) | map(tostring) | any(startswith("handoff ")))' "$report" 2>/dev/null)
   ack="$dir/ack.json"
   if [ -f "$ack" ]; then
     afp=$(ack_fingerprint "$dir")
     aout=$(ack_outcome "$dir")
     at=$(ack_time "$dir")
-    if [ -n "$afp" ] && [ "$afp" = "$fp" ] && [ -n "$at" ]; then
+    if [ "$has_handoff" != true ] && [ -n "$afp" ] && [ "$afp" = "$fp" ] && [ -n "$at" ]; then
       at_ep=$(iso_to_epoch "$at" 2>/dev/null) || at_ep=0
       window="$REPEAT_FAILURE"
       [ "$aout" = decision ] && window="$REPEAT_DECISION"
