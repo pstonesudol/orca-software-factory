@@ -278,12 +278,16 @@ STUB_ORCA_QUESTIONS=$(jq -nc --argjson c1 "$ASK1_MS" --argjson c2 "$ASK2_MS" '{
     items: [
       {uid: "question-fx-101", number: 3, title: "Should the preview check gate the release?",
        question: {eventId: "evt-fx-101", gist: "Should the preview check gate the release?",
-         decisions: [{question: "Should the preview check gate the release?"}]},
+         decisions: [{question: "Should the preview check gate the release?",
+                      replies: [{label: "Gate it", detail: "Wait for the preview check", recommended: true},
+                                {label: "Ship without it"}]}]},
        links: [{kind: "url", ref: "https://linear.app/lumen/issue/FX-101"}], createdAt: $c1},
       {uid: "question-fx-102", number: 4, title: "Which default should the export use?",
        question: {eventId: "evt-fx-102", gist: "Which default should the export use?",
-         decisions: [{question: "Which currency should the export default to?"},
-                     {question: "Which format should the export default to?"}]},
+         decisions: [{question: "Which currency should the export default to?", multi: true,
+                      replies: [{label: "USD", detail: "Use the billing currency", recommended: true},
+                                {label: "EUR"}]},
+                     {question: "Which format should the export default to?", replies: []}]},
        links: [{kind: "url", ref: "https://linear.app/lumen/issue/FX-102"}], createdAt: $c2}
     ]
   }
@@ -456,7 +460,7 @@ ok "run C remote with failing sources exits 0" "[ $rc = 0 ]"
 ok "run C remote with failing sources stderr is empty" "[ ! -s '$T/log/run-c.err' ]"
 ok "run C remote with failing sources prints valid JSON" "jq -e 'type == \"object\"' '$T/log/run-c.json' >/dev/null 2>&1"
 
-ok "run A local fills a non-empty questions list with documented row fields" "jq -e '.questions | type == \"array\" and length == 2 and all(.[]; (keys | sort) == [\"askCount\",\"botId\",\"issue\",\"number\",\"since\",\"text\",\"title\"] and (.botId | type) == \"string\" and (.number | type) == \"number\" and (.title | type) == \"string\" and (.text | type) == \"string\" and (.askCount | type) == \"number\" and (.issue | type) == \"string\" and (.since | type) == \"string\" and .askCount >= 1)' '$T/log/run-a.json' >/dev/null 2>&1"
+ok "run A local fills a non-empty questions list with documented row fields" "jq -e '.questions | type == \"array\" and length == 2 and all(.[]; (keys | sort) == [\"askCount\",\"asks\",\"botId\",\"issue\",\"number\",\"since\",\"text\",\"title\"] and (.botId | type) == \"string\" and (.number | type) == \"number\" and (.title | type) == \"string\" and (.text | type) == \"string\" and (.askCount | type) == \"number\" and (.issue | type) == \"string\" and (.since | type) == \"string\" and .askCount >= 1 and (.asks | type) == \"array\" and (.asks | length) > 0)' '$T/log/run-a.json' >/dev/null 2>&1"
 ok "run B fills remote-only fields the local run leaves null" "jq -e '(.claims | any(.[]; (.title | type) == \"string\" and (.issueUrl | type) == \"string\")) and (.claims | any(.[]; (.pr.state | type) == \"string\" and (.pr.checks | type) == \"string\"))' '$T/log/run-b.json' >/dev/null 2>&1"
 ok "run C reports failed linear and forge sources with messages" "jq -e '(.sources | any(.[]; .name == \"linear\" and .state == \"failed\" and .message == \"linear read failed\")) and (.sources | any(.[]; .name == \"forge\" and .state == \"failed\" and .message == \"github checks read failed\"))' '$T/log/run-c.json' >/dev/null 2>&1"
 ok "run C reports the unreadable questions cards as null with a failed source message" "jq -e '.questions == null and (.sources | any(.[]; .name == \"orca-questions\" and .state == \"failed\" and .message == \"orca questions read failed\"))' '$T/log/run-c.json' >/dev/null 2>&1"
