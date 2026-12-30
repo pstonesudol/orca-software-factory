@@ -3,8 +3,9 @@
 # Run one local check through the shared queue under state/checks. The queue caps checks at
 # limits.maxConcurrentChecks (default 4), keeps arrival order, prints waiting lines with the
 # queue position and limit, and removes a ticket only when its runner is dead and its recorded
-# child process group is gone. A nested call inside a live ticket in the same queue directory
-# runs directly so it never waits for a second slot.
+# child process group is gone. A ticket marked starting before the fork is kept alive for a few
+# seconds while its child records its group. A nested call inside a live ticket in the same queue
+# directory runs directly so it never waits for a second slot.
 main() {
 CALLER_PATH=$PATH
 CALLER_READONLY_SET=0
@@ -42,7 +43,7 @@ restore_caller_env() {
 }
 
 ticket_dead() { # FILE
-  local f=$1 base pid parsed rpid rstart cstate cpgid cstart
+  local f=$1 base pid parsed rpid rstart cstate cpgid cstart sat sepoch sage grace
   base=${f##*/}
   pid=${base#*-}
   pid=${pid%%-*}
@@ -60,7 +61,16 @@ ticket_dead() { # FILE
   _factory_check_pid_dead "$rpid" "$rstart" || return 1
   cstate=$(jq -r 'if (type!="object") then "none" elif ((has("childPgid")|not) and (has("pgid")|not)) or ((.childPgid // .pgid) == null) then "none" elif (((.childPgid // .pgid)|type)=="number") and ((.childPgid // .pgid) == ((.childPgid // .pgid)|floor)) and ((.childPgid // .pgid) > 0) then "ok" else "bad" end' "$f" 2>/dev/null) || cstate=bad
   case "$cstate" in
-    none) return 0;;
+    none)
+      sat=$(jq -r 'if (.startingAt|type)=="string" then .startingAt else "" end' "$f" 2>/dev/null) || sat=""
+      if [ -n "$sat" ]; then
+        if ! sepoch=$(iso_to_epoch "$sat" 2>/dev/null); then return 1; fi
+        grace=${FACTORY_CHECK_START_GRACE_SECONDS:-5}
+        case "$grace" in ''|*[!0-9]*) grace=5;; esac
+        sage=$(( $(now_epoch) - sepoch ))
+        [ "$sage" -lt "$grace" ] && return 1
+      fi
+      return 0;;
     bad) return 1;;
   esac
   cpgid=$(jq -r '(.childPgid // .pgid)|tostring' "$f" 2>/dev/null)
@@ -106,7 +116,17 @@ record_child() { # PGID
   _factory_running_pid_plain "$pgid" || return 0
   start=$(_factory_process_start "$pgid")
   tmp=$(mktemp "$CHECKS_DIR/.child.XXXXXX" 2>/dev/null) || return 0
-  if jq --argjson childPgid "$pgid" --arg childStart "$start" '.childPgid=$childPgid | .childStart=$childStart' "$TICKET" > "$tmp" 2>/dev/null; then
+  if jq --argjson childPgid "$pgid" --arg childStart "$start" '.childPgid=$childPgid | .childStart=$childStart | del(.startingAt)' "$TICKET" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$TICKET" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+}
+mark_starting() {
+  local tmp
+  [ -n "${TICKET:-}" ] && [ -f "$TICKET" ] || return 0
+  tmp=$(mktemp "$CHECKS_DIR/.starting.XXXXXX" 2>/dev/null) || return 0
+  if jq --arg at "$(date -u +%FT%TZ)" '.startingAt=$at' "$TICKET" > "$tmp" 2>/dev/null; then
     mv -f "$tmp" "$TICKET" 2>/dev/null || rm -f "$tmp"
   else
     rm -f "$tmp"
@@ -257,6 +277,7 @@ while :; do
   sleep "$POLL"
 done
 
+mark_starting
 if [ -t 0 ]; then
   set -m
   (

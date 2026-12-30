@@ -295,6 +295,24 @@ ok "killed runner: a dead ticket without a child is removed and the next check s
 wait "$dpid" || true
 wait_for 5 no_tickets
 
+write_policy 1
+fresh_events starting
+sleep 0.05 &
+dead_pid3=$!
+wait "$dead_pid3" 2>/dev/null || true
+printf '{"pid":%s,"start":"old start","exclusive":null,"at":"2026-01-01T00:00:00Z","startingAt":"%s"}\n' "$dead_pid3" "$(date -u +%FT%TZ)" > "$SF/state/checks/0000000001-$dead_pid3-starting.json"
+launch_check "$EVENTS/errS" -- "$T/bin/hold-cmd" S
+ok "starting ticket: a fresh starting marker keeps a ticket whose runner is dead" "wait_for 5 file_has '$EVENTS/errS' 'with-check: waiting for a free check slot'"
+ok "starting ticket: the next check does not start while the starting marker is fresh" "[ ! -e '$EVENTS/started-S' ]"
+ticket_tmp="$SF/state/checks/.update.$$"
+old_iso=$(utc_ago 1 M)
+jq --arg at "$old_iso" '.startingAt=$at' "$SF/state/checks/0000000001-$dead_pid3-starting.json" > "$ticket_tmp" && mv -f "$ticket_tmp" "$SF/state/checks/0000000001-$dead_pid3-starting.json"
+ok "starting ticket: an old starting marker lets the next check start" "wait_for 5 test -f '$EVENTS/started-S'"
+: > "$EVENTS/release-S"
+wait "$LAST_BG" 2>/dev/null || true
+wait_for 5 test -f "$EVENTS/ended-S"
+wait_for 5 no_tickets
+
 echo "--- killed runner with a live child keeps its place until the child ends"
 write_policy 1
 fresh_events killedchild
