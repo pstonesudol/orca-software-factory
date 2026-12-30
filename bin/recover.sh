@@ -405,8 +405,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case "$SF_START_PROBE" in
     live)
       if [ $DRY = 1 ]; then echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"; unlock_claim; continue; fi
+      ADOPT_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F" 2>/dev/null) || ADOPT_RELEASE_REASON=""
       apply_fix_start_update "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
+        if [ "$SF_START_PROBE_STAGE" = root-cause ] && [ -n "$ADOPT_RELEASE_REASON" ]; then
+          "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$ADOPT_RELEASE_REASON"
+        fi
         log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
         echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
       else

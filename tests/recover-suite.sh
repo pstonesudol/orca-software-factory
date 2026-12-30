@@ -1712,6 +1712,17 @@ jq '.attempts=1 | .clashRounds=2 | .prNumber=5' "$F" > "$F.tmp" && mv "$F.tmp" "
 STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-rc-adopt)]")" "$SFT/bin/recover.sh" > "$T/log/recover-rootcause-live" 2>&1; rc=$?
 ok "a live root-cause mark is adopted without charging a round" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt\" and .attempts==1 and .clashRounds==2 and .rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-adopt\" and (.fixRounds // [] | length)==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null && grep -q 'adopted dispatch disp-rc-adopt for stage root-cause start in progress; no second worker started' '$T/log/recover-rootcause-live'"
 
+echo "--- DEV-818 F11: adopting a live root-cause start keeps the factory release marker"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.factoryReleaseReason="stage fix made no progress" | .prNumber=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-1-1",pr:5,cause:"failed_check",head:"def456"}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-rc-adopt-f11)]")" "$SFT/bin/recover.sh" > "$T/log/recover-rootcause-live-f11" 2>&1; rc=$?
+ok "DEV-818 F11 root-cause adoption keeps factoryReleaseReason with the adopted dispatch" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt-f11\" and .factoryReleaseReason==\"stage fix made no progress\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && grep -q 'adopted dispatch disp-rc-adopt-f11 for stage root-cause start in progress; no second worker started' '$T/log/recover-rootcause-live-f11'"
+
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 fix

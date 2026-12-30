@@ -155,7 +155,7 @@ increment_review_retry() { # FILE: add one extraReviewRetries continuation retry
   local f=$1
   jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
 }
-mark_root_cause_handoff_retry() { # FILE: record that the root-cause hand-on failed once, so later sweeps apply the round budget
+mark_root_cause_handoff_retry() { # FILE: record that the root-cause hand-on has run, so later sweeps apply the round budget
   local f=$1
   jq 'if (.rootCause|type)=="object" then .rootCause.handoffRetry=true else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
 }
@@ -758,8 +758,12 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD adopt $K PR $PR at $ADOPT_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
         unlock_claim; continue
       fi
+      ADOPT_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F" 2>/dev/null) || ADOPT_RELEASE_REASON=""
       apply_fix_start_update "$K" "$ADOPT_STAGE" "$SF_START_PROBE_DISPATCH"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$ADOPT_STAGE" "$SF_START_PROBE_DISPATCH"; then
+        if [ "$ADOPT_STAGE" = root-cause ] && [ -n "$ADOPT_RELEASE_REASON" ]; then
+          "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$ADOPT_RELEASE_REASON"
+        fi
         log "$K" remediate "adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress at PR $PR; no second worker started"
         echo "skip $K PR $PR: adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress; no second worker started"
       else
@@ -1165,7 +1169,14 @@ while [ "$i" -lt "$COUNT" ]; do
         log "$K" remediate "could not remove factory-added needs-human label before continuing the merge queue for PR $PR, retrying next sweep"
         unlock_claim; continue
       fi
-      if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
+      if [ "$ROOT_CAUSE_HANDON" = 1 ]; then
+        if ! mark_root_cause_handoff_retry "$F"; then
+          echo "warning: could not record the root-cause hand-on for $K PR $PR"
+          log "$K" remediate "could not record the root-cause hand-on for PR $PR, retrying next sweep"
+          unlock_claim; continue
+        fi
+      fi
+      if [ "$ROOT_CAUSE_HANDON" = 0 ] || [ "$ROOT_CAUSE_HANDOFF_RETRY" = 1 ]; then
         if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
       fi
       unlock_claim
