@@ -127,8 +127,12 @@ job_main() {
   job_cleanup() {
     _factory_running_cleanup 2>/dev/null || true
     rm -rf "$work" 2>/dev/null || true
-    if [ -f "$dir/job.lock/pid" ] && [ "$(cat "$dir/job.lock/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$dir/job.lock" 2>/dev/null || true; fi
-    if [ -f "$dir/job.json" ] && [ "$(jq -r '.pid // empty' "$dir/job.json" 2>/dev/null)" = "$$" ]; then rm -f "$dir/job.json" 2>/dev/null || true; fi
+    # Keep job.json and job.lock unless a report exists, so the next tick reports a job that
+    # ended without writing one as a failure instead of silently starting a fresh job.
+    if [ -f "$dir/report.json" ]; then
+      if [ -f "$dir/job.lock/pid" ] && [ "$(cat "$dir/job.lock/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$dir/job.lock" 2>/dev/null || true; fi
+      if [ -f "$dir/job.json" ] && [ "$(jq -r '.pid // empty' "$dir/job.json" 2>/dev/null)" = "$$" ]; then rm -f "$dir/job.json" 2>/dev/null || true; fi
+    fi
   }
   trap job_cleanup EXIT
 

@@ -276,10 +276,40 @@ else
 fi
 wait "$RPID"
 reset_status
+cat > "$SF/bin/score-summary.sh" <<'EOS'
+#!/bin/bash
+echo "run $$" >> "$STUB_SCORE_LOG"
+while [ ! -f "$STUB_SCORE_RELEASE" ]; do sleep 0.05 2>/dev/null || sleep 1; done
+echo "long decision line"
+exit 0
+EOS
+chmod +x "$SF/bin/score-summary.sh"
+: > "$T/score.runs"; rm -f "$T/score.release"
+export STUB_SCORE_LOG="$T/score.runs" STUB_SCORE_RELEASE="$T/score.release"
 FACTORY_SWEEP_WAIT_SECONDS=0 "$SF/bin/sweep.sh" score-summary > "$T/w1" 2>&1; w1=$?
+run score-summary; w2=$rc
+: > "$T/score.release"
 i=0; while [ $i -lt 100 ] && [ ! -f "$SF/state/sweeps/score-summary/report.json" ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
 run score-summary
-ok "a job longer than the wait is quiet first and collected next tick without starting twice" "[ $w1 = 1 ] && [ $rc = 0 ] && grep -q 'long decision line' '$T/out' && [ \$(grep -c 'sleep 1' '$SF/bin/score-summary.sh') = 1 ]"
+ok "a job longer than the wait is quiet first and collected next tick without starting twice" "[ $w1 = 1 ] && [ $w2 = 1 ] && [ $rc = 0 ] && grep -q 'long decision line' '$T/out' && [ \$(wc -l < '$T/score.runs' | tr -d ' ') = 1 ]"
+# a job that dies without a report keeps job.json so the next tick reports it as a failure
+cat > "$SF/bin/score-summary.sh" <<'EOS'
+#!/bin/bash
+echo "run $$" >> "$STUB_SCORE_LOG"
+sleep 2
+echo "should not be offered"
+exit 0
+EOS
+chmod +x "$SF/bin/score-summary.sh"
+reset_status; : > "$T/score.runs"; export STUB_SCORE_LOG="$T/score.runs"
+FACTORY_SWEEP_WAIT_SECONDS=0 "$SF/bin/sweep.sh" score-summary > "$T/w1" 2>&1; w1=$?
+i=0; while [ $i -lt 100 ] && [ ! -s "$T/score.runs" ]; do sleep 0.05 2>/dev/null || sleep 1; i=$((i+1)); done
+JPID=$(jq -r '.pid // empty' "$SF/state/sweeps/score-summary/job.json" 2>/dev/null)
+kill -TERM "$JPID" 2>/dev/null || true
+i=0; while [ $i -lt 100 ] && [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; do sleep 0.05 2>/dev/null || sleep 1; i=$((i+1)); done
+run score-summary
+ok "a job that dies without a report after the wait becomes a failure report and is not restarted silently" "[ $w1 = 1 ] && [ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/score-summary/report.json' >/dev/null && [ \$(wc -l < '$T/score.runs' | tr -d ' ') = 1 ]"
+unset STUB_SCORE_LOG STUB_SCORE_RELEASE
 
 # ---------------- wider cases: every kind, every script, repeats and prompts ----------------
 RJ() { printf '%s\n' "$SF/state/sweeps/$1/report.json"; }
