@@ -207,24 +207,70 @@ stop_leftover_group() {
   return 1
 }
 
+signal_process_groups() {
+  # Print every process group in the check's process tree: the command group and any group a child
+  # created (for example lock.sh with a command in its own group). Uses ps, and prints nothing
+  # when it cannot read the process table so the caller still signals the recorded child group.
+  local root=${CHILD_PID:-} grp=${CHILD_GROUP:-${CHILD_PID:-}} raw
+  [ -n "$root" ] || return 0
+  raw=$(LC_ALL=C ps -eo pid=,ppid=,pgid= 2>/dev/null) || return 0
+  [ -n "$raw" ] || return 0
+  printf '%s\n' "$raw" | awk -v root="$root" -v grp="$grp" '
+    { pid[NR]=$1; ppid[NR]=$2; pg[NR]=$3; if ($1==root || $3==grp) in_tree[$1]=1 }
+    END {
+      changed=1
+      while (changed) {
+        changed=0
+        for (i=1;i<=NR;i++) if (!(pid[i] in in_tree) && (ppid[i] in in_tree)) { in_tree[pid[i]]=1; changed=1 }
+      }
+      for (i=1;i<=NR;i++) if (pid[i] in in_tree) seen[pg[i]]=1
+      for (g in seen) print g
+    }'
+}
+signal_groups_gone() { # GROUP...
+  local g
+  for g in "$@"; do
+    _factory_check_group_gone "$g" || return 1
+  done
+  return 0
+}
 on_signal() { # EXIT_CODE
-  local code=$1 n=0 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} max_ticks group=${CHILD_GROUP:-} keep=0
+  local code=$1 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} deadline group=${CHILD_GROUP:-} keep=0 groups g
   case "$wait_s" in ''|*[!0-9]*) wait_s=10;; esac
-  max_ticks=$((wait_s * 10))
   trap '' TERM INT HUP
   if [ -n "${CHILD_PID:-}" ]; then
     [ -n "$group" ] || group=$CHILD_PID
-    kill -TERM -- -"$group" 2>/dev/null || kill -TERM "$CHILD_PID" 2>/dev/null || true
-    while [ "$n" -lt "$max_ticks" ]; do
-      _factory_check_group_gone "$group" && break
-      sleep 0.1
-      n=$((n + 1))
+    groups=$(signal_process_groups)
+    case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
+    for g in $groups; do
+      kill -TERM -- -"$g" 2>/dev/null || { [ "$g" = "$group" ] && kill -TERM "$CHILD_PID" 2>/dev/null; } || true
     done
-    kill -KILL -- -"$group" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
+    deadline=$(( $(now_epoch) + wait_s ))
+    while [ "$(now_epoch)" -lt "$deadline" ]; do
+      groups=$(signal_process_groups)
+      case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
+      # shellcheck disable=SC2086
+      signal_groups_gone $groups && break
+      sleep 0.1
+    done
+    groups=$(signal_process_groups)
+    case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
+    for g in $groups; do
+      kill -KILL -- -"$g" 2>/dev/null || { [ "$g" = "$group" ] && kill -KILL "$CHILD_PID" 2>/dev/null; } || true
+    done
     wait "$CHILD_PID" 2>/dev/null || true
-    n=0
-    while [ "$n" -lt 10 ] && ! _factory_check_group_gone "$group"; do sleep 0.1; n=$((n + 1)); done
-    _factory_check_group_gone "$group" || keep=1
+    deadline=$(( $(now_epoch) + 1 ))
+    while [ "$(now_epoch)" -lt "$deadline" ]; do
+      groups=$(signal_process_groups)
+      case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
+      # shellcheck disable=SC2086
+      signal_groups_gone $groups && break
+      sleep 0.1
+    done
+    groups=$(signal_process_groups)
+    case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
+    # shellcheck disable=SC2086
+    signal_groups_gone $groups || keep=1
   elif [ "${STOPPING_LEFTOVER:-0}" = 1 ] && [ -n "$group" ]; then
     # A signal during the leftover grace period must still KILL the leftover group before the slot
     # can be freed; otherwise the wrapper exits leaving the leftover running.
