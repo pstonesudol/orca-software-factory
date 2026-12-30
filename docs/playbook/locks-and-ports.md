@@ -22,7 +22,7 @@ bin/with-check.sh keeps one ticket file per run under state/checks in arrival or
 Each suite or shard is wrapped on its own, and several suites must never start in parallel inside one wrapper.
 A waiting run prints its position in the queue and the limit, repeats that line about every 60 seconds, and prints one line when it starts.
 A ticket is removed only when its runner is dead and its child process group, if recorded, is gone, so a killed runner whose tests still run keeps its place.
-A ticket marked starting before the fork and with no child process group recorded yet is kept alive for a few seconds while the child records its group.
+A ticket marked starting before the fork and with no child process group recorded yet is kept alive for a few seconds while the runner records the child's group, and the child does not run until that record is written.
 A waiting for a free check slot line is not a hang: use a long timeout or a background run and do not stop and restart it, because that loses its place.
 Unit tests, lint and typecheck take a place in this queue too; a later non-e2e check can pass an e2e run that is waiting for the e2e lock or its exclusive place.
 Workers get this rule in their spec.
