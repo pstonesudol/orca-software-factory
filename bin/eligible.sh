@@ -9,7 +9,7 @@
 eligible_tickets() {
   local sf="${SF:-$HOME/.orca/software-factory}"
   local pol="${P:-${POL:-$sf/intake-policy.json}}"
-  local tmp out rc errf line project key st team assignee afl pfx ex only claimed rows errs n
+  local tmp out rc errf line project key st team assignee afl pfx ex only claimed rows errs n repo_key
   [ -r "$pol" ] || { echo "eligible: policy file not readable: $pol" >&2; return 2; }
   command -v jq >/dev/null 2>&1 || { echo "eligible: jq not found in PATH ($PATH)" >&2; return 2; }
   command -v orca >/dev/null 2>&1 || { echo "eligible: orca not found in PATH ($PATH)" >&2; return 2; }
@@ -41,7 +41,9 @@ eligible_tickets() {
   [ -n "$names" ] || { rm -rf "$tmp"; return 0; }
   while IFS= read -r project; do
     [ -n "$project" ] || continue
-    team=$(jq -r --arg p "$project" '(.repositories[$p].team // .linear.teams[0]) // empty' "$pol" 2>/dev/null) || team=""
+    repo_key=$(FACTORY_PROJECT="$project" POL="$pol" SF="$sf" repository_key 2>/dev/null) || repo_key=""
+    [ -n "$repo_key" ] || repo_key="$project"
+    team=$(jq -r --arg p "$repo_key" '(.repositories[$p].team // .linear.teams[0]) // empty' "$pol" 2>/dev/null) || team=""
     [ -n "$team" ] || continue
     while IFS= read -r st; do
       [ -n "$st" ] || continue

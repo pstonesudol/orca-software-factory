@@ -64,8 +64,8 @@ EOS
 chmod +x "$SF/bin/run.sh" "$SF/bin/skip.sh"
 reset_case() {
   cp "$T/policy.base" "$P"
-  rm -rf "$SF/state/claims" "$SF/state/sweeps" "$HOME/orca"
-  rm -f "$SF/state/intake-pause.json"
+  rm -rf "$SF/state/claims" "$SF/state/sweeps" "$HOME/orca" "$SF/state/ideas"
+  rm -f "$SF/state/intake-pause.json" "$SF/state/projects.json"
   export STUB_REL_DIR="$T/rels"; mkdir -p "$STUB_REL_DIR"; rm -f "$STUB_REL_DIR"/*.json
   unset STUB_ISSUES_FILE STUB_UNREADABLE_KEY STUB_RUN_RC STUB_WORKTREE_FAIL STUB_STATUS_FAIL STUB_COMMENT_FAIL
   : > "$STUB_LOG"
@@ -126,6 +126,17 @@ ok "a worktree failure releases the claim with a comment and reset state" "[ $rc
 reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_STATUS_FAIL=1
 run
 ok "a failed Linear status write is a failure and never a second claim" "[ $rc = 1 ] && grep -q '^failure: ENG-1' '$T/out' && [ \$(grep -c '^orca linear comment add ENG-1 --body Claimed by Software Factory' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca linear status set ENG-1 --to In Progress' '$STUB_LOG') -ge 1 ] && ! grep -q '^run.sh ' '$STUB_LOG'"
+
+reset_case
+jq '.linear.teams=["WRONG"] | .repositories["Test App"].team="ENG"' "$P" > "$T/p" && mv "$T/p" "$P"
+mkdir -p "$SF/state/ideas"
+printf '%s\n' '[{"name":"Inherited App","repository":"Test App","idea":"ENG-50","createdAt":"2026-01-01T00:00:00Z"}]' > "$SF/state/projects.json"
+cat > "$SF/state/ideas/ENG-50.project.json" <<'EOS'
+{"repository":"Test App","github":"acme/test-app","plan":{"project":{"name":"Inherited App"}},"registration":{"name":"Inherited App","repository":"Test App","idea":"ENG-50","createdAt":"2026-01-01T00:00:00Z"}}
+EOS
+issues '{"result":{"issues":['"$ISSUE1"']}}'
+erc=0; "$SF/bin/eligible.sh" > "$T/out" 2> "$T/err" || erc=$?
+ok "a verified inherited project uses its source repository team, not linear.teams[0]" "[ $erc = 0 ] && grep -q '^orca linear list-issues --team ENG --project Inherited App ' '$STUB_LOG' && ! grep -q -- '--team WRONG' '$STUB_LOG' && grep -q '^Inherited App' '$T/out'"
 
 # DEV-816 safety, driven through bin/sweep.sh intake with the real gate, eligible.sh, claimctl.sh, approvals.sh,
 # release-holds.sh and intake-start.sh. Only run.sh and skip.sh are the recording stubs from above.
