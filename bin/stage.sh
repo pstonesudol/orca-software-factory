@@ -147,7 +147,7 @@ case $S in
   fi
   rm -f "$TMP/$K-fix-open.json"
   if [ -n "$FIX_PR" ]; then
-    fix_open_snapshot "$K" "$FIX_PR" > "$TMP/$K-fix-open.json" 2>/dev/null
+    ( fix_open_snapshot "$K" "$FIX_PR" ) > "$TMP/$K-fix-open.json" 2>/dev/null
   fi
   if [ ! -s "$TMP/$K-fix-open.json" ]; then
     jq -n '{pr:null, findings:[], threads:null, change_requests:null, change_requests_blocked_by:null, mergeable:null, conflict:null, failed_checks:null, running_checks:null, head:null, unreadable:["pull_request"]}' > "$TMP/$K-fix-open.json" 2>/dev/null || true
@@ -173,7 +173,7 @@ $NOTE_TEXT
 
 Follow the changed approach in this note or say why not."
   fi
-  OPEN=$("$SF/bin/findings.sh" open "$K" 2>/dev/null || true)
+  OPEN=$("$SF/bin/findings.sh" open "$K" "$FIX_PR" 2>/dev/null || true)
   [ -n "$OPEN" ] && T="$T"$'\n\n'"$OPEN"
   T="$T"$'\n\n'"$OWNER_CHOICE_GUIDE"
   T="$T"$'\n\n'"Self-check before reporting: run git diff origin/$BASE_BRANCH...HEAD, compare the diff with the open findings list and with FACTORY_PLAN.md, and answer every listed finding id in your report with one line per finding id in exactly one of these shapes: F<id>: fixed - <what changed>; F<id>: not fixed - <why>; or F<id>: owner choice - <what the owner must decide>. The lead rejects a fix report that leaves a finding unanswered."
@@ -181,7 +181,7 @@ Follow the changed approach in this note or say why not."
  root-cause)
   CF="$(claim_dir "$K")/state.json"
   RC_PR=""
-  [ -f "$CF" ] && RC_PR=$(jq -r '.prNumber // empty' "$CF" 2>/dev/null)
+  [ -f "$CF" ] && RC_PR=$(claim_pr_number "$CF" 2>/dev/null || true)
   if [ -z "$RC_PR" ]; then
     RC_PR_LIST=$(retry cr_list "$REPO_GH" number --head "factory/$K" --state open 2>/dev/null); RC_PR_LIST_RC=$?
     if [ $RC_PR_LIST_RC -eq 0 ] && printf '%s' "$RC_PR_LIST" | jq -e 'type=="array"' >/dev/null 2>&1; then

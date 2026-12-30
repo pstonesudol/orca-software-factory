@@ -1178,6 +1178,26 @@ set_pr ENG-417 5
 rc=0; WORKER_SHOW_FAIL_IDS="disp-rc-bad" "$SFT/bin/run.sh" ENG-417 fix stub/a > "$T/run417.out" 2>&1 || rc=$?
 ok "DEV-818 busy: an unreadable root-cause worker gives exit 5 and starts nothing" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'claim busy' '$T/run417.out' && jq -e '(.fixRounds|length)==2 and .rootCause.tries==1' '$F417' >/dev/null"
 
+new_claim ENG-418
+F418="$SFT/state/claims/test-app/ENG-418/state.json"
+set_pr ENG-418 5
+"$SFT/bin/claimctl.sh" set-json ENG-418 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+"$SFT/bin/claimctl.sh" set-json ENG-418 rootCause '{"pr":4,"tries":1,"dispatch":"disp-old-rc","startedAt":"2026-01-01T00:00:00Z"}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_DISPATCH_ID=disp-rc-new "$SFT/bin/run.sh" ENG-418 fix stub/a > "$T/run418-1.out" 2>&1 || rc=$?
+ok "DEV-818 F3: a root-cause try for another pull request resets tries to 1 for the new one" "[ $rc = 8 ] && jq -e '.rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-new\"' '$F418' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_SHOW_STATE=settled WORKER_SHOW_WORKER_STATE=succeeded WORKER_DISPATCH_ID=disp-rc-new-2 "$SFT/bin/run.sh" ENG-418 fix stub/a > "$T/run418-2.out" 2>&1 || rc=$?
+ok "DEV-818 F3: a missing note after one try on the new pull request still starts the second try instead of failing" "[ $rc = 8 ] && jq -e '.rootCause.pr==5 and .rootCause.tries==2 and .rootCause.dispatch==\"disp-rc-new-2\"' '$F418' >/dev/null"
+
+new_claim ENG-419
+F419="$SFT/state/claims/test-app/ENG-419/state.json"
+set_pr ENG-419 5
+"$SFT/bin/claimctl.sh" set-json ENG-419 reviewRounds '{"pr":4,"findings":[{"id":"F9","status":"open","blocking":true}]}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-419 fix stub/a > "$T/run419.out" 2>&1 || rc=$?
+ok "DEV-818 F4: open findings recorded for another pull request do not make this round a review_finding" "[ $rc = 0 ] && jq -e '.fixRounds[0].cause==\"restart\"' '$F419' >/dev/null"
+
 cp "$T/pol.before-818" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

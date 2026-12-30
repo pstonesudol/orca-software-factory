@@ -1323,7 +1323,10 @@ fix_open_snapshot() { # KEY PR
   file="$(claim_dir "$key")/state.json"
   if [ -f "$file" ]; then
     if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
-      findings=$(jq -c '[.reviewRounds.findings[]? | select(type=="object" and .status=="open" and ((.id // "") | tostring | length) > 0) | (.id | tostring)]' "$file" 2>/dev/null) || { findings="null"; unread="$unread findings"; }
+      findings=$(jq -c --arg pr "$pr" '
+        if $pr != "" and (.reviewRounds|type)=="object" and (((.reviewRounds.pr // "")|tostring)==$pr)
+        then [.reviewRounds.findings[]? | select(type=="object" and .status=="open" and ((.id // "") | tostring | length) > 0) | (.id | tostring)]
+        else [] end' "$file" 2>/dev/null) || { findings="null"; unread="$unread findings"; }
     else
       findings="null"
       unread="$unread findings"
@@ -1463,8 +1466,9 @@ record_round_start() { # KEY STAGE DISPATCH
     return 0
   fi
   if jq --arg d "$disp" --arg p "$pr" --arg at "$at" '
-    (if (.rootCause|type)=="object" then ((.rootCause.tries // 0) + 1) else 1 end) as $tries
-    | (if ($p|test("^[0-9]+$")) then ($p|tonumber) else null end) as $prn
+    (if ($p|test("^[0-9]+$")) then ($p|tonumber) else null end) as $prn
+    | (if (.rootCause|type)=="object" and (((.rootCause.pr // null)|tostring) == ($prn|tostring))
+       then ((.rootCause.tries // 0) + 1) else 1 end) as $tries
     | .rootCause = {pr:$prn, tries:$tries, dispatch:$d, startedAt:$at}
     | .updatedAt = $at' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"; then
     log "$key" root-cause "root-cause step recorded for PR ${pr:-unknown}" "$(jq -nc --arg pr "$pr" --arg dispatch "$disp" '{event:"root_cause",pr:(if ($pr|test("^[0-9]+$")) then ($pr|tonumber) else null end),dispatch:$dispatch}')"

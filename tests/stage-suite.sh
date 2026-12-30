@@ -214,6 +214,16 @@ ok "root-cause spec carries the findings digest" "grep -q 'fix the parser' '$RC5
 ok "root-cause spec names the note path, both headings and the one allowed exception" "grep -q \"$SF/tmp/ENG-53-root-cause.md\" '$RC53' && grep -q '^## Root cause$' '$RC53' && grep -q '^## Changed approach$' '$RC53' && grep -q 'one allowed exception to the worktree-only rule' '$RC53'"
 ok "root-cause spec asks why the rounds failed and what to do differently and names the reply" "grep -q 'Say why those rounds failed' '$RC53' && grep -q 'what the next fix round must do differently' '$RC53' && grep -q \"Reply 'ROOT-CAUSE: DONE'\" '$RC53'"
 
+echo "--- DEV-818 F4: open findings from another pull request are not listed for this one"
+claim_held ENG-56 '{"issue":"ENG-56","stage":"fix","prNumber":66,"reviewRounds":{"pr":65,"findings":[{"id":"F9","status":"open","blocking":true}]}}'
+SPEC56=$("$SF/bin/stage.sh" ENG-56 fix "$T/fix-extra.md" 2>"$T/err56"); rc=$?
+ok "stage.sh fix ignores open findings recorded for a different pull request" "[ $rc = 0 ] && ! grep -q 'F9' '$SPEC56' && jq -e '.findings==[]' '$SF/tmp/ENG-56-fix-open.json' >/dev/null"
+
+echo "--- DEV-818 thread: the root-cause stage resolves the PR from reviewRounds.pr when prNumber is missing"
+claim_held ENG-57 '{"issue":"ENG-57","stage":"fix","reviewRounds":{"pr":67,"findings":[]},"fixRounds":[{"pr":67,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":68,"cause":"review_finding","head":"abc","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]}'
+RC57=$(STUB_PR_LIST_FAIL=1 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_EXPECT_PR_NUMBER=67 "$SF/bin/stage.sh" ENG-57 root-cause 2>"$T/err57"); rc=$?
+ok "root-cause stage reads the snapshot for reviewRounds.pr and lists only that pull request's rounds" "[ $rc = 0 ] && grep -q 'failed required checks: build' '$RC57' && grep -q 'round 1: cause failed_check' '$RC57' && ! grep -q 'round 2: cause review_finding' '$RC57'"
+
 echo "--- the review stage spec requires the worker-finish reply shape"
 REVIEW=$("$SF/bin/stage.sh" ENG-1 review 2>"$T/err"); rc=$?
 ok "stage.sh review: exit 0" "[ $rc = 0 ]"
