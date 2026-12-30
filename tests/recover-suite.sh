@@ -1698,7 +1698,7 @@ F="$SFT/state/claims/test-app/ENG-1/state.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_LIST="$(marker_list '[]')" "$SFT/bin/recover.sh" > "$T/log/recover-rootcause-dead" 2>&1; rc=$?
 ok "a dead root-cause mark: recover exits 0" "[ $rc = 0 ]"
-ok "a dead root-cause mark: is handed to bin/remediate.sh at stage fix" "grep -q 'stage root-cause start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step' '$T/log/recover-rootcause-dead'"
+ok "a dead root-cause mark: is handed to bin/remediate.sh at stage fix" "grep -q 'skip ENG-1: stage root-cause start in progress found no worker; bin/remediate.sh decides the next step' '$T/log/recover-rootcause-dead' && grep -q 'stage root-cause start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step' '$SFT/logs/factory.jsonl'"
 ok "a dead root-cause mark: starts no worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 ok "a dead root-cause mark: leaves the claim at stage fix with the mark cleared and no rootCause" "jq -e '.stage==\"fix\" and (has(\"startInProgress\")|not) and (has(\"rootCause\")|not)' '$F' >/dev/null"
 
