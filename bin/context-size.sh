@@ -1,0 +1,475 @@
+#!/bin/bash
+# context-size.sh [--days N] [--dispatch ID] [--json]
+# Reports the latest step context size of worker runs and Factory Lead chats against limits.maxContextTokens.
+# Read only: reads the factory log, the policy, bot.json files, the OpenCode database and Claude Code files.
+# It never prints message text, titles or full paths. Nothing is stopped, restarted or compacted.
+# Exit 0 for a report; 2 for bad arguments, no jq, a jq failure or a dispatch id not in the log.
+set -uo pipefail
+SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
+LOG="${FACTORY_LOG:-$SF/logs/factory.jsonl}"
+POLICY="${FACTORY_POLICY:-$SF/intake-policy.json}"
+BOTS="${FACTORY_BOTS_DIR:-$HOME/.orca/bots}"
+CLAUDE_DIR="${FACTORY_CONTEXT_CLAUDE_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects}"
+OPENCODE_DB="${FACTORY_CONTEXT_OPENCODE_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db}"
+DAYS=1
+DISPATCH=""
+JSON=0
+usage() {
+  printf '%s\n' 'Usage: context-size.sh [--days N] [--dispatch ID] [--json]'
+  printf '%s\n' 'Reports the latest step context size of worker runs and Factory Lead chats against limits.maxContextTokens.'
+  printf '%s\n' 'Read only. Nothing is stopped, restarted or compacted.'
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0;;
+    --days)
+      [ $# -ge 2 ] || { echo "context-size: --days needs a number" >&2; exit 2; }
+      DAYS="$2"; shift 2;;
+    --days=*) DAYS="${1#--days=}"; shift;;
+    --dispatch)
+      [ $# -ge 2 ] || { echo "context-size: --dispatch needs an id" >&2; exit 2; }
+      DISPATCH="$2"; shift 2;;
+    --dispatch=*) DISPATCH="${1#--dispatch=}"; shift;;
+    --json) JSON=1; shift;;
+    *) echo "context-size: unknown argument: $1" >&2; exit 2;;
+  esac
+done
+case "$DAYS" in
+  ''|*[!0-9]*) echo "context-size: --days must be a positive integer" >&2; exit 2;;
+esac
+DAYS=$(printf '%s' "$DAYS" | sed 's/^0*//')
+case "$DAYS" in
+  '') echo "context-size: --days must be a positive integer" >&2; exit 2;;
+esac
+if [ -n "$DISPATCH" ] && ! printf '%s' "$DISPATCH" | grep -qE '^[A-Za-z0-9_.:-]+$'; then
+  echo "context-size: --dispatch must be a dispatch id" >&2; exit 2
+fi
+
+command -v jq >/dev/null 2>&1 || { echo "context-size: jq is not installed" >&2; exit 2; }
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/ofs-context-size.XXXXXX") || { echo "context-size: cannot create a temporary folder" >&2; exit 2; }
+trap 'rm -rf "$WORK"' EXIT INT TERM
+
+# Resolve the limit from the policy. A missing policy, key or invalid value gives the default.
+LIMIT=200000
+LIMIT_SOURCE=default
+if [ -r "$POLICY" ] && jq -e . "$POLICY" >/dev/null 2>&1; then
+  raw_limit=$(jq -r 'try (.limits.maxContextTokens) catch null | if type == "number" and . >= 1 and . == floor then tostring else empty end' "$POLICY" 2>/dev/null)
+  case "$raw_limit" in
+    ''|*[!0-9]*) ;;
+    *) LIMIT="$raw_limit"; LIMIT_SOURCE=policy;;
+  esac
+fi
+
+if [ -n "$DISPATCH" ]; then
+  DAYS_JSON=null
+  CUTOFF=0
+else
+  DAYS_JSON=$DAYS
+  NOW=$(date -u +%s)
+  CUTOFF=$((NOW - DAYS * 86400))
+fi
+
+write_status() { # STATUS MESSAGE FILE
+  jq -n --arg s "$1" --arg m "$2" '{status:$s,message:(if $m == "" then null else $m end)}' > "$3"
+}
+
+# 1. Worker starts from the factory log.
+: > "$WORK/workers_in.jsonl"
+if [ -r "$LOG" ] && [ -f "$LOG" ]; then
+  jq -R -c --arg dispatch "$DISPATCH" --argjson cutoff "$CUTOFF" '
+    (fromjson? // empty) |
+    select(type == "object" and .event == "worker_start") |
+    select((.dispatch | type) == "string" and (.dispatch | length) > 0) |
+    (if (.model | type) == "string" then .model else "" end) as $model |
+    (if (.time | type) == "string" then
+       (try ((.time | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) catch null)
+     else null end) as $epoch |
+    select(if $dispatch != "" then .dispatch == $dispatch
+     else ($epoch != null and $epoch >= $cutoff) end) |
+    {dispatch: .dispatch,
+     issue: (if (.issue | type) == "string" then .issue else null end),
+     stage: (if (.stage | type) == "string" then .stage else null end),
+     model: (if $model == "" then null else $model end),
+     source: (if ($model | startswith("claude/")) then "claude" else "opencode" end),
+     start: $epoch}
+  ' "$LOG" > "$WORK/workers_in.jsonl" 2>/dev/null || { echo "context-size: cannot read the factory log" >&2; exit 2; }
+fi
+jq -s 'sort_by((.start // 0), .dispatch) | group_by(.dispatch) | map(max_by(.start // 0))' "$WORK/workers_in.jsonl" > "$WORK/workers_in.json"
+if [ -n "$DISPATCH" ] && [ "$(jq 'length' "$WORK/workers_in.json")" -eq 0 ]; then
+  echo "context-size: dispatch id not found in the log: $DISPATCH" >&2
+  exit 2
+fi
+
+# 2. Factory Lead bot folders from bot.json files named Factory Lead.
+: > "$WORK/bots.jsonl"
+if [ -d "$BOTS" ] && [ -r "$BOTS" ] && [ -x "$BOTS" ]; then
+  for bf in "$BOTS"/*/bot.json; do
+    [ -f "$bf" ] && [ -r "$bf" ] || continue
+    name=$(jq -r 'if type == "object" and (.name | type) == "string" then .name else "" end' "$bf" 2>/dev/null) || continue
+    [ "$name" = "Factory Lead" ] || continue
+    dir=${bf%/bot.json}
+    bot=$(basename "$dir")
+    resolved=$(cd -P "$dir" 2>/dev/null && pwd -P) || resolved="$dir"
+    project=$(printf '%s' "$resolved" | sed 's/[^A-Za-z0-9]/-/g')
+    jq -cn --arg bot "$bot" --arg dir "$dir" --arg project "$project" '{bot:$bot,dir:$dir,project:$project}' >> "$WORK/bots.jsonl"
+  done
+fi
+jq -s 'unique_by(.dir)' "$WORK/bots.jsonl" > "$WORK/bots.json"
+
+# 3. OpenCode database source.
+OC_STATUS=ok
+OC_MSG=""
+: > "$WORK/oc_dispatch_raw.jsonl"
+: > "$WORK/oc_steps_raw.jsonl"
+: > "$WORK/oc_dispatch.json"
+: > "$WORK/oc_steps.json"
+if ! command -v sqlite3 >/dev/null 2>&1; then
+  OC_STATUS=unreadable; OC_MSG="sqlite3 is not installed"
+elif [ ! -e "$OPENCODE_DB" ]; then
+  OC_STATUS=missing; OC_MSG="opencode database is missing"
+elif [ ! -f "$OPENCODE_DB" ] || [ ! -r "$OPENCODE_DB" ]; then
+  OC_STATUS=unreadable; OC_MSG="opencode database is not readable"
+fi
+
+sql_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
+sql_in_list() { # FILE -> SQL comma list of quoted values, or NULL
+  local file="$1" out="" line q
+  if [ -f "$file" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      q=$(sql_quote "$line")
+      if [ -z "$out" ]; then out="$q"; else out="$out,$q"; fi
+    done < "$file"
+  fi
+  if [ -z "$out" ]; then printf 'NULL'; else printf '%s' "$out"; fi
+}
+
+if [ "$OC_STATUS" = ok ]; then
+  TEXT_EXPR="CASE WHEN json_valid(m.data) AND json_type(m.data) = 'object' AND json_type(m.data, '\$.text') = 'text' THEN json_extract(m.data, '\$.text') ELSE '' END"
+  SQL_DISPATCH="SELECT json_object(
+      'session', m.session_id,
+      'seq', m.seq,
+      'time', m.time_created,
+      'raw', substr($TEXT_EXPR, instr($TEXT_EXPR, '--dispatch-id ') + 14, 40)
+    )
+    FROM session_message m
+    JOIN session_v2 s ON s.id = m.session_id
+    WHERE m.type = 'user'
+      AND (s.parent_id IS NULL OR s.parent_id = '')
+      AND instr(substr($TEXT_EXPR, 1, 300), 'You are a dispatched worker') > 0"
+  if ! sqlite3 -readonly -cmd ".timeout 5000" "$OPENCODE_DB" "$SQL_DISPATCH" > "$WORK/oc_dispatch_raw.jsonl" 2>"$WORK/oc.err"; then
+    OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_dispatch_raw.jsonl"
+  else
+    jq -c '
+      (.raw // "") as $r |
+      ([$r | match("ctx_[A-Za-z0-9_]+")] | if length > 0 then .[0].string else null end) as $id |
+      {session:.session, seq:.seq, time:.time, dispatch:$id}
+    ' "$WORK/oc_dispatch_raw.jsonl" > "$WORK/oc_dispatch.json" 2>/dev/null || { OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_dispatch.json"; }
+  fi
+fi
+
+if [ "$OC_STATUS" = ok ]; then
+  # Sessions whose dispatch message belongs to a target OpenCode worker.
+  jq -r --slurpfile workers "$WORK/workers_in.json" '
+    ($workers[0] | map(select(.source == "opencode") | .dispatch)) as $ids |
+    select(.dispatch != null) | . as $d |
+    select($ids | index($d.dispatch)) | $d.session
+  ' "$WORK/oc_dispatch.json" 2>/dev/null | sort -u > "$WORK/oc_target_sessions.txt" || : > "$WORK/oc_target_sessions.txt"
+  SESS_SQL=$(sql_in_list "$WORK/oc_target_sessions.txt")
+  if [ -z "$DISPATCH" ]; then
+    jq -r '.[].dir' "$WORK/bots.json" > "$WORK/lead_dirs.txt" 2>/dev/null || : > "$WORK/lead_dirs.txt"
+    DIRS_SQL=$(sql_in_list "$WORK/lead_dirs.txt")
+    CUTOFF_MS=$((CUTOFF * 1000))
+    LEAD_CLAUSE="OR (s.directory IN ($DIRS_SQL) AND m.time_created >= $CUTOFF_MS)"
+  else
+    LEAD_CLAUSE=""
+  fi
+  SQL_STEPS="SELECT json_object(
+      'session', m.session_id,
+      'seq', m.seq,
+      'time', m.time_created,
+      'dir', s.directory,
+      'tokens', COALESCE(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '\$.tokens.input') END, 0)
+        + COALESCE(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '\$.tokens.cache.read') END, 0)
+        + COALESCE(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '\$.tokens.cache.write') END, 0),
+      'provider', CASE WHEN json_valid(m.data) THEN json_extract(m.data, '\$.model.providerID') END,
+      'model_id', CASE WHEN json_valid(m.data) THEN json_extract(m.data, '\$.model.id') END,
+      'valid', CASE WHEN json_valid(m.data) THEN 1 ELSE 0 END
+    )
+    FROM session_message m
+    JOIN session_v2 s ON s.id = m.session_id
+    WHERE m.type = 'assistant'
+      AND (s.parent_id IS NULL OR s.parent_id = '')
+      AND (m.session_id IN ($SESS_SQL) $LEAD_CLAUSE)"
+  if ! sqlite3 -readonly -cmd ".timeout 5000" "$OPENCODE_DB" "$SQL_STEPS" > "$WORK/oc_steps_raw.jsonl" 2>"$WORK/oc.err"; then
+    OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_steps_raw.jsonl" "$WORK/oc_dispatch.json"
+  else
+    if jq -s 'map(select(.valid != 1)) | length > 0' "$WORK/oc_steps_raw.jsonl" 2>/dev/null | grep -qx true; then
+      OC_STATUS=partial; OC_MSG="some opencode rows could not be read"
+    fi
+    jq -c '
+      {session:.session, seq:.seq,
+       time: (if (.time | type) == "number" then ((.time / 1000) | floor) else null end),
+       dir:.dir,
+       tokens: ((.tokens // 0) | if type == "number" then . else 0 end),
+       model: (if (.provider | type) == "string" and (.provider | length) > 0 and (.model_id | type) == "string" and (.model_id | length) > 0 then "\(.provider)/\(.model_id)"
+               elif (.model_id | type) == "string" then .model_id
+               else null end)}
+      | select(.tokens > 0)
+    ' "$WORK/oc_steps_raw.jsonl" > "$WORK/oc_steps.jsonl" 2>/dev/null || { OC_STATUS=unreadable; OC_MSG="opencode database is unreadable"; : > "$WORK/oc_steps.jsonl"; }
+    jq -s '.' "$WORK/oc_steps.jsonl" > "$WORK/oc_steps.json"
+  fi
+fi
+jq -s '.' "$WORK/oc_dispatch.json" > "$WORK/oc_dispatch_arr.json"
+mv "$WORK/oc_dispatch_arr.json" "$WORK/oc_dispatch.json"
+if [ "$OC_STATUS" != ok ] && [ "$OC_STATUS" != partial ]; then
+  echo '[]' > "$WORK/oc_dispatch.json"
+  echo '[]' > "$WORK/oc_steps.json"
+fi
+write_status "$OC_STATUS" "$OC_MSG" "$WORK/oc_status.json"
+
+# 4. Claude Code files source.
+CL_STATUS=ok
+CL_MSG=""
+: > "$WORK/cl_raw.jsonl"
+: > "$WORK/cl_dispatch.jsonl"
+: > "$WORK/cl_steps.jsonl"
+: > "$WORK/cl_leads_raw.jsonl"
+if [ ! -e "$CLAUDE_DIR" ] && [ ! -L "$CLAUDE_DIR" ]; then
+  CL_STATUS=missing; CL_MSG="claude projects folder is missing"
+elif [ ! -d "$CLAUDE_DIR" ] || [ ! -r "$CLAUDE_DIR" ] || [ ! -x "$CLAUDE_DIR" ]; then
+  CL_STATUS=unreadable; CL_MSG="claude projects folder is not readable"
+fi
+
+cat > "$WORK/claude_worker.jq" <<'JQ'
+def ts_epoch:
+  if type == "string" and length >= 19 then
+    try ((.[0:19] + "Z") | fromdateiso8601) catch null
+  else null end;
+def user_text:
+  ((.message // null) | if type == "object" then .content else null end) as $c |
+  if ($c | type) == "string" then $c
+  elif ($c | type) == "array" then
+    ([$c[] | select(type == "object" and .type == "text") | (.text // "") |
+      if type == "string" then . else "" end] | join(""))
+  else "" end;
+def tokens:
+  ((.message.usage.input_tokens // 0) | if type == "number" then . else 0 end)
+  + ((.message.usage.cache_read_input_tokens // 0) | if type == "number" then . else 0 end)
+  + ((.message.usage.cache_creation_input_tokens // 0) | if type == "number" then . else 0 end);
+fromjson? // empty |
+select(type == "object") |
+select((.isSidechain // false) != true and (.entrypoint // "") != "opencode") |
+(input_filename | split("/") | last | sub("\\.jsonl$"; "")) as $session |
+if .type == "user" then
+  (user_text) as $t |
+  select(($t[0:300] | contains("You are a dispatched worker"))) |
+  {kind:"dispatch", session:$session, seq:input_line_number,
+   dispatch: (([$t | match("--dispatch-id (ctx_[A-Za-z0-9_]+)")] | if length > 0 then .[0].captures[0].string else null end))}
+elif .type == "assistant" then
+  (tokens) as $tok |
+  select($tok > 0) |
+  {kind:"step", session:$session, seq:input_line_number,
+   time: (.timestamp | ts_epoch), tokens:$tok,
+   model: (if (.message.model | type) == "string" then .message.model else null end)}
+else empty end
+JQ
+
+cat > "$WORK/claude_lead.jq" <<'JQ'
+def ts_epoch:
+  if type == "string" and length >= 19 then
+    try ((.[0:19] + "Z") | fromdateiso8601) catch null
+  else null end;
+def tokens:
+  ((.message.usage.input_tokens // 0) | if type == "number" then . else 0 end)
+  + ((.message.usage.cache_read_input_tokens // 0) | if type == "number" then . else 0 end)
+  + ((.message.usage.cache_creation_input_tokens // 0) | if type == "number" then . else 0 end);
+fromjson? // empty |
+select(type == "object") |
+select((.isSidechain // false) != true and (.entrypoint // "") != "opencode") |
+select(.type == "assistant") |
+(tokens) as $tok |
+select($tok > 0) |
+(input_filename | split("/") | last | sub("\\.jsonl$"; "")) as $session |
+{bot:$bot, session:$session, seq:input_line_number,
+ time: (.timestamp | ts_epoch), tokens:$tok,
+ model: (if (.message.model | type) == "string" then .message.model else null end)}
+JQ
+
+REF=""
+if [ "$CL_STATUS" = ok ] && [ -z "$DISPATCH" ]; then
+  REF="$WORK/cutoff.ref"
+  if touch_stamp=$(date -u -r "$((CUTOFF - 1))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$((CUTOFF - 1))" +%Y%m%d%H%M.%S 2>/dev/null); then
+    TZ=UTC0 touch -t "$touch_stamp" "$REF" 2>/dev/null || REF=""
+  else
+    REF=""
+  fi
+fi
+
+if [ "$CL_STATUS" = ok ]; then
+  # Worker files that mention one of the target Claude dispatch ids.
+  jq -r '.[] | select(.source == "claude") | "--dispatch-id " + .dispatch' "$WORK/workers_in.json" > "$WORK/claude_patterns.txt" 2>/dev/null || : > "$WORK/claude_patterns.txt"
+  if [ -s "$WORK/claude_patterns.txt" ]; then
+    : > "$WORK/cl_candidates.txt"
+    if [ -n "$REF" ]; then
+      find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -newer "$REF" -print0 2>/dev/null
+    else
+      find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -print0 2>/dev/null
+    fi | xargs -0 grep -l -F -f "$WORK/claude_patterns.txt" 2>/dev/null | grep -v '/subagents/' > "$WORK/cl_candidates.txt" || true
+    if [ -s "$WORK/cl_candidates.txt" ]; then
+      tr '\n' '\0' < "$WORK/cl_candidates.txt" | xargs -0 -n 1 jq -R -c -f "$WORK/claude_worker.jq" > "$WORK/cl_raw.jsonl" 2>/dev/null
+      if [ $? -ne 0 ]; then
+        CL_STATUS=partial; CL_MSG="some claude files could not be read"
+      fi
+      jq -c 'select(.kind == "dispatch") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_dispatch.jsonl" 2>/dev/null || : > "$WORK/cl_dispatch.jsonl"
+      jq -c 'select(.kind == "step") | del(.kind)' "$WORK/cl_raw.jsonl" > "$WORK/cl_steps.jsonl" 2>/dev/null || : > "$WORK/cl_steps.jsonl"
+    fi
+  fi
+fi
+
+if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
+  if [ -z "$DISPATCH" ] && [ -s "$WORK/bots.json" ] && [ "$(jq 'length' "$WORK/bots.json")" -gt 0 ]; then
+    while IFS=$'\t' read -r bot project; do
+      [ -n "$bot" ] || continue
+      projdir="$CLAUDE_DIR/$project"
+      [ -d "$projdir" ] && [ -r "$projdir" ] && [ -x "$projdir" ] || continue
+      if [ -n "$REF" ]; then
+        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -newer "$REF" -print0 2>/dev/null | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>/dev/null
+      else
+        find "$projdir" -maxdepth 1 -type f -name '*.jsonl' -print0 2>/dev/null | xargs -0 -n 1 jq -R -c --arg bot "$bot" -f "$WORK/claude_lead.jq" >> "$WORK/cl_leads_raw.jsonl" 2>/dev/null
+      fi
+      if [ $? -ne 0 ]; then
+        CL_STATUS=partial; CL_MSG="some claude files could not be read"
+      fi
+    done < <(jq -r '.[] | [.bot, .project] | @tsv' "$WORK/bots.json" 2>/dev/null)
+  fi
+fi
+jq -s '.' "$WORK/cl_dispatch.jsonl" > "$WORK/cl_dispatch.json" 2>/dev/null || echo '[]' > "$WORK/cl_dispatch.json"
+jq -s '.' "$WORK/cl_steps.jsonl" > "$WORK/cl_steps.json" 2>/dev/null || echo '[]' > "$WORK/cl_steps.json"
+jq -s '.' "$WORK/cl_leads_raw.jsonl" > "$WORK/cl_leads.json" 2>/dev/null || echo '[]' > "$WORK/cl_leads.json"
+write_status "$CL_STATUS" "$CL_MSG" "$WORK/cl_status.json"
+
+# 5. Assemble the report in one jq pass.
+cat > "$WORK/assemble.jq" <<'JQ'
+def iso:
+  if type == "number" then (. | floor | todateiso8601) else null end;
+def owner_steps($dispatches; $steps):
+  ($dispatches | group_by(.session) | map({key: .[0].session, value: .}) | from_entries) as $dmap |
+  $steps | map(
+    . as $st |
+    (($dmap[$st.session] // []) | map(select(.seq < $st.seq)) | max_by(.seq)) as $o |
+    $st + {owner: (if $o == null then null else $o.dispatch end)}
+  );
+def measure_dispatch($id; $owned; $limit):
+  ($owned | map(select(.owner == $id)) | group_by(.session) |
+    map(
+      sort_by(.seq) as $ss |
+      ($ss | last) as $last |
+      {session: .[0].session, tokens: $last.tokens,
+       peak: ($ss | map(.tokens) | max),
+       time: (if ($last.time | type) == "number" then $last.time else -1 end)}
+    ) | max_by(.time)
+  ) as $best |
+  if $best == null then {ok: false, reason: "no-step"}
+  else {ok: true, tokens: $best.tokens, peak: $best.peak,
+        at: ($best.time | iso), over: ($best.tokens >= $limit)}
+  end;
+def worker_row($w; $dispatches; $owned; $status; $limit):
+  if ($status.status == "missing" or $status.status == "unreadable") then
+    {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
+     tokens: null, peak: null, at: null, over: null, reason: "source-unreadable"}
+  elif ([$dispatches[] | select(.dispatch == $w.dispatch)] | length) == 0 then
+    {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
+     tokens: null, peak: null, at: null, over: null, reason: "no-session"}
+  else
+    measure_dispatch($w.dispatch; $owned; $limit) as $m |
+    if $m.ok then
+      {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
+       tokens: $m.tokens, peak: $m.peak, at: $m.at, over: $m.over, reason: null}
+    else
+      {dispatch: $w.dispatch, issue: $w.issue, stage: $w.stage, model: $w.model, source: $w.source,
+       tokens: null, peak: null, at: null, over: null, reason: $m.reason}
+    end
+  end;
+def lead_rows($steps; $source; $limit):
+  $steps | group_by([.bot, .session]) |
+  map(
+    sort_by(.seq) as $ss |
+    ($ss | last) as $last |
+    {bot: .[0].bot, session: .[0].session, model: $last.model, source: $source,
+     tokens: $last.tokens, peak: ($ss | map(.tokens) | max),
+     at: ($last.time | iso), over: ($last.tokens >= $limit)}
+  );
+
+($oc[0]) as $oc_state |
+($cl[0]) as $cl_state |
+($workers[0]) as $win |
+($oc_dispatch[0]) as $oc_dispatches |
+($oc_steps[0] | map(select((.tokens | type) == "number" and .tokens > 0))) as $oc_steps_norm |
+($cl_dispatch[0]) as $cl_dispatches |
+($cl_steps[0] | map(select((.tokens | type) == "number" and .tokens > 0))) as $cl_steps_norm |
+($cl_leads[0] | map(select((.tokens | type) == "number" and .tokens > 0))) as $cl_lead_steps |
+($bots[0] | map({key: .dir, value: .bot}) | from_entries) as $lead_bots |
+(owner_steps($oc_dispatches; $oc_steps_norm)) as $oc_owned |
+(owner_steps($cl_dispatches; $cl_steps_norm)) as $cl_owned |
+($win | map(
+  if .source == "opencode" then worker_row(.; $oc_dispatches; $oc_owned; $oc_state; $limit)
+  else worker_row(.; $cl_dispatches; $cl_owned; $cl_state; $limit) end
+)) as $worker_rows |
+($oc_steps_norm |
+  map(. as $st | {bot: ($lead_bots[$st.dir] // null)} + $st) |
+  map(select(.bot != null and .time != null and .time >= $cutoff))
+) as $oc_lead_steps |
+($cl_lead_steps | map(select(.time != null and .time >= $cutoff))) as $cl_lead_window |
+((lead_rows($oc_lead_steps; "opencode"; $limit)) + (lead_rows($cl_lead_window; "claude"; $limit)) | sort_by(.bot, .session)) as $lead_rows |
+{
+  limit: $limit,
+  limitSource: $limit_source,
+  days: $days,
+  complete: ($oc_state.status == "ok" and $cl_state.status == "ok"),
+  sources: [
+    {name: "opencode", status: $oc_state.status, message: $oc_state.message},
+    {name: "claude", status: $cl_state.status, message: $cl_state.message}
+  ],
+  workers: $worker_rows,
+  leads: $lead_rows
+}
+JQ
+
+if ! jq -n \
+  --argjson limit "$LIMIT" --arg limit_source "$LIMIT_SOURCE" \
+  --argjson days "$DAYS_JSON" --argjson cutoff "$CUTOFF" \
+  --slurpfile oc "$WORK/oc_status.json" \
+  --slurpfile cl "$WORK/cl_status.json" \
+  --slurpfile workers "$WORK/workers_in.json" \
+  --slurpfile oc_dispatch "$WORK/oc_dispatch.json" \
+  --slurpfile oc_steps "$WORK/oc_steps.json" \
+  --slurpfile cl_dispatch "$WORK/cl_dispatch.json" \
+  --slurpfile cl_steps "$WORK/cl_steps.json" \
+  --slurpfile cl_leads "$WORK/cl_leads.json" \
+  --slurpfile bots "$WORK/bots.json" \
+  -f "$WORK/assemble.jq" > "$WORK/report.json" 2>"$WORK/assemble.err"; then
+  echo "context-size: jq failed" >&2
+  exit 2
+fi
+
+if [ "$JSON" = 1 ]; then
+  jq . "$WORK/report.json" || { echo "context-size: jq failed" >&2; exit 2; }
+  exit 0
+fi
+
+jq -r '
+  "Context size limit: \(.limit) (\(if .limitSource == "policy" then "from policy" else "default" end))",
+  ("Workers: " + ((.workers | map(select(.reason == null)) | length) | tostring) + " measured, "
+    + ((.workers | map(select(.over == true)) | length) | tostring) + " at or over the limit, "
+    + ((.workers | map(select(.reason != null)) | length) | tostring) + " not measured"),
+  (.workers | map(select(.over == true)) | sort_by(.tokens) | reverse | .[] |
+    "  \(.dispatch) \(.issue // "-") \(.stage // "-") \(.source) latest \(.tokens) peak \(.peak) at \(.at)"),
+  ("Lead chats: " + ((.leads | map(select(.tokens != null)) | length) | tostring) + " measured, "
+    + ((.leads | map(select(.over == true)) | length) | tostring) + " at or over the limit, "
+    + ((.leads | map(select(.tokens == null)) | length) | tostring) + " not measured"),
+  (.leads | map(select(.over == true)) | sort_by(.tokens) | reverse | .[] |
+    "  \(.bot) \(.session) \(.source) latest \(.tokens) peak \(.peak) at \(.at)"),
+  (.sources[] | select(.status != "ok") |
+    "Source \(.name): \(.status)\(if .message != null then " (\(.message))" else "" end)")
+' "$WORK/report.json" || { echo "context-size: jq failed" >&2; exit 2; }
