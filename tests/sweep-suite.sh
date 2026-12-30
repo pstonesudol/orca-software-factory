@@ -563,6 +563,9 @@ for pf in "$D/automations/intake-sweep.txt" "$D/automations/health-sweep.txt" "$
   ok "$(basename "$(dirname "$pf")")/$(basename "$pf") prompt tells the session how to find and answer a question handoff" "grep -qF 'orca orchestration inbox --pending-questions --json' '$pf' && grep -qF 'orca orchestration reply --id <message id> --body' '$pf'"
 done
 ok "the health prompts say the sweep runs memory-size.sh before its gate" "grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/automations/health-sweep.txt' && grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/ofs/automations/health-sweep/automation.md'"
+for pf in "$D/automations/health-sweep.txt" "$D/ofs/automations/health-sweep/automation.md"; do
+  ok "$pf health prompt continues the pipeline after a handoff" "grep -qF 'then continue the pipeline per playbook/pipeline.md' '$pf'"
+done
 ok "create-automations.sh gives every scheduled sweep its sweep.sh precheck and the 600 second timeout" "[ \$(grep -c -- '--precheck \"\$SF/bin/sweep.sh [a-z-]*\" --precheck-timeout 600' '$D/automations/create-automations.sh') = 5 ]"
 ok "automations README rollback commands work from the install folder without a git checkout" "! grep -qF 'git show <last-release-tag>' '$D/automations/README.md' && [ \$(grep -c 'curl -fsSL https://raw.githubusercontent.com/pstonesudol/orca-software-factory/<last-release-tag>/automations/' '$D/automations/README.md') = 5 ]"
 echo "RESULT: $pass passed, $fail failed"
