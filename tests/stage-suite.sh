@@ -224,6 +224,9 @@ ok "root-cause spec lists the open items and the earlier rounds with their cause
 ok "root-cause spec carries the findings digest" "grep -q 'fix the parser' '$RC53'"
 ok "root-cause spec names the note path, both headings and the one allowed exception" "grep -q \"$SF/tmp/ENG-53-root-cause.md\" '$RC53' && grep -q '^## Root cause$' '$RC53' && grep -q '^## Changed approach$' '$RC53' && grep -q 'one allowed exception to the worktree-only rule' '$RC53'"
 ok "root-cause spec asks why the rounds failed and what to do differently and names the reply" "grep -q 'Say why those rounds failed' '$RC53' && grep -q 'what the next fix round must do differently' '$RC53' && grep -q \"Reply 'ROOT-CAUSE: DONE'\" '$RC53'"
+STUB_THREADS_JSON='[{"id":"PRRT_53","isResolved":false,"path":"bin/rc.sh","line":11,"comments":{"pageInfo":{"hasNextPage":false},"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"body":"orig"}]}}]'
+RC53T=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SF/bin/stage.sh" ENG-53 root-cause 2>"$T/err53t"); rc=$?
+ok "root-cause spec with open review threads does not promise a thread list it never prints" "[ $rc = 0 ] && grep -q 'open review threads: 1' '$RC53T' && ! grep -q 'listed below' '$RC53T'"
 
 echo "--- DEV-818 F4: open findings from another pull request are not listed for this one"
 claim_held ENG-56 '{"issue":"ENG-56","stage":"fix","prNumber":66,"reviewRounds":{"pr":65,"findings":[{"id":"F9","status":"open","blocking":true}]}}'

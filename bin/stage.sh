@@ -66,16 +66,17 @@ if [ -f "$CHECKOUT/scripts/affected-suites.sh" ]; then
   FIX_AFFECTED=" When the repository has scripts/affected-suites.sh, run bash scripts/affected-suites.sh --base origin/$BASE_BRANCH and then run only the suites it prints, one after another; do not run the full suite set locally, and report which suites ran and that the full set is left to the pull request checks. If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so."
   FIX_CI_RULE="When the repository has no scripts/affected-suites.sh, do not run the full suite set locally before the push when CI runs every suite in its parallel jobs; when CI does not run the suites (no CI, or CI that does not run them), run the suite command the repository's docs name before pushing;"
 fi
-render_open_items() { # reads fix_open_snapshot JSON on stdin
-  jq -r '
+render_open_items() { # [LISTS_BELOW] reads fix_open_snapshot JSON on stdin
+  local lists_below=${1:-1}
+  jq -r --arg lists_below "$lists_below" '
     def list_or(v): if v == null then "could not be read" elif (v | length) == 0 then "none" else (v | join(", ")) end;
     "Everything open when this round starts (handle all of it in this one round):",
     "- failed required checks: \(list_or(.failed_checks))",
     "- running required checks: \(list_or(.running_checks))",
     "- base branch conflict: \(if .conflict == true then "yes, a conflict with the base branch" elif .conflict == false then "none" else "could not be read" end)",
     "- change requests: \(if .change_requests == null then "could not be read" elif .change_requests > 0 then "changes requested" + (if (.change_requests_blocked_by // "") != "" then " by " + .change_requests_blocked_by else "" end) else "none" end)",
-    "- open review threads: \(if .threads == null then "could not be read" elif .threads > 0 then "\(.threads), listed below" else "none" end)",
-    "- open review findings: \(if .findings == null then "could not be read" elif (.findings | length) > 0 then (.findings | join(", ")) + ", listed below" else "none" end)",
+    "- open review threads: \(if .threads == null then "could not be read" elif .threads > 0 then (if $lists_below == "1" then "\(.threads), listed below" else "\(.threads)" end) else "none" end)",
+    "- open review findings: \(if .findings == null then "could not be read" elif (.findings | length) > 0 then (.findings | join(", ")) + (if $lists_below == "1" then ", listed below" else "" end) else "none" end)",
     (if ((.unreadable // []) | length) > 0 then
        "Some lists could not be read; read each one from the forge before starting:",
        (.unreadable[] |
@@ -188,7 +189,7 @@ Follow the changed approach in this note or say why not."
   if [ -z "$RC_SNAP" ] || ! printf '%s' "$RC_SNAP" | jq -e 'type=="object"' >/dev/null 2>&1; then
     RC_SNAP='{"pr":null,"findings":[],"threads":null,"change_requests":null,"change_requests_blocked_by":null,"mergeable":null,"conflict":null,"failed_checks":null,"running_checks":null,"head":null,"unreadable":["pull_request"]}'
   fi
-  RC_OPEN_TXT=$(printf '%s' "$RC_SNAP" | render_open_items)
+  RC_OPEN_TXT=$(printf '%s' "$RC_SNAP" | render_open_items 0)
   RC_ROUNDS=$(jq -r --arg pr "$RC_PR" '
     [.fixRounds[]? | select(type=="object" and (($pr == "") or (((.pr // "")|tostring) == $pr)))] as $r
     | if ($r | length) == 0 then "no earlier fix rounds are recorded for this pull request"
