@@ -96,8 +96,10 @@ reset_status
 run_nojq health
 ok "missing jq on the first tick offers the failure report" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq.out' && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep\"' '$SF/state/sweeps/health/report.json' >/dev/null"
 NOJQ_ID=$(jq -r .id "$SF/state/sweeps/health/report.json")
+ok "missing jq stamps offeredAt on its failure report" "jq -e '(.offeredAt // \"\") != \"\"' '$SF/state/sweeps/health/report.json' >/dev/null"
 run_nojq health
 ok "missing jq within the offer cooldown exits 1 and keeps the same report" "[ $rc = 1 ] && [ \"\$(jq -r .id '$SF/state/sweeps/health/report.json')\" = '$NOJQ_ID' ]"
+jq '.offeredAt="2020-01-01T00:00:00Z"' "$SF/state/sweeps/health/report.json" > "$T/r" && mv "$T/r" "$SF/state/sweeps/health/report.json"
 printf '%s\n' "$(( $(date -u +%s) - 700 ))" > "$SF/state/sweeps/health/plain-offered"
 run_nojq health
 ok "missing jq offers the same failure report again after the cooldown" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/nojq.out' && [ \"\$(jq -r .id '$SF/state/sweeps/health/report.json')\" = '$NOJQ_ID' ]"

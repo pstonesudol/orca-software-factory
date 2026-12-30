@@ -548,7 +548,7 @@ policy_disabled_plain() {
   [ "$v" = false ]
 }
 plain_report_id() { # FILE
-  command -p sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | command -p head -n 1
+  command -p sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | command -p head -n 1
 }
 plain_ack_id() { # DIR
   [ -f "$1/ack.json" ] || return 1
@@ -562,8 +562,22 @@ plain_iso_epoch() { # ISO8601Z
   command -p date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
   command -p date -u -d "$1" +%s 2>/dev/null
 }
+plain_offered_time() { # REPORT_JSON
+  command -p sed -n 's/.*"offeredAt"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | command -p head -n 1
+}
+stamp_plain_offered() { # REPORT_JSON ISO
+  local f=$1 t=$2 tmp="$1.tmp.$$" rc=0
+  if command -p grep -q '"offeredAt"' "$f" 2>/dev/null; then
+    command -p sed "s/\"offeredAt\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"offeredAt\":\"$t\"/" "$f" > "$tmp" 2>/dev/null || rc=1
+  else
+    command -p sed "s/}[[:space:]]*\$/,\"offeredAt\":\"$t\"}/" "$f" > "$tmp" 2>/dev/null || rc=1
+  fi
+  if [ "$rc" = 0 ] && command -p mv -f "$tmp" "$f" 2>/dev/null; then return 0; fi
+  command -p rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
 offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppressed
-  local dir=$1 kind=$2 script=$3 code=$4 msg=$5 report="$1/report.json" offerf="$1/plain-offered" now last ack_at ack_ep rid aid
+  local dir=$1 kind=$2 script=$3 code=$4 msg=$5 report="$1/report.json" offerf="$1/plain-offered" now last offered_at ack_at ack_ep rid aid
   command -p mkdir -p "$dir" 2>/dev/null || return 1
   now=$(command -p date -u +%s)
   ack_at=$(plain_ack_time "$dir" 2>/dev/null || true)
@@ -578,18 +592,27 @@ offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppresse
     rid=$(plain_report_id "$report" 2>/dev/null || true)
     aid=$(plain_ack_id "$dir" 2>/dev/null || true)
     if [ -n "$rid" ] && [ "$rid" != "$aid" ]; then
-      last=$(command -p cat "$offerf" 2>/dev/null || echo 0)
-      case "$last" in ''|*[!0-9]*) last=0;; esac
+      last=0
+      offered_at=$(plain_offered_time "$report" 2>/dev/null || true)
+      if [ -n "$offered_at" ]; then
+        last=$(plain_iso_epoch "$offered_at" 2>/dev/null) || last=0
+      fi
+      if [ "$last" -le 0 ]; then
+        last=$(command -p cat "$offerf" 2>/dev/null || echo 0)
+        case "$last" in ''|*[!0-9]*) last=0;; esac
+      fi
       if [ "$last" -gt 0 ] && [ $(( now - last )) -lt "$OFFER_COOLDOWN" ]; then
         return 1
       fi
       printf '%s\n' "$now" > "$offerf" 2>/dev/null || true
+      stamp_plain_offered "$report" "$(command -p date -u +%FT%TZ)" || true
       if [ -f "$dir/report.md" ]; then command -p cat "$dir/report.md"; else command -p cat "$report"; fi
       return 0
     fi
   fi
   write_plain_failure_report "$dir" "$kind" "$script" "$code" "$msg" || return 1
   printf '%s\n' "$now" > "$offerf" 2>/dev/null || true
+  stamp_plain_offered "$report" "$(command -p date -u +%FT%TZ)" || true
   if [ -f "$dir/report.md" ]; then command -p cat "$dir/report.md"; else command -p cat "$report"; fi
   return 0
 }
@@ -612,7 +635,7 @@ ack_cmd() { # KIND ID
   [ -f "$f" ] || exit 1
   if ! command -v jq >/dev/null 2>&1; then
     rid=$(plain_report_id "$f" 2>/dev/null || true)
-    outcome=$(command -p sed -n 's/.*"outcome":"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | command -p head -n 1)
+    outcome=$(command -p sed -n 's/.*"outcome"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | command -p head -n 1)
     [ "$rid" = "$id" ] || exit 1
     case "$outcome" in decision|failure) ;; *) exit 1;; esac
     ack="$dir/ack.json"
