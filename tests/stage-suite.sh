@@ -210,6 +210,10 @@ claim_held ENG-55 '{"issue":"ENG-55","stage":"fix","prNumber":65,"rootCause":{"p
 printf '## Root cause\n\nOld root cause.\n\n## Changed approach\n\nOld approach.\n' > "$SF/state/claims/test-app/ENG-55/root-cause.md"
 SPEC55=$("$SF/bin/stage.sh" ENG-55 fix "$T/fix-extra.md" 2>"$T/err55"); rc=$?
 ok "fix spec hides a stale accepted note when rootCause names another PR" "[ $rc = 0 ] && ! grep -q 'Root-cause note for this pull request' '$SPEC55'"
+claim_held ENG-68 '{"issue":"ENG-68","stage":"fix","reviewRounds":{"pr":68,"findings":[]},"rootCause":{"pr":67,"tries":1,"dispatch":"disp-rc-68","startedAt":"2026-01-01T00:00:00Z"}}'
+printf '## Root cause\n\nWrong PR root cause.\n\n## Changed approach\n\nWrong PR approach.\n' > "$SF/state/claims/test-app/ENG-68/root-cause.md"
+SPEC68=$(STUB_PR_LIST_FAIL=1 "$SF/bin/stage.sh" ENG-68 fix "$T/fix-extra.md" 2>"$T/err68"); rc=$?
+ok "fix spec omits a root-cause note for another PR when the open pull request lookup failed" "[ $rc = 0 ] && ! grep -q 'Root-cause note for this pull request' '$SPEC68' && ! grep -q 'Wrong PR approach' '$SPEC68'"
 
 echo "--- DEV-818: the root-cause stage spec is read only, lists earlier rounds and names both headings and its path"
 claim_held ENG-53 '{"issue":"ENG-53","stage":"fix","prNumber":63,"reviewRounds":{"pr":63,"findings":[{"id":"F1","status":"open","blocking":true,"text":"fix the parser","firstRound":1,"lastRound":1}],"rounds":[{"round":1,"verdict":"CHANGES_REQUESTED","head":"h","at":"2026-01-01T00:00:00Z","count":1,"blocking":1,"new":1,"repeated":0,"ids":["F1"]}]},"fixRounds":[{"pr":63,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":63,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]}'
