@@ -135,6 +135,32 @@ wait "$none_pid" 2>/dev/null || true
 ok "the record is removed after exit" "wait_no_running_files '$SFT' 20"
 rm -f "$SFT/state/running"/*.json
 
+echo "--- relative script starts with CDPATH set still record themselves"
+rm -f "$SFT/state/running"/*.json "$T/cdpath.pid" "$T/cdpath.started" "$T/cdpath.err"
+cat > "$SFT/bin/x.sh" <<'EOF'
+#!/bin/bash
+. "$FACTORY_SF/bin/lib.sh"
+printf '%s\n' "$$" > "$X_PID"
+: > "$X_STARTED"
+sleep 1
+EOF
+chmod +x "$SFT/bin/x.sh"
+( cd "$SFT" && CDPATH=. FACTORY_SF="$SFT" X_PID="$T/cdpath.pid" X_STARTED="$T/cdpath.started" bash bin/x.sh ) >/dev/null 2>"$T/cdpath.err" &
+cdpath_pid=$!
+wait_for_file "$T/cdpath.started" 100
+cdpath_script_pid=$(cat "$T/cdpath.pid" 2>/dev/null || true)
+ok "a relative script start with CDPATH set writes its record" "[ -n '$cdpath_script_pid' ] && [ -f '$SFT/state/running/$cdpath_script_pid.json' ] && jq -e '.script==\"x.sh\"' '$SFT/state/running/$cdpath_script_pid.json' >/dev/null 2>&1"
+ok "a relative script start with CDPATH set prints no warning" "[ ! -s '$T/cdpath.err' ]"
+wait "$cdpath_pid" 2>/dev/null || true
+ok "the relative CDPATH script record is gone after exit" "wait_no_running_files '$SFT' 20"
+cp "$D/bin/settings.sh" "$D/bin/owner-approve.sh" "$D/bin/approval-diff.sh" "$SFT/bin/"
+chmod +x "$SFT/bin/settings.sh" "$SFT/bin/owner-approve.sh"
+( cd "$SFT" && CDPATH=. FACTORY_SF="$SFT" bash bin/settings.sh show --json ) >"$T/cdpath-settings.out" 2>"$T/cdpath-settings.err"; cdpath_rc=$?
+ok "a relative settings.sh start with CDPATH set loads lib.sh and prints JSON without a No such file error" "[ $cdpath_rc = 0 ] && jq -e '.schemaVersion==1' '$T/cdpath-settings.out' >/dev/null 2>&1 && ! grep -q 'No such file' '$T/cdpath-settings.err'"
+( cd "$SFT" && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" CDPATH=. FACTORY_SF="$SFT" bash bin/owner-approve.sh ENG-1 --pr 1 --head 0123456789abcdef0123456789abcdef01234567 --json --sf "$SFT" ) >"$T/cdpath-owner.out" 2>"$T/cdpath-owner.err"; cdpath_rc=$?
+ok "a relative owner-approve.sh start with CDPATH set loads lib.sh without a No such file error" "! grep -q 'No such file' '$T/cdpath-owner.err' && jq -e '.schemaVersion==1' '$T/cdpath-owner.out' >/dev/null 2>&1"
+rm -f "$SFT/bin/x.sh" "$SFT/bin/settings.sh" "$SFT/bin/owner-approve.sh" "$SFT/bin/approval-diff.sh"
+
 echo "--- live, dead, reused and unreadable records"
 rm -f "$SFT/state/running"/*.json
 sleep 30 & sp=$!
@@ -581,7 +607,73 @@ if [ "$(id -u)" != 0 ]; then
   chmod 755 "$SFT/state/running"
   scan "$SFT" "$D"
   ok "the scan sees an empty state/running folder again after permissions are restored" "[ -z '$SCAN_RUNNING' ]"
+  chmod 600 "$SFT/state/running"
+  scan "$SFT" "$D"
+  chmod 755 "$SFT/state/running"
+  ok "a mode 600 state/running folder blocks the scan and is named with its path" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qxF '$SFT/state/running'"
+  scan "$SFT" "$D"
+  ok "the scan sees the folder again after restoring its mode from 600" "[ -z '$SCAN_RUNNING' ]"
 fi
+
+echo "--- a record that vanishes between listing and ps is skipped without hiding the others"
+REAL_PS=$(command -v ps)
+mkdir -p "$T/psdelbin"
+cat > "$T/psdelbin/ps" <<EOF
+#!/bin/bash
+rm -f "$SFT/state/running/vanished.json"
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/psdelbin/ps"
+rm -f "$SFT/state/running"/*.json
+sleep 30 & vanishlive=$!
+vanishstart=$(proc_start "$vanishlive")
+write_record "$SFT" "$vanishlive" "$vanishstart" "still-running.sh"
+printf '%s\n' '{"pid":5000021,"startedAt":"Thu Jan  1 00:00:00 1970","script":"vanished.sh","at":"x"}' > "$SFT/state/running/vanished.json"
+names=$(PATH="$T/psdelbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a record that vanishes before jq reads it is skipped and a second live script is still named" "[ '$names' = 'still-running.sh' ]"
+ok "the vanished record is gone and the live record stays" "[ ! -e '$SFT/state/running/vanished.json' ] && [ -f '$SFT/state/running/$vanishlive.json' ]"
+kill "$vanishlive" 2>/dev/null; wait "$vanishlive" 2>/dev/null || true
+rm -f "$SFT/state/running"/*.json
+printf '%s\n' '{"pid":5000022,"startedAt":"Thu Jan  1 00:00:00 1970","script":"vanished.sh","at":"x"}' > "$SFT/state/running/vanished.json"
+names=$(PATH="$T/psdelbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a scan whose only record vanishes before jq reads it names nothing" "[ -z '$names' ]"
+rm -f "$SFT/state/running/vanished.json"
+
+if [ "$(id -u)" != 0 ]; then
+  echo "--- a record made unreadable during ps still blocks and is named"
+  rm -f "$SFT/state/running"/*.json
+  sleep 30 & chmodlive=$!
+  chmodstart=$(proc_start "$chmodlive")
+  write_record "$SFT" "$chmodlive" "$chmodstart" "chmod-record.sh"
+  mkdir -p "$T/pschmodbin"
+  cat > "$T/pschmodbin/ps" <<EOF
+#!/bin/bash
+chmod 000 "$SFT/state/running/$chmodlive.json" 2>/dev/null || true
+exec "$REAL_PS" "\$@"
+EOF
+  chmod +x "$T/pschmodbin/ps"
+  names=$(PATH="$T/pschmodbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+  ok "a record made unreadable during ps still blocks and is named" "printf '%s\n' '$names' | tr ' ' '\n' | grep -qxF '$SFT/state/running/$chmodlive.json'"
+  ok "the record made unreadable during ps is not pruned" "[ -f '$SFT/state/running/$chmodlive.json' ]"
+  chmod 600 "$SFT/state/running/$chmodlive.json"
+  kill "$chmodlive" 2>/dev/null; wait "$chmodlive" 2>/dev/null || true
+  rm -f "$SFT/state/running"/*.json
+fi
+
+echo "--- a record without a start time blocks when kill -0 is refused"
+rm -f "$SFT/state/running"/*.json
+printf '%s\n' '{"pid":5000023,"script":"nostart-refused.sh","at":"x"}' > "$SFT/state/running/5000023.json"
+names=$(bash -c 'kill() { echo "bash: kill: (5000023) - Operation not permitted" >&2; return 1; }; . "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a record without a start time blocks and stays when kill -0 is refused" "printf '%s\n' '$names' | tr ' ' '\n' | grep -qxF '$SFT/state/running/5000023.json' && [ -f '$SFT/state/running/5000023.json' ]"
+rm -f "$SFT/state/running/5000023.json"
+
+echo "--- a dangling symlink record blocks and is named"
+rm -f "$SFT/state/running"/*.json
+ln -s "$SFT/state/running/missing-target.json" "$SFT/state/running/x.json"
+scan "$SFT" "$D"
+ok "a dangling symlink record blocks and is named" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qxF '$SFT/state/running/x.json'"
+ok "a dangling symlink record is not pruned" "[ -L '$SFT/state/running/x.json' ]"
+rm -f "$SFT/state/running/x.json"
 
 echo "--- marker order A timeout exits 75 without running the body"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-timeout.log"

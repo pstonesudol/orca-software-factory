@@ -11,10 +11,13 @@
 # or removing state/replacing.json, so a script whose record publication overlapped a completed
 # replacement sees the changed generation after its record and restarts.
 #
-# scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE] takes a third argument PRUNE (default 1); 0 never
-# deletes dead records, which dry runs use. A scan lists records first and then reads processes with one
-# ps call. A failed or empty ps removes nothing and blocks a record while kill -0 still finds its pid or
-# refuses; a pid missing from a partial ps reply is not proof of death and blocks while kill -0 finds it.
+# scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE] [FORCE_RECORDS] takes a third argument PRUNE
+# (default 1); 0 never deletes dead records, which dry runs use. A fourth argument FORCE_RECORDS
+# (default 0) of 1 also checks the script records in strict mode, which install-fix uses so a
+# compatibility change cannot hide a running script. A scan lists records first and then reads
+# processes with one ps call. A failed or empty ps removes nothing and blocks a record while kill -0
+# still finds its pid or refuses; a pid missing from a partial ps reply is not proof of death and blocks
+# while kill -0 finds it.
 #
 # Scripts mode needs readable bin/lib.sh in TARGET and TEMPLATE_ROOT with equal FACTORY_COMPAT_CHAT and
 # FACTORY_COMPAT_RECORDS numbers, read with grep and sed and never by sourcing either file. In scripts mode
@@ -22,9 +25,10 @@
 # claims are only reported in WORKER_NAMES. A record is pruned only when ps succeeded and either ps lists
 # its pid with another start time (a reused pid) or ps has no row and kill -0 clearly reports no such
 # process; a missing pid in a partial ps reply counts as alive. A record written without a start time
-# blocks while kill -0 finds its pid and is pruned once kill -0 clearly reports no such process. An
-# unreadable or malformed record blocks and is named with its path, and an unlistable state/running
-# folder blocks and is named with its path. running_record_selftest writes and removes a test record
+# blocks while kill -0 finds its pid and is pruned once kill -0 clearly reports no such process. A
+# record that is gone when it is read is skipped, while a record that exists but cannot be read or is
+# malformed blocks and is named with its path, and a state/running folder that cannot be listed or
+# searched blocks and is named with its path. running_record_selftest writes and removes a test record
 # in state/running for installers.
 #
 # Strict mode is today's full wait: a claim is running when it is active and either not parked (onHold or
@@ -241,6 +245,10 @@ _scan_ps_load() { # one ps call for the whole scan; sets SCAN_PS_OK and SCAN_PST
   return 0
 }
 
+_scan_record_gone() { # FILE: 0 only when FILE is gone and its parent folder is still searchable
+  [ ! -e "$1" ] && [ ! -L "$1" ] && [ -x "${1%/*}" ]
+}
+
 _scan_running_records() { # TARGET PRUNE: appends live script names and blocks unreadable records
   local target=$1 prune=${2:-1} dir f fpath parsed kind file rec_pid rec_start rec_script live_start
   local names="" nullglob_was=0 nread=0 i=0 out ndead=0 batch_rc=0 nfiles=0
@@ -253,8 +261,8 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
     fi
     return 0
   fi
-  # A folder that exists but cannot be listed must fail closed, never look empty.
-  if ! ls -A "$dir" >/dev/null 2>&1; then
+  # A folder that exists but cannot be listed or searched must fail closed, never look empty.
+  if [ ! -x "$dir" ] || ! ls -A "$dir" >/dev/null 2>&1; then
     names+="$dir"$'\n'
     _SCAN_RECORD_NAMES="$names"
     return 0
@@ -263,9 +271,9 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
   shopt -s nullglob
   local readable=()
   for f in "$dir"/*.json; do
-    [ -e "$f" ] || continue
+    _scan_record_gone "$f" && continue
     if [ ! -f "$f" ] || [ ! -r "$f" ]; then
-      names+="$f"$'\n'
+      _scan_record_gone "$f" || names+="$f"$'\n'
       continue
     fi
     readable[$nread]="$f"
@@ -296,6 +304,10 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
       while [ "$i" -lt "$nread" ]; do
         fpath=${readable[$i]}
         out=$(jq -r "$filter" "$fpath" 2>/dev/null) || out=""
+        if [ -z "$out" ] && _scan_record_gone "$fpath"; then
+          i=$((i+1))
+          continue
+        fi
         [ -n "$out" ] || out=$(printf 'B\t%s' "$fpath")
         parsed+="$out"$'\n'
         i=$((i+1))
@@ -305,7 +317,7 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
   while IFS=$'\t' read -r kind file rec_pid rec_start rec_script; do
     [ -n "$kind" ] || continue
     if [ "$kind" = B ]; then
-      names+="$file"$'\n'
+      _scan_record_gone "$file" || names+="$file"$'\n'
       continue
     fi
     if ! _factory_running_pid_plain "$rec_pid"; then
@@ -417,8 +429,8 @@ running_record_selftest() { # TARGET: 0 when a test record can be written and re
   return 1
 }
 
-scan_running_work() { # TARGET [TEMPLATE_ROOT] [PRUNE]
-  local target=$1 template_root=${2:-} prune=${3:-1} f stage onhold dispatch stopped stale_ids sid parked live_worker d name names workers skipped
+scan_running_work() { # TARGET [TEMPLATE_ROOT] [PRUNE] [FORCE_RECORDS]
+  local target=$1 template_root=${2:-} prune=${3:-1} force_records=${4:-0} f stage onhold dispatch stopped stale_ids sid parked live_worker d name names workers skipped
   local nullglob_was=0
   names=""; workers=""; skipped=""
   _SCAN_RECORD_NAMES=""
@@ -462,7 +474,7 @@ scan_running_work() { # TARGET [TEMPLATE_ROOT] [PRUNE]
       fi
     done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
   fi
-  if [ "$RUNNING_MODE" = scripts ]; then
+  if [ "$RUNNING_MODE" = scripts ] || [ "$force_records" = 1 ]; then
     _scan_running_records "$target" "$prune"
     names+="$_SCAN_RECORD_NAMES"
   fi
