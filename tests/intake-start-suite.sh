@@ -68,7 +68,7 @@ chmod +x "$SF/bin/run.sh" "$SF/bin/skip.sh"
 reset_case() {
   cp "$T/policy.base" "$P"
   rm -rf "$SF/state/claims" "$SF/state/sweeps" "$HOME/orca" "$SF/state/ideas"
-  rm -f "$SF/state/intake-pause.json" "$SF/state/projects.json"
+  rm -f "$SF/state/intake-pause.json" "$SF/state/projects.json" "$SF/state/intake-start-backoff.json"
   export STUB_REL_DIR="$T/rels"; mkdir -p "$STUB_REL_DIR"; rm -f "$STUB_REL_DIR"/*.json
   unset STUB_ISSUES_FILE STUB_UNREADABLE_KEY STUB_RUN_RC STUB_WORKTREE_FAIL STUB_STATUS_FAIL STUB_COMMENT_FAIL STUB_LIST_FAIL_PROJECT
   : > "$STUB_LOG"
@@ -125,7 +125,10 @@ run
 ok "other run.sh nonzero keeps the claim and records a failure" "[ $rc = 1 ] && grep -q '^failure: ENG-1' '$T/out' && [ -d '$SF/state/claims/test-app/ENG-1' ]"
 reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_WORKTREE_FAIL=1
 run
-ok "a worktree failure releases the claim with a comment and reset state" "[ $rc = 1 ] && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && grep -q '^orca linear status set ENG-1 --to Todo' '$STUB_LOG' && grep -q 'could not create a worktree for ENG-1' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
+ok "a worktree failure releases the claim with a needs-human label, comment and reset state" "[ $rc = 1 ] && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && grep -q '^orca linear status set ENG-1 --to Todo' '$STUB_LOG' && grep -q '^orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && grep -q 'could not create a worktree for ENG-1' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
+: > "$STUB_LOG"
+run
+ok "a worktree failure backs off so the next sweep posts no claim comment and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca linear status set ENG-1' '$STUB_LOG' && ! grep -q '^orca linear label add ENG-1' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
 reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_STATUS_FAIL=1
 run
 ok "a failed Linear status write is a failure and never a second claim" "[ $rc = 1 ] && grep -q '^failure: ENG-1' '$T/out' && [ \$(grep -c '^orca linear comment add ENG-1 --body Claimed by Software Factory' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca linear status set ENG-1 --to In Progress' '$STUB_LOG') -ge 1 ] && ! grep -q '^run.sh ' '$STUB_LOG'"

@@ -14,6 +14,45 @@ FACTORY_DEFER_PROJECT=1
 P="${P:-${POL:-$SF/intake-policy.json}}"
 FAILURES=0
 fail() { echo "failure: $*"; FAILURES=$((FAILURES+1)); }
+BACKOFF_FILE="$SF/state/intake-start-backoff.json"
+backoff_active() { # KEY
+  local key=$1 until now
+  [ -f "$BACKOFF_FILE" ] || return 1
+  until=$(jq -r --arg k "$key" '.[$k].until // empty' "$BACKOFF_FILE" 2>/dev/null) || return 1
+  [[ "$until" =~ ^[0-9]+$ ]] || return 1
+  now=$(now_epoch)
+  [ "$now" -lt "$until" ]
+}
+set_backoff() { # KEY REASON
+  local key=$1 reason=$2 now until wait json tmp
+  wait=${FACTORY_INTAKE_BACKOFF_SEC:-3600}
+  case "$wait" in ''|*[!0-9]*) wait=3600;; esac
+  now=$(now_epoch)
+  until=$(( now + wait ))
+  json='{}'
+  if [ -f "$BACKOFF_FILE" ]; then
+    json=$(cat "$BACKOFF_FILE" 2>/dev/null) || json='{}'
+    printf '%s' "$json" | jq -e 'type=="object"' >/dev/null 2>&1 || json='{}'
+  fi
+  tmp="$BACKOFF_FILE.tmp.$$"
+  mkdir -p "$SF/state" 2>/dev/null || true
+  if printf '%s' "$json" | jq --arg k "$key" --argjson u "$until" --arg r "$reason" --arg n "$(date -u +%FT%TZ)" \
+      '.[$k]={until:$u,reason:$r,failedAt:$n}' > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$BACKOFF_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+}
+clear_backoff() { # KEY
+  local key=$1 tmp
+  [ -f "$BACKOFF_FILE" ] || return 0
+  tmp="$BACKOFF_FILE.tmp.$$"
+  if jq --arg k "$key" 'del(.[$k])' "$BACKOFF_FILE" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$BACKOFF_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+}
 stop_requested=0
 check_stop() {
   if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
@@ -94,6 +133,10 @@ while IFS= read -r line; do
     continue
   fi
   if check_stop; then break; fi
+  if backoff_active "$K"; then
+    echo "skip $K: intake start failed recently; waiting before retry"
+    continue
+  fi
   CAP_OWNER="intake-start-$K-$$"
   CAP_WAIT="${FACTORY_CAPACITY_WAIT_SEC:-10}"
   [[ "$CAP_WAIT" =~ ^[0-9]+$ ]] || CAP_WAIT=10
@@ -149,14 +192,19 @@ Authored by AI" 2>&1); CMC=$?
     orca worktree create --repo "name:$REPO_NAME" --name "$(echo "$K" | tr A-Z a-z)-work" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
     W=$(worktree_of "$K")
     if [ -z "$W" ]; then
-      retry orca linear comment add "$K" --body "Factory: could not create a worktree for $K; the claim is released and the issue is back in $RESET_TO. Authored by AI" >/dev/null 2>&1 || true
+      retry orca linear comment add "$K" --body "Factory: could not create a worktree for $K; added needs-human, the claim is released and the issue is back in $RESET_TO. Authored by AI" >/dev/null 2>&1 || true
+      if ! retry orca linear label add "$K" --label needs-human >/dev/null 2>&1; then
+        fail "$K: could not add needs-human after worktree creation failed"
+      fi
       retry orca linear status set "$K" --to "$RESET_TO" >/dev/null 2>&1 || true
       "$SF/bin/claimctl.sh" release "$K" released >/dev/null 2>&1 || true
-      fail "$K: worktree missing and could not be created; claim released"
+      set_backoff "$K" "worktree creation failed"
+      fail "$K: worktree missing and could not be created; needs-human added and claim released"
       continue
     fi
     orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1 || true
   fi
+  clear_backoff "$K"
   SKIP_ERR=$("$SF/bin/skip.sh" "$K" 2>&1); SKC=$?
   if [ "$SKC" != 0 ]; then
     fail "$K: bin/skip.sh failed (exit $SKC): $(printf '%s' "$SKIP_ERR" | head -c 200)"
