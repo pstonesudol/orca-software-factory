@@ -4,7 +4,8 @@
 # lock.sh refresh NAME OWNER   update the lock's since time when OWNER still holds it, exit 0 refreshed, 1 otherwise
 # lock.sh show NAME [MAX_AGE_MIN]   print owner, exit 0 if held and not stale, 1 otherwise
 # lock.sh show-dir NAME [MAX_AGE_MIN]   judge the on-disk lock directory state/locks/NAME itself, with no project needed
-# lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN)
+# lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN in arrival order)
+# Lock waiters publish ordered tickets under state/locks/.wait-<name> and print their position and limit while they wait.
 # Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over,
 # except a lock taken by lock.sh with while its recorded holder pid or process group is still alive.
 # The logical merge-queue lock is per repository (state/locks/merge-queue-<slug>), so each repository merges on its own
@@ -203,45 +204,200 @@ case $1 in
    GROUP_START=$(_factory_process_start "$HOLDER_PGID")
    end=$(( $(now_epoch) + WAIT*60 ))
    WAITED=0
+   LAST_WAIT_MSG=0
    WAIT_SLEEP="${FACTORY_LOCK_WAIT_SLEEP:-1}"
    case "$WAIT_SLEEP" in ''|*[!0-9.]*) WAIT_SLEEP=1;; esac
    CHILD_PID=""
    LOCK_RELEASED=0
+   WAIT_TICKET=""
+   WAIT_QUEUE="$LOCKS/.wait-${LOCK_DIR##*/}"
+   cleanup_wait_ticket() {
+     if [ -n "${WAIT_TICKET:-}" ]; then rm -f "$WAIT_TICKET" 2>/dev/null || true; WAIT_TICKET=""; fi
+   }
    release_own_lock() {
      [ "$LOCK_RELEASED" = 0 ] || return 0
      LOCK_RELEASED=1
      release "$NAME" "pid$$" || true
    }
+   wait_ticket_dead() { # FILE
+     local f=$1 base pid parsed rpid rstart
+     base=${f##*/}
+     pid=${base#*-}
+     pid=${pid%%-*}
+     if [ ! -r "$f" ]; then
+       _factory_running_pid_gone "$pid" && return 0
+       return 1
+     fi
+     parsed=$(jq -r 'if (type=="object") and ((.pid|type)=="number") and (.pid==(.pid|floor)) and (.pid>0) and ((.start|type)=="string") then "ok" else empty end' "$f" 2>/dev/null) || parsed=""
+     if [ "$parsed" != ok ]; then
+       _factory_running_pid_gone "$pid" && return 0
+       return 1
+     fi
+     rpid=$(jq -r '.pid|tostring' "$f" 2>/dev/null)
+     rstart=$(jq -r '.start' "$f" 2>/dev/null)
+     _factory_check_pid_dead "$rpid" "$rstart"
+   }
+   list_live_wait_tickets() {
+     local sorted f
+     sorted=$( (for f in "$WAIT_QUEUE"/[0-9]*-*.json; do [ -f "$f" ] && printf '%s\n' "$f"; done) | LC_ALL=C sort )
+     [ -n "$sorted" ] || return 0
+     while IFS= read -r f; do
+       [ -n "$f" ] || continue
+       if wait_ticket_dead "$f"; then
+         rm -f "$f" 2>/dev/null || true
+       else
+         printf '%s\n' "$f"
+       fi
+     done <<< "$sorted"
+   }
+   highest_wait_number() {
+     local f base n max=0
+     for f in "$WAIT_QUEUE"/[0-9]*-*.json; do
+       [ -f "$f" ] || continue
+       base=${f##*/}
+       n=${base%%-*}
+       _factory_running_pid_plain "$n" || continue
+       n=$((10#$n))
+       [ "$n" -gt "$max" ] && max=$n
+     done
+     printf '%s\n' "$max"
+   }
+   publish_wait_ticket() {
+     local n f tmp g gb seen higher rnd
+     if ! mkdir -p "$WAIT_QUEUE" 2>/dev/null; then
+       echo "lock: cannot create wait queue $WAIT_QUEUE" >&2
+       exit 75
+     fi
+     while :; do
+       n=$(( $(highest_wait_number) + 1 ))
+       rnd=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \t\n')
+       [ -n "$rnd" ] || rnd=$(printf '%04x%04x' "$RANDOM" "$RANDOM")
+       f=$(printf '%s/%010d-%s-%s.json' "$WAIT_QUEUE" "$n" "$$" "$rnd")
+       if ! tmp=$(mktemp "$WAIT_QUEUE/.ticket.XXXXXX" 2>/dev/null); then
+         echo "lock: cannot write a wait ticket in $WAIT_QUEUE" >&2
+         exit 75
+       fi
+       if ! jq -nc --argjson pid "$$" --arg start "$HOLDER_START" '{pid:$pid,start:$start}' > "$tmp" 2>/dev/null; then
+         rm -f "$tmp"
+         echo "lock: cannot write a wait ticket in $WAIT_QUEUE" >&2
+         exit 75
+       fi
+       if ! mv -f "$tmp" "$f" 2>/dev/null; then
+         rm -f "$tmp"
+         echo "lock: cannot write a wait ticket in $WAIT_QUEUE" >&2
+         exit 75
+       fi
+       WAIT_TICKET=$f
+       fb=${f##*/}
+       higher=0
+       seen=0
+       while IFS= read -r g; do
+         [ -n "$g" ] || continue
+         gb=${g##*/}
+         if [ "$gb" = "$fb" ]; then seen=1; continue; fi
+         if [ "$seen" = 1 ]; then higher=1; break; fi
+       done <<< "$( (for g in "$WAIT_QUEUE"/[0-9]*-*.json; do [ -f "$g" ] && printf '%s\n' "$g"; done) | LC_ALL=C sort )"
+       if [ "$higher" = 1 ]; then
+         rm -f "$WAIT_TICKET" 2>/dev/null || true
+         WAIT_TICKET=""
+         continue
+       fi
+       break
+     done
+   }
+   wait_ticket_is_front() {
+     local own_base=${WAIT_TICKET##*/} f first=""
+     while IFS= read -r f; do
+       [ -n "$f" ] || continue
+       first=${f##*/}
+       break
+     done <<< "$(list_live_wait_tickets)"
+     [ "$first" = "$own_base" ]
+   }
+   wait_position() {
+     local own_base=${WAIT_TICKET##*/} f base ahead=0 held=0
+     while IFS= read -r f; do
+       [ -n "$f" ] || continue
+       base=${f##*/}
+       [ "$base" = "$own_base" ] && break
+       ahead=$((ahead + 1))
+     done <<< "$(list_live_wait_tickets)"
+     [ -d "$LOCK_DIR" ] && held=1
+     printf '%s\n' $((ahead + held + 1))
+   }
+   owner_group() { # PGID when owner.json still names pid$$
+     local f="$LOCK_DIR/owner.json" owner pg
+     [ -f "$f" ] || return 0
+     owner=$(jq -r '.owner // empty' "$f" 2>/dev/null) || return 0
+     [ "$owner" = "pid$$" ] || return 0
+     pg=$(jq -r 'if (.holderPgid|type)=="number" and .holderPgid>0 then (.holderPgid|tostring) else empty end' "$f" 2>/dev/null) || return 0
+     [ -n "$pg" ] && printf '%s\n' "$pg"
+   }
+   owner_group_start() { # START when owner.json still names pid$$
+     local f="$LOCK_DIR/owner.json" owner gs
+     [ -f "$f" ] || return 0
+     owner=$(jq -r '.owner // empty' "$f" 2>/dev/null) || return 0
+     [ "$owner" = "pid$$" ] || return 0
+     gs=$(jq -r 'if (.groupStart|type)=="string" then .groupStart else "" end' "$f" 2>/dev/null) || return 0
+     [ -n "$gs" ] && printf '%s\n' "$gs"
+   }
    on_lock_signal() { # SIGNAL EXIT_CODE
      # Wait longer than a wrapped with-check.sh (10 seconds) before KILL, so with-check can
      # KILL its own command group instead of being killed first and leaving the command running.
-     local signal=$1 code=$2 n=0 wait_s=${FACTORY_LOCK_SIGNAL_WAIT_SECONDS:-15} max_ticks
+     local signal=$1 code=$2 n=0 wait_s=${FACTORY_LOCK_SIGNAL_WAIT_SECONDS:-15} max_ticks groups="" g alive=0 pg
      case "$wait_s" in ''|*[!0-9]*) wait_s=15;; esac
      max_ticks=$((wait_s * 10))
      trap '' TERM INT HUP
-     if [ -n "${CHILD_PID:-}" ]; then
-       kill -"$signal" -- -"$CHILD_PID" 2>/dev/null || kill -"$signal" "$CHILD_PID" 2>/dev/null || true
+     cleanup_wait_ticket
+     if [ -n "${CHILD_PID:-}" ]; then groups="$CHILD_PID"; fi
+     pg=$(owner_group)
+     if [ -n "$pg" ] && [ "$pg" != "${CHILD_PID:-}" ]; then groups="$groups $pg"; fi
+     if [ -n "$groups" ]; then
+       for g in $groups; do
+         kill -"$signal" -- -"$g" 2>/dev/null || kill -"$signal" "$g" 2>/dev/null || true
+       done
        while [ "$n" -lt "$max_ticks" ]; do
-         kill -0 -- -"$CHILD_PID" 2>/dev/null || break
+         alive=0
+         for g in $groups; do
+           if kill -0 -- -"$g" 2>/dev/null; then alive=1; break; fi
+         done
+         [ "$alive" = 0 ] && break
          sleep 0.1
          n=$((n + 1))
        done
-       kill -KILL -- -"$CHILD_PID" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
-       wait "$CHILD_PID" 2>/dev/null || true
+       for g in $groups; do
+         kill -KILL -- -"$g" 2>/dev/null || kill -KILL "$g" 2>/dev/null || true
+       done
+       if [ -n "${CHILD_PID:-}" ]; then wait "$CHILD_PID" 2>/dev/null || true; fi
        CHILD_PID=""
      fi
      release_own_lock
      exit "$code"
    }
-   until acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START" "$HOLDER_PGID" "$GROUP_START"; do
-     [ "$(now_epoch)" -ge "$end" ] && { echo "lock $NAME wait timeout" >&2; exit 75; }
-     if [ "$WAITED" = 0 ]; then echo "lock: waiting for $NAME" >&2; WAITED=1; fi
-     sleep "$WAIT_SLEEP"
-   done
-   trap 'release_own_lock' EXIT
+   publish_wait_ticket
+   trap 'cleanup_wait_ticket; release_own_lock' EXIT
    trap 'on_lock_signal TERM 143' TERM
    trap 'on_lock_signal INT 130' INT
    trap 'on_lock_signal HUP 129' HUP
+   while :; do
+     if wait_ticket_is_front && acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START" "$HOLDER_PGID" "$GROUP_START"; then
+       break
+     fi
+     now=$(now_epoch)
+     if [ "$now" -ge "$end" ]; then
+       cleanup_wait_ticket
+       echo "lock $NAME wait timeout" >&2
+       exit 75
+     fi
+     if [ "$WAITED" = 0 ] || [ $((now - LAST_WAIT_MSG)) -ge 60 ]; then
+       pos=$(wait_position)
+       echo "lock: waiting for $NAME: position $pos in the queue, limit 1" >&2
+       WAITED=1
+       LAST_WAIT_MSG=$now
+     fi
+     sleep "$WAIT_SLEEP"
+   done
+   cleanup_wait_ticket
    START_STAMP="$LOCK_DIR/.start-$$"
    rm -f "$START_STAMP"
    start_command() {

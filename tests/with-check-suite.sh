@@ -588,6 +588,40 @@ wait "$f2pid" || true
 wait_for 5 test -f "$EVENTS/ended-F2"
 wait_for 5 no_tickets
 
+echo "--- waiting e2e runs keep their arrival order and print positions"
+write_policy 1
+fresh_events e2eorder
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O1 >/dev/null 2>"$EVENTS/o1.err" &
+o1pid=$!
+printf '%s\n' "$o1pid" >> "$T/bgpids"
+ok "e2e order: the first run starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-O1' && [ -d '$SF/state/locks/e2e' ]"
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O2 >/dev/null 2>"$EVENTS/o2.err" &
+o2pid=$!
+printf '%s\n' "$o2pid" >> "$T/bgpids"
+ok "e2e order: the second run waits at position 2 with limit 1" "wait_for 5 file_has '$EVENTS/o2.err' 'lock: waiting for e2e: position 2 in the queue, limit 1'"
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O3 >/dev/null 2>"$EVENTS/o3.err" &
+o3pid=$!
+printf '%s\n' "$o3pid" >> "$T/bgpids"
+ok "e2e order: the third run waits at position 3 with limit 1" "wait_for 5 file_has '$EVENTS/o3.err' 'lock: waiting for e2e: position 3 in the queue, limit 1'"
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O4 >/dev/null 2>"$EVENTS/o4.err" &
+o4pid=$!
+printf '%s\n' "$o4pid" >> "$T/bgpids"
+ok "e2e order: the fourth run waits at position 4 with limit 1" "wait_for 5 file_has '$EVENTS/o4.err' 'lock: waiting for e2e: position 4 in the queue, limit 1'"
+ok "e2e order: waiting e2e runs take no check ticket" "ticket_count_is 1"
+: > "$EVENTS/release-O1"
+ok "e2e order: the second run starts after the first ends" "wait_for 5 test -f '$EVENTS/started-O2'"
+: > "$EVENTS/release-O2"
+ok "e2e order: the third run starts after the second ends" "wait_for 5 test -f '$EVENTS/started-O3'"
+: > "$EVENTS/release-O3"
+ok "e2e order: the fourth run starts after the third ends" "wait_for 5 test -f '$EVENTS/started-O4'"
+: > "$EVENTS/release-O4"
+wait "$o1pid" || true
+wait "$o2pid" || true
+wait "$o3pid" || true
+wait "$o4pid" || true
+ok "e2e order: the runs started in arrival order" "[ \"\$(tr '\n' ' ' < '$EVENTS/order')\" = 'O1 O2 O3 O4 ' ]"
+ok "e2e order: the last run ends and leaves no lock or ticket" "wait_for 5 test -f '$EVENTS/ended-O4' && wait_for 5 [ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
+
 echo "--- an e2e run waiting for the install lock takes no check slot"
 write_policy 1
 fresh_events e2einstall
