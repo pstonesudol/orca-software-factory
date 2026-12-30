@@ -129,6 +129,9 @@ render_digest() { # KEY [PR]
   file="$(claim_dir "$key")/state.json"
   [ -f "$file" ] || return 0
   jq -e '.reviewRounds | type=="object" and (.rounds|type=="array") and (.rounds|length>0)' "$file" >/dev/null 2>&1 || return 0
+  if [ -n "$pr" ]; then
+    jq -e --arg pr "$pr" '((.reviewRounds.pr // "") == "") or (((.reviewRounds.pr // "")|tostring) == $pr)' "$file" >/dev/null 2>&1 || return 0
+  fi
   jq -r --arg pr "$pr" '
     .reviewRounds as $rr
     | (if $pr != "" then $pr else ($rr.pr // "") end | tostring) as $prn
