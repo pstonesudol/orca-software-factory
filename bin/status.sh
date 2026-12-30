@@ -423,6 +423,61 @@ question_page_meta() { # FILE
   ' "$1" 2>/dev/null
 }
 
+question_page_cards() { # FILE
+  jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links, createdAt, waitingAsk, hasQuestion: has("question")}' "$1" 2>/dev/null
+}
+
+# Shared jq definitions for the open questions of a card. Both the ask id step and the
+# final report call q_raw_asks so they agree on which cards and questions are readable.
+Q_JQ_DEFS='
+def q_safe_id: (type == "string") and (length > 0) and (length <= 128) and test("^[A-Za-z0-9_.:-]+$");
+def q_nonblank: (type == "string") and (length > 0) and ((try test("[^[:space:]]") catch false));
+def q_raw_choice:
+  if type != "object" then null
+  elif ((.label | q_nonblank) | not) then null
+  elif (has("detail") and (.detail != null) and ((.detail | type) != "string")) then null
+  elif (has("recommended") and (.recommended != null) and ((.recommended | type) != "boolean")) then null
+  else
+    {
+      label: .label,
+      detail: (if (has("detail") and (.detail != null)) then .detail else null end),
+      recommended: (.recommended == true)
+    }
+  end;
+def q_raw_decision:
+  if type != "object" then null
+  elif ((.question | q_nonblank) | not) then null
+  elif ((has("replies") | not) or ((.replies | type) != "array")) then null
+  elif (has("multi") and (.multi != null) and ((.multi | type) != "boolean")) then null
+  else
+    ([ .replies[] | q_raw_choice ]) as $choices
+    | if ([ $choices[] | select(. == null) ] | length) > 0 then null
+      elif ([ $choices[] | select(.recommended == true) ] | length) > 1 then null
+      else {question: .question, choices: $choices, multiple: (.multi == true)} end
+  end;
+def q_raw_asks:
+  if type != "object" then null
+  elif (.hasQuestion != true) then null
+  elif ((.uid | q_safe_id) | not) then null
+  elif .question == null then
+    (if (has("waitingAsk") and (.waitingAsk != null)) then null else [] end)
+  elif ((.question | type) != "object") then null
+  elif ((.question.eventId | q_safe_id) | not) then null
+  elif (.question.partiallyAnswered == true) then null
+  elif (has("waitingAsk") and (.waitingAsk != null) and (.waitingAsk != .question.eventId)) then null
+  elif ((.question | has("decisions")) and ((.question.decisions | type) != "array")) then null
+  elif ((.question | has("decisions")) and ((.question.decisions | length) > 0)) then
+    ([ .question.decisions[] | q_raw_decision ]) as $asks
+    | if ([ $asks[] | select(. == null) ] | length) > 0 then null else $asks end
+  else
+    (.question.gist as $g | .question.text as $t
+     | if ($g | q_nonblank) then [{question: $g, choices: [], multiple: false}]
+       elif ($t | q_nonblank) then [{question: $t, choices: [], multiple: false}]
+       elif ((($g | type) == "string") or (($t | type) == "string")) then []
+       else null end)
+  end;
+'
+
 claim_lookups=""
 if [ -n "$claims_ndjson" ]; then
   claim_lookups=$(printf '%s' "$claims_ndjson" | jq -nr '
@@ -451,6 +506,7 @@ questions_failed=1
 questions_bot_id=""
 questions_cards_file=""
 questions_times_file=""
+questions_ids_file=""
 questions_round1_status=1
 questions_round1_file=""
 
@@ -467,8 +523,10 @@ if [ -n "$ORCA_TMP" ]; then
   JOB_FILE+=("$ORCA_TMP/job_auto.out")
   questions_cards_file="$ORCA_TMP/questions_cards.ndjson"
   questions_times_file="$ORCA_TMP/questions_times.ndjson"
+  questions_ids_file="$ORCA_TMP/questions_ids.ndjson"
   : > "$questions_cards_file"
   : > "$questions_times_file"
+  : > "$questions_ids_file"
   orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json > "$ORCA_TMP/job_questions_1.out" 2>/dev/null &
   JOB_PIDS+=("$!")
   JOB_KIND+=("questions")
@@ -604,7 +662,7 @@ if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$question
     qmeta=$(question_page_meta "$questions_round1_file") || qmeta=""
     if [ -n "$qmeta" ]; then
       IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
-      if [ -n "$qbot" ] && jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links, createdAt}' "$questions_round1_file" >> "$questions_cards_file" 2>/dev/null; then
+      if [ -n "$qbot" ] && question_page_cards "$questions_round1_file" >> "$questions_cards_file"; then
         q_bot_id=$qbot
         q_deadline=$((SECONDS + QUESTIONS_TIMEOUT))
         q_pages=1
@@ -633,7 +691,7 @@ if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$question
           if [ -z "$qmeta" ]; then q_chain_ok=0; break; fi
           IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
           if [ "$qbot" != "$q_bot_id" ]; then q_chain_ok=0; break; fi
-          if ! jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links, createdAt}' "$qpage_file" >> "$questions_cards_file" 2>/dev/null; then q_chain_ok=0; break; fi
+          if ! question_page_cards "$qpage_file" >> "$questions_cards_file"; then q_chain_ok=0; break; fi
         done
         if [ "$q_chain_ok" = 1 ]; then
           q_failed=0
@@ -1168,6 +1226,60 @@ if [ -n "$questions_times_file" ] && [ -f "$questions_times_file" ]; then
   questions_times_ndjson=$(cat "$questions_times_file" 2>/dev/null) || questions_times_ndjson=""
 fi
 
+if [ "$questions_failed" = 0 ] && [ -n "$ORCA_TMP" ] && [ -n "$questions_ids_file" ] && [ -f "$questions_cards_file" ]; then
+  {
+    qid_dir="$ORCA_TMP/question_ids"
+    if mkdir -p "$qid_dir"; then
+      qid_lines="$qid_dir/lines"
+      if jq -sr "$Q_JQ_DEFS"'
+        to_entries[]
+        | select((.value | type) == "object")
+        | . as $card
+        | ($card.value | q_raw_asks) as $asks
+        | if ($asks | type) == "array" then
+            $asks | to_entries[]
+            | . as $ae
+            | (($card.key | tostring) + ":" + ($ae.key | tostring)) as $key
+            | ([ $card.value.uid, $card.value.question.eventId, $ae.key, $ae.value.question, $ae.value.choices, $ae.value.multiple ] | tojson) as $canon
+            | "\($key) \($canon)"
+          else empty end
+      ' "$questions_cards_file" > "$qid_lines"; then
+        q_ok=1
+        q_n=0
+        : > "$qid_dir/keymap"
+        while IFS=' ' read -r qkey qcanon; do
+          [ -n "$qkey" ] || continue
+          q_n=$((q_n + 1))
+          if ! printf '%s' "$qcanon" > "$qid_dir/$q_n"; then q_ok=0; break; fi
+          if ! printf '%s\t%s\n' "$q_n" "$qkey" >> "$qid_dir/keymap"; then q_ok=0; break; fi
+        done < "$qid_lines"
+        if [ "$q_ok" = 1 ] && [ "$q_n" -gt 0 ] && shasum -a 256 "$qid_dir"/[0-9]* > "$qid_dir/sums"; then
+          q_keys=()
+          while IFS=$'\t' read -r qn qkey; do
+            [ -n "$qn" ] || continue
+            q_keys[$qn]="$qkey"
+          done < "$qid_dir/keymap"
+          while read -r qhash qpath; do
+            [ -n "$qhash" ] || continue
+            qn=${qpath##*/}
+            case "$qn" in ''|*[!0-9]*) continue;; esac
+            qkey=${q_keys[$qn]:-}
+            [ -n "$qkey" ] || continue
+            case "$qhash" in *[!0-9a-f]*) continue;; esac
+            [ "${#qhash}" -ge 32 ] || continue
+            qid=${qhash:0:32}
+            printf '{"key":"%s","id":"%s"}\n' "$qkey" "$qid" >> "$questions_ids_file"
+          done < "$qid_dir/sums"
+        fi
+      fi
+    fi
+  } 2>/dev/null
+fi
+questions_ids_ndjson=""
+if [ -n "$questions_ids_file" ] && [ -f "$questions_ids_file" ]; then
+  questions_ids_ndjson=$(cat "$questions_ids_file" 2>/dev/null) || questions_ids_ndjson=""
+fi
+
 # mergeLine: read the merge queue and the merge-queue lock holder without writing anything.
 # Rows carry status, issue, repository, pr, waitingSince and an internal _waitingFallback flag.
 # The final jq assigns place from row order and fills a missing repository and claim time.
@@ -1636,6 +1748,7 @@ jq -n \
   --slurpfile local_heads_in <(printf '%s' "$local_head_ndjson") \
   --slurpfile questions_cards <(printf '%s' "$questions_cards_ndjson") \
   --slurpfile question_times <(printf '%s' "$questions_times_ndjson") \
+  --slurpfile question_ids <(printf '%s' "$questions_ids_ndjson") \
   --argjson sweeps_available "$sweeps_available_json" \
   --argjson remote "$REMOTE_JSON" \
   --argjson linear_failed "$linear_failed_json" \
@@ -1647,7 +1760,7 @@ jq -n \
   --argjson questions_failed "$questions_failed_json" \
   --arg questions_bot_id "$questions_bot_id" \
   --argjson merge_line "$merge_line_json" \
-'
+  "$Q_JQ_DEFS"'
 def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
 def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
 def KEY_RE: "^[A-Za-z0-9]+-[0-9]+$";
@@ -1692,6 +1805,34 @@ def clean_question_text($home; $max):
 def clean_optional_question_text($home; $max):
   clean_question_text($home; $max) as $t
   | if ($t | length) == 0 then null else $t end;
+def q_clean_limited($home; $max):
+  (if type == "string" then (gsub("[[:cntrl:]]+"; " ") | strip_question_paths($home)) else "" end) as $clean
+  | {value: ($clean[0:$max]), shortened: (($clean | length) > $max)};
+def q_clean_optional_limited($home; $max):
+  q_clean_limited($home; $max) as $r
+  | {value: (if ($r.value | length) == 0 then null else $r.value end), shortened: $r.shortened};
+def q_render_choice($home; $c):
+  ($c.label | q_clean_optional_limited($home; 200)) as $l
+  | ($c.detail | q_clean_optional_limited($home; 500)) as $d
+  | {
+      label: $l.value,
+      detail: $d.value,
+      recommended: ($c.recommended == true),
+      shortened: ($l.shortened or $d.shortened)
+    };
+def q_render_ask($home; $id; $a):
+  ($a.question | q_clean_optional_limited($home; 500)) as $t
+  | {
+      id: $id,
+      text: $t.value,
+      shortened: $t.shortened,
+      choices: [ $a.choices[] | q_render_choice($home; .) ],
+      multiple: ($a.multiple == true),
+      freeText: true
+    };
+def q_ask_id($ids; $key):
+  (($ids | map(select(type == "object" and .key == $key)) | .[0]) // null) as $r
+  | if $r != null and ($r.id | type) == "string" and ($r.id | test("^[0-9a-f]{32}$")) then $r.id else null end;
 def q_linear_key:
   if (type == "string") then
     (try (match("^https://linear\\.app/[A-Za-z0-9._~%-]+/issue/([A-Za-z0-9]+-[0-9]+)") | .captures[0].string) catch null)
@@ -2145,7 +2286,11 @@ def claim_out:
     dispatch: ._dispatchId
   })) as $qclaims
 | (if $questions_failed then null else
-    ([ $questions_cards[] | select(type == "object") | . as $item
+    ([ $questions_cards | to_entries[]
+       | .key as $card_idx
+       | .value
+       | select(type == "object")
+       | . as $item
        | ($item.number | pos_int_or_null) as $num
        | select($num != null)
        | (($item.question // {}) | if type == "object" then . else {} end) as $q
@@ -2161,6 +2306,17 @@ def claim_out:
        | (if (($q.eventId | type) == "string") and (($q.eventId | length) > 0)
           then ([ $question_times[] | select(type == "object" and .uid == $item.uid and .eventId == $q.eventId) | .at ] | .[0] // null)
           else null end | ms_iso) as $since
+       | ($item | q_raw_asks) as $raw_asks
+       | (if ($raw_asks | type) == "array" then
+            [ $raw_asks | to_entries[]
+              | . as $ae
+              | (($card_idx | tostring) + ":" + ($ae.key | tostring)) as $akey
+              | q_ask_id($question_ids; $akey) as $aid
+              | {id: $aid, raw: $ae.value}
+            ] as $ask_rows
+            | if ([ $ask_rows[] | select(.id == null) ] | length) > 0 then null
+              else [ $ask_rows[] | q_render_ask($home; .id; .raw) ] end
+          else null end) as $asks
        | {
            botId: $questions_bot_id,
            number: $num,
@@ -2168,7 +2324,8 @@ def claim_out:
            text: $text,
            askCount: $ask_count,
            issue: q_issue($item; $qclaims; $claims_failed),
-           since: $since
+           since: $since,
+           asks: $asks
          }
      ] | sort_by(if .since != null then [0, .since, .number] else [1, "", .number] end)) end) as $questions_out
 | {
