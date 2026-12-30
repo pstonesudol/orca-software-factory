@@ -21,6 +21,9 @@ case "$1 $2" in
   "terminal show") echo '{"ok":true,"result":{"terminal":{"connected":true,"writable":true}}}'; exit 0;;
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_t"}}}'; exit 0;;
   "linear list-issues")
+    prev=""; proj=""
+    for a in "$@"; do [ "$prev" = --project ] && proj="$a"; prev="$a"; done
+    if [ -n "${STUB_LIST_FAIL_PROJECT:-}" ] && [ "$proj" = "$STUB_LIST_FAIL_PROJECT" ]; then echo "simulated list failure" >&2; exit 1; fi
     if [ -n "${STUB_ISSUES_FILE:-}" ] && [ -f "$STUB_ISSUES_FILE" ]; then cat "$STUB_ISSUES_FILE"; else echo '{"result":{"issues":[]}}'; fi; exit 0;;
   "linear issue")
     key="$3"
@@ -67,7 +70,7 @@ reset_case() {
   rm -rf "$SF/state/claims" "$SF/state/sweeps" "$HOME/orca" "$SF/state/ideas"
   rm -f "$SF/state/intake-pause.json" "$SF/state/projects.json"
   export STUB_REL_DIR="$T/rels"; mkdir -p "$STUB_REL_DIR"; rm -f "$STUB_REL_DIR"/*.json
-  unset STUB_ISSUES_FILE STUB_UNREADABLE_KEY STUB_RUN_RC STUB_WORKTREE_FAIL STUB_STATUS_FAIL STUB_COMMENT_FAIL
+  unset STUB_ISSUES_FILE STUB_UNREADABLE_KEY STUB_RUN_RC STUB_WORKTREE_FAIL STUB_STATUS_FAIL STUB_COMMENT_FAIL STUB_LIST_FAIL_PROJECT
   : > "$STUB_LOG"
 }
 issues() { printf '%s\n' "$1" > "$T/issues/current.json"; export STUB_ISSUES_FILE="$T/issues/current.json"; }
@@ -137,6 +140,14 @@ EOS
 issues '{"result":{"issues":['"$ISSUE1"']}}'
 erc=0; "$SF/bin/eligible.sh" > "$T/out" 2> "$T/err" || erc=$?
 ok "a verified inherited project uses its source repository team, not linear.teams[0]" "[ $erc = 0 ] && grep -q '^orca linear list-issues --team ENG --project Inherited App ' '$STUB_LOG' && ! grep -q -- '--team WRONG' '$STUB_LOG' && grep -q '^Inherited App' '$T/out'"
+
+reset_case
+jq '.repositories["Second App"]=(.repositories["Test App"]|.github="acme/second-app"|.slug="second-app") | .linear.projects += ["Second App"]' "$P" > "$T/p" && mv "$T/p" "$P"
+issues '{"result":{"issues":['"$ISSUE1"']}}'
+export STUB_LIST_FAIL_PROJECT="Second App"
+run
+unset STUB_LIST_FAIL_PROJECT
+ok "intake-start reports a failed eligible read even when another project listed a ticket" "[ $rc = 1 ] && grep -q '^failure: eligible ticket read problem' '$T/out' && grep -q 'simulated list failure' '$T/out' && grep -q '^claimed ENG-1' '$T/out'"
 
 # DEV-816 safety, driven through bin/sweep.sh intake with the real gate, eligible.sh, claimctl.sh, approvals.sh,
 # release-holds.sh and intake-start.sh. Only run.sh and skip.sh are the recording stubs from above.

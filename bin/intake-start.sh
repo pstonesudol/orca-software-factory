@@ -60,13 +60,17 @@ if [ $# -gt 0 ]; then
     esac
   done
 else
-  LIST=$(FACTORY_PROJECT='' "$SF/bin/eligible.sh" 2>"$TMP/eligible-err.$$"); ERC=$?
+  ERR_FILE="$TMP/eligible-err.$$"
+  LIST=$(FACTORY_PROJECT='' "$SF/bin/eligible.sh" 2>"$ERR_FILE"); ERC=$?
+  if [ -s "$ERR_FILE" ]; then
+    fail "eligible ticket read problem (exit $ERC): $(head -c 500 "$ERR_FILE" 2>/dev/null | tr '\n' ' ')"
+  elif [ "$ERC" -ne 0 ]; then
+    fail "could not list eligible tickets (exit $ERC)"
+  fi
+  rm -f "$ERR_FILE"
   if [ "$ERC" -ne 0 ] && [ -z "$LIST" ]; then
-    fail "could not list eligible tickets (exit $ERC): $(head -c 300 "$TMP/eligible-err.$$" 2>/dev/null | tr '\n' ' ')"
-    rm -f "$TMP/eligible-err.$$"
     exit 1
   fi
-  rm -f "$TMP/eligible-err.$$"
 fi
 if [ -z "$LIST" ]; then
   echo "intake-start: no eligible tickets"
