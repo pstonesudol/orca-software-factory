@@ -5,6 +5,9 @@
 #   (stamping leadReadyAt once) or has an unanswered question matched by dispatch:
 #     handoff <KEY> <DISPATCH> settled
 #     handoff <KEY> <DISPATCH> question
+#     handoff <KEY> <DISPATCH> gone      (Orca no longer knows the worker)
+#   A worker that handed its work on is followed to the latest dispatch, which is recorded on
+#   the claim together with leadPending before anything is reported.
 #   An unreadable worker prints a kept line (never a settled decision). A claim taken less than
 #   30 minutes ago is skipped. Exit 0.
 # handoffs.sh take <KEY> <DISPATCH>
@@ -68,7 +71,7 @@ has_pending_question() { # DISPATCH -> 0 when inbox has an unanswered question f
   ' >/dev/null 2>&1
 }
 list_cmd() {
-  local file key d pending taken ready now take_ep state_line
+  local file key d pending taken ready now take_ep state_line crc latest proj outcome
   local -a files=()
   for file in "$SF"/state/claims/*/*/state.json "$SF/state/claims"/*/state.json; do
     [ -f "$file" ] || continue
@@ -87,15 +90,33 @@ list_cmd() {
       if [ -n "$take_ep" ] && [ $(( now - take_ep )) -lt "$TAKE_WINDOW_SEC" ]; then continue; fi
       if [ -z "$take_ep" ]; then continue; fi
     fi
-    if ! worker_show_fields "$d"; then
+    # Follow a handover to the latest dispatch first, so a worker that handed its work on is
+    # never reported as settled while its successor is still running.
+    worker_chain_fields "$d"; crc=$?
+    if [ "$crc" != 0 ]; then
       echo "kept $key $d: worker status unreadable"
       continue
     fi
-    if [ -z "${WORKER_STATE:-}${WORKER_STAGE:-}${WORKER_DETAIL:-}${WORKER_TERMINAL:-}" ]; then
+    latest=${SF_CHAIN_DISPATCH:-$d}
+    if [ "$latest" != "$d" ] && [ "$WORKER_GONE" != 1 ]; then
+      proj=$(project_for_claim_file "$file")
+      if claim_lock "$file" "$key"; then
+        ( export FACTORY_PROJECT="$proj"; sf_load_project >/dev/null 2>&1 && claim_follow_dispatch "$key" "$d" "$latest" 0 ) >/dev/null 2>&1 || true
+        claim_unlock "$file" "$key"
+      fi
+      if [ "$(jq -r '.leadPending // empty' "$file" 2>/dev/null)" != "$latest" ]; then
+        echo "kept $key $d: handover to $latest could not be recorded"
+        continue
+      fi
+      d=$latest
+    fi
+    if [ "$WORKER_GONE" != 1 ] && [ -z "${WORKER_STATE:-}${WORKER_STAGE:-}${WORKER_DETAIL:-}${WORKER_TERMINAL:-}" ]; then
       echo "kept $key $d: worker status unreadable"
       continue
     fi
-    if worker_state_settled; then
+    if [ "$WORKER_GONE" = 1 ] || worker_state_settled; then
+      outcome=settled
+      [ "$WORKER_GONE" = 1 ] && outcome=gone
       if [ -z "$ready" ]; then
         if claim_lock "$file" "$key"; then
           ready=$(jq -r '.leadReadyAt // empty' "$file" 2>/dev/null)
@@ -105,7 +126,7 @@ list_cmd() {
           claim_unlock "$file" "$key"
         fi
       fi
-      echo "handoff $key $d settled"
+      echo "handoff $key $d $outcome"
       continue
     fi
     if has_pending_question "$d"; then

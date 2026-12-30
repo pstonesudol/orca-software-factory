@@ -25,7 +25,13 @@ case "$1 $2" in
     if [ "${STUB_TERM_LIVE:-1}" = 1 ]; then echo '{"ok":true,"result":{"terminal":{"handle":"term_new","verdict":"live"}}}'; exit 0
     else echo '{"ok":true,"result":{"terminal":{"handle":"term_new","verdict":"exited"}}}'; exit 0; fi;;
   "orchestration worker-show")
+    wd=""; wprev=""
+    for a in "$@"; do [ "$wprev" = --dispatch ] && wd="$a"; wprev="$a"; done
+    if [ -n "${STUB_HANDED_FROM:-}" ] && [ "$wd" = "$STUB_HANDED_FROM" ]; then
+      echo '{"ok":true,"result":{"handedOnTo":"'"$STUB_HANDED_TO"'","worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}}}}'; exit 0
+    fi
     case "${STUB_WSTATE:-settled}" in
+      missing) echo '{"ok":false,"error":{"code":"dispatch_not_found"}}'; exit 1;;
       settled) echo '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}}}}'; exit 0;;
       live) echo '{"ok":true,"result":{"worker":{"state":"ready","stage":"running"},"projection":{"stage":{"detail":"running"}}}}'; exit 0;;
       gone) echo '{"ok":true,"result":{"worker":{"state":"stopped","stage":"process_stopped"},"projection":{"stage":{"detail":"process_stopped"}}}}'; exit 0;;
@@ -76,6 +82,24 @@ ok "retake after 30 minutes succeeds" "[ $r3 = 0 ]"
 write_claim disp-2 disp-2 ""
 "$SF/bin/handoffs.sh" take ENG-1 disp-1 >/dev/null 2>&1; r4=$?
 ok "take fails when the claim moved on" "[ $r4 = 1 ]"
+write_claim disp-1 disp-1 ""
+run_list STUB_WSTATE=live STUB_HANDED_FROM=disp-1 STUB_HANDED_TO=disp-2
+ok "a worker that handed on to a live worker is quiet and the claim and leadPending follow the handover" "[ $rc = 0 ] && ! grep -q '^handoff ' '$T/out' && jq -e '.dispatchId==\"disp-2\" and .leadPending==\"disp-2\" and (has(\"leadReadyAt\")|not)' '$CF' >/dev/null"
+write_claim disp-1 disp-1 ""
+run_list STUB_WSTATE=settled STUB_HANDED_FROM=disp-1 STUB_HANDED_TO=disp-2
+ok "a handover whose latest worker settled is reported under the latest dispatch" "[ $rc = 0 ] && grep -qx 'handoff ENG-1 disp-2 settled' '$T/out' && ! grep -q 'disp-1' '$T/out'"
+"$SF/bin/handoffs.sh" take ENG-1 disp-2 >/dev/null 2>&1; r5=$?
+ok "the followed handoff is taken under the latest dispatch" "[ $r5 = 0 ]"
+write_claim disp-1 disp-1 ""
+run_list STUB_WSTATE=missing
+ok "a worker Orca no longer knows is a decision, never a silent wait" "[ $rc = 0 ] && grep -qx 'handoff ENG-1 disp-1 gone' '$T/out' && jq -e '(.leadReadyAt // \"\") != \"\"' '$CF' >/dev/null"
+write_claim disp-1 disp-1 ""
+jq 'del(.leadPending)' "$CF" > "$CF.t" && mv "$CF.t" "$CF"
+run_list STUB_WSTATE=settled
+ok "a claim whose stage was started by a session is never listed" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
+write_claim disp-2 disp-1 ""
+run_list STUB_WSTATE=settled
+ok "a claim that moved on from the script-started dispatch is never listed" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
 # terminal behavior through score-summary quiet sweep
 rm -rf "$SF/state/sweeps"
 : > "$STUB_LOG"
