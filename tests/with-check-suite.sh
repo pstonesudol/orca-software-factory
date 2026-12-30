@@ -435,6 +435,14 @@ show_out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e 2>/dev/null); rc=$?
 ok "live holder: show reports the live holder" "[ '$rc' = 0 ] && [ '$show_out' = 'pid$LAST_LOCK_PID' ]"
 showdir_out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show-dir e2e 2>/dev/null); rc=$?
 ok "live holder: show-dir reports the live holder" "[ '$rc' = 0 ] && [ '$showdir_out' = 'pid$LAST_LOCK_PID' ]"
+jq '.since="2000-01-01T00:00:00Z"' "$SF/state/locks/e2e/owner.json" > "$SF/state/locks/e2e/owner.json.tmp" &&
+  mv "$SF/state/locks/e2e/owner.json.tmp" "$SF/state/locks/e2e/owner.json"
+rc=0; show_out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e 2>/dev/null) || rc=$?
+ok "live holder: an aged lock with a live holder is still held by show" "[ '$rc' = 0 ] && [ '$show_out' = 'pid$LAST_LOCK_PID' ]"
+rc=0; showdir_out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show-dir e2e 2>/dev/null) || rc=$?
+ok "live holder: an aged lock with a live holder is still held by show-dir" "[ '$rc' = 0 ] && [ '$showdir_out' = 'pid$LAST_LOCK_PID' ]"
+rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" acquire e2e other >/dev/null 2>&1 || rc=$?
+ok "live holder: an aged lock with a live holder cannot be taken over" "[ '$rc' = 1 ] && [ \"\$(jq -r .owner '$SF/state/locks/e2e/owner.json')\" = 'pid$LAST_LOCK_PID' ]"
 set -m
 FACTORY_SF="$SF" "$D/bin/lock.sh" with e2e 1 -- touch "$T/waiter-ran" >/dev/null 2>"$EVENTS/lockwait.err" &
 lock_waiter=$!
