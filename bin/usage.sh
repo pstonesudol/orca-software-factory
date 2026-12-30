@@ -397,33 +397,45 @@ jq -n -c "$TS_JQ"'
      | group_by(.key)
      | map({key: .[0].key, value: (map(.value) | sort)})
      | from_entries) as $index0
-  | (reduce $db_claude[] as $row (
-       {claude:$claude0, idx:$index0, unpaired:[]};
-       ((($row.input | tostring) + ":" + ($row.cache_write | tostring) + ":" + ($row.cache_read | tostring))) as $key
-       | . as $st
-       | ([ ($st.idx[$key] // [])[] as $i
-            | $st.claude[$i] as $c
-            | (ts_gap($c.ts; $row.ts)) as $gap
-            | (($c.dispatch != null) and ($row.dispatch != null) and ($c.dispatch == $row.dispatch)) as $same_dispatch
-            | select(
-                (($c.dispatch == null) or ($row.dispatch == null) or ($c.dispatch == $row.dispatch))
-                and model_compatible($c.model; $row.model)
-                and ($same_dispatch or ($gap <= 300000))
-              )
-            | {i:$i, same_dispatch:$same_dispatch, gap:$gap}
-          ]
-          | sort_by([(if .same_dispatch then 0 else 1 end), .gap, .i])
-          | .[0] // null) as $best
-       | ($best.i // null) as $idx
-       | if $idx == null then
-           .unpaired = (.unpaired + [$row])
-         else
-           .idx = ($st.idx | .[$key] = (($st.idx[$key] // []) - [$idx]))
-           | (merge_pair($st.claude[$idx]; $row)) as $p
-           | .claude = ($st.claude | .[$idx] = ($st.claude[$idx] + $p + {used:true}))
-         end
-     )) as $paired
-  | ([$paired.claude[], $paired.unpaired[], $db_other[]]
+  | ([ $db_claude
+       | group_by(((.input | tostring) + ":" + (.cache_write | tostring) + ":" + (.cache_read | tostring)))
+       | .[]
+       | . as $rows
+       | ((($rows[0].input | tostring) + ":" + ($rows[0].cache_write | tostring) + ":" + ($rows[0].cache_read | tostring))) as $key
+       | (reduce $rows[] as $row (
+           {cands: ($index0[$key] // []), pairs: [], unpaired: []};
+           . as $st
+           | ([ $st.cands[] as $i
+                | $claude0[$i] as $c
+                | (ts_gap($c.ts; $row.ts)) as $gap
+                | (($c.dispatch != null) and ($row.dispatch != null) and ($c.dispatch == $row.dispatch)) as $same_dispatch
+                | select(
+                    (($c.dispatch == null) or ($row.dispatch == null) or ($c.dispatch == $row.dispatch))
+                    and model_compatible($c.model; $row.model)
+                    and ($same_dispatch or ($gap <= 300000))
+                  )
+                | {i:$i, same_dispatch:$same_dispatch, gap:$gap}
+              ]
+              | sort_by([(if .same_dispatch then 0 else 1 end), .gap, .i])
+              | .[0] // null) as $best
+           | ($best.i // null) as $idx
+           | if $idx == null then
+               .unpaired = (.unpaired + [$row])
+             else
+               .cands = ($st.cands - [$idx])
+               | .pairs = (.pairs + [{i:$idx, patch: merge_pair($claude0[$idx]; $row)}])
+             end
+         ))
+       | {pairs: .pairs, unpaired: .unpaired}
+     ]) as $group_pairs
+  | ([$group_pairs[].pairs[]]
+     | map({key:(.i | tostring), value:.patch})
+     | from_entries) as $patches
+  | ([$claude0 | to_entries[]
+      | ($patches[(.key | tostring)] // null) as $patch
+      | if $patch == null then .value else (.value + $patch + {used:true}) end]) as $claude_paired
+  | ([$group_pairs[].unpaired[]]) as $unpaired_all
+  | ([$claude_paired[], $unpaired_all[], $db_other[]]
      | map(select(.ts != null and .ts >= $cutoff_ms))) as $window
   | ($window | map(. as $r
       | ($r.cwd // $r.dir // "") as $d
