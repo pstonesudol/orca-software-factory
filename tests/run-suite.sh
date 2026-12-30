@@ -1063,6 +1063,7 @@ run_cause_case ENG-401 failed_check STUB_CHECKS_JSON='[{"name":"build","state":"
 run_cause_case ENG-402 review_finding STUB_UNRESOLVED_THREADS=1
 run_cause_case ENG-403 conflict STUB_MERGEABLE=conflict
 run_cause_case ENG-404 unknown STUB_MERGEABLE_FAIL=1
+run_cause_case ENG-420 unknown STUB_MERGEABLE=unknown
 run_cause_case ENG-405 restart
 run_cause_case ENG-406 failed_check STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_MERGEABLE=conflict STUB_UNRESOLVED_THREADS=1
 run_cause_case ENG-407 review_finding STUB_MERGEABLE=conflict STUB_UNRESOLVED_THREADS=1

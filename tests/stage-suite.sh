@@ -185,6 +185,13 @@ ok "stage.sh fix with failed reads: exit 0 and spec written" "[ $rc = 0 ] && [ -
 ok "fix spec names each failed read and tells the worker to read it from the forge" "grep -q 'could not read open review threads; read the open review threads from the forge before starting' '$SPEC51' && grep -q 'could not read required checks; read the required checks from the forge before starting' '$SPEC51' && grep -q 'could not read base branch conflict; read the base branch conflict from the forge before starting' '$SPEC51'"
 ok "snapshot records the failed reads instead of empty lists" "jq -e '.threads==null and .failed_checks==null and .conflict==null and (.unreadable|index(\"threads\"))!=null and (.unreadable|index(\"checks\"))!=null and (.unreadable|index(\"mergeable\"))!=null' '$SF/tmp/ENG-51-fix-open.json' >/dev/null"
 
+echo "--- DEV-818 F7: an unknown mergeable value is unreadable, never reported as no conflict"
+claim_held ENG-58 '{"issue":"ENG-58","stage":"fix","prNumber":68}'
+SPEC58=$(STUB_MERGEABLE=unknown "$SF/bin/stage.sh" ENG-58 fix "$T/fix-extra.md" 2>"$T/err58"); rc=$?
+ok "stage.sh fix with unknown mergeable: exit 0 and spec written" "[ $rc = 0 ] && [ -s '$SPEC58' ]"
+ok "fix spec reports the unknown base branch conflict as unreadable" "grep -q 'base branch conflict: could not be read' '$SPEC58' && grep -q 'could not read base branch conflict; read the base branch conflict from the forge before starting' '$SPEC58'"
+ok "snapshot keeps mergeable null and lists mergeable in unreadable for unknown" "jq -e '.mergeable==null and .conflict==null and (.unreadable|index(\"mergeable\"))!=null' '$SF/tmp/ENG-58-fix-open.json' >/dev/null"
+
 echo "--- DEV-818: the accepted root-cause note appears only when accepted"
 claim_held ENG-52 '{"issue":"ENG-52","stage":"fix","prNumber":62,"rootCause":{"pr":62,"tries":1,"dispatch":"disp-rc-52","startedAt":"2026-01-01T00:00:00Z"}}'
 SPEC52A=$("$SF/bin/stage.sh" ENG-52 fix "$T/fix-extra.md" 2>"$T/err52a")

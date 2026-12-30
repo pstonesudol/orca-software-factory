@@ -1355,9 +1355,10 @@ fix_open_snapshot() { # KEY PR
     else
       mergeable=""
     fi
-    if [ -n "$mergeable" ]; then
+    if [ -n "$mergeable" ] && [ "$mergeable" != unknown ]; then
       if [ "$mergeable" = conflict ]; then conflict=true; else conflict=false; fi
     else
+      mergeable=""
       conflict="null"
       unread="$unread mergeable"
     fi
