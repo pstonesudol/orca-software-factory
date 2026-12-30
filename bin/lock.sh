@@ -5,7 +5,8 @@
 # lock.sh show NAME [MAX_AGE_MIN]   print owner, exit 0 if held and not stale, 1 otherwise
 # lock.sh show-dir NAME [MAX_AGE_MIN]   judge the on-disk lock directory state/locks/NAME itself, with no project needed
 # lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN)
-# Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over.
+# Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over,
+# except a lock taken by lock.sh with while its recorded holder pid or process group is still alive.
 # The logical merge-queue lock is per repository (state/locks/merge-queue-<slug>), so each repository merges on its own
 # while one merge at a time still holds within a repository. An upgrade keeps honouring an old shared
 # state/locks/merge-queue directory: a held one refuses every repository, and an in-flight old holder can still refresh and release it.
@@ -74,8 +75,9 @@ dir_mtime_age_min() { # DIR
 # lock_check DIR MAX_AGE_MIN: classify a lock directory with the same rules as show. Returns 0 when held and
 # fresh, 2 when stale (LOCK_CHECK_AGE minutes old, by owner since or by directory mtime), 3 when ownerless
 # after the grace period, 4 when a lock.sh with holder pid is dead and its process group is gone, and 1 when
-# the directory is absent. acquire and show both call this, so they never disagree on whether a lock, including
-# one whose since cannot be parsed, is held or stale.
+# the directory is absent. A lock with holder fields stays held while its holder pid or process group is alive,
+# regardless of age, so a long queue wait cannot make a live e2e holder stale. acquire and show both call this,
+# so they never disagree on whether a lock, including one whose since cannot be parsed, is held or stale.
 lock_check() { # DIR MAX_AGE_MIN
   local d=$1 max=${2:-90} since epoch age hp hg hs gs
   LOCK_CHECK_AGE=""
@@ -88,6 +90,8 @@ lock_check() { # DIR MAX_AGE_MIN
       gs=$(jq -r 'if (.groupStart|type)=="string" then .groupStart else "" end' "$d/owner.json" 2>/dev/null)
       if [ -z "$gs" ] && [ "$hp" = "$hg" ]; then gs=$hs; fi
       if _factory_check_pid_dead "$hp" "$hs" && _factory_check_group_gone "$hg" "$gs"; then return 4; fi
+      # The holder pid or its command group is still alive, so age never expires this lock.
+      return 0
     fi
     since=$(jq -r .since "$d/owner.json" 2>/dev/null)
     if [ -n "$since" ] && [ "$since" != null ]; then
