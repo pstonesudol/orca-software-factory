@@ -118,8 +118,12 @@ case "$SF_START_PROBE" in
   live)
     echo "claim busy: $K (dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE)"
     log "$K" "$S" "claim busy: dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE start in progress, recorded on the claim"
+    ADOPT_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || ADOPT_RELEASE_REASON=""
     apply_fix_start_update "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"
     "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH" >/dev/null 2>&1 || true
+    if [ "$SF_START_PROBE_STAGE" = root-cause ] && [ -n "$ADOPT_RELEASE_REASON" ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$ADOPT_RELEASE_REASON" >/dev/null 2>&1 || true
+    fi
     exit 5;;
   unreadable)
     echo "claim busy: $K (a start is already in progress and Orca could not be read)"

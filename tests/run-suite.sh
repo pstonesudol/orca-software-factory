@@ -1104,6 +1104,16 @@ STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT411}" '{ok:true,result:{workers
 rc=0; STUB_WORKER_LIST="$STUB_WORKER_LIST" "$SFT/bin/run.sh" ENG-411 fix stub/a > "$T/run411-adopt.out" 2>&1 || rc=$?
 ok "a later adoption records the fix round once from the mark and starts no worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-818\" and (.fixRounds|length)==1 and .fixRounds[0].dispatch==\"disp-adopt-818\" and .fixRounds[0].cause==\"failed_check\" and .fixRounds[0].pr==5' '$F411' >/dev/null && jq -se 'map(select(.event==\"fix_round\" and .dispatch==\"disp-adopt-818\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 
+new_claim ENG-423
+F423="$SFT/state/claims/test-app/ENG-423/state.json"
+WT423="$HOME/orca/workspaces/test-app/eng-423-wt"
+"$SFT/bin/claimctl.sh" set-json ENG-423 startInProgress "$(jq -nc --arg w "$WT423" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-423-1",pr:5,cause:"failed_check",head:"def456"}')"
+"$SFT/bin/claimctl.sh" set-field ENG-423 factoryReleaseReason "stage fix made no progress"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT423}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-rc-adopt-f11"}],scope:{source:"all"},nextCursor:null}}')"
+rc=0; STUB_WORKER_LIST="$STUB_WORKER_LIST" "$SFT/bin/run.sh" ENG-423 fix stub/a > "$T/run423-adopt.out" 2>&1 || rc=$?
+ok "DEV-818 F11: a live root-cause adoption in run.sh keeps factoryReleaseReason and records the root-cause try" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt-f11\" and .factoryReleaseReason==\"stage fix made no progress\" and .rootCause.dispatch==\"disp-rc-adopt-f11\" and (has(\"startInProgress\")|not)' '$F423' >/dev/null"
+
 new_claim ENG-412
 F412="$SFT/state/claims/test-app/ENG-412/state.json"
 set_pr ENG-412 5
