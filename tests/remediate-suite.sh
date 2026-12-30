@@ -157,7 +157,7 @@ case "$1 $2" in
   "orchestration worker-start")
     if [ -n "${STUB_WORKER_START_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_START_RAW"; exit "${STUB_WORKER_START_RC:-1}"; fi
     [ -n "$STUB_WORKER_STARTED_FILE" ] && touch "$STUB_WORKER_STARTED_FILE"
-    echo '{"ok":true,"result":{"dispatchId":"disp-1"}}'; exit 0;;
+    echo "{\"ok\":true,\"result\":{\"dispatchId\":\"${STUB_WORKER_DISPATCH_ID:-disp-1}\"}}"; exit 0;;
   "orchestration worker-list")
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
@@ -3157,8 +3157,8 @@ ok "DEV-818 exit 8: a released claim keeps its factory release marker and its Li
 rm -f "$STUB_LINEAR_LABELS_FILE"
 printf '## Root cause\n\nThe thread stayed open because the retry flag was wrong.\n\n## Changed approach\n\nFix the retry flag first.\n' > "$SFT/tmp/ENG-1-root-cause.md"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
-rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded run)
-ok "DEV-818 next sweep: with a valid note it starts one fix worker and charges one round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -se 'map(select(.event==\"worker_start\" and .stage==\"fix\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && jq -e '.stage==\"fix\" and .dispatchStage==\"fix\" and .attempts==2 and .clashRounds==2 and .extraReviewRounds==1 and (.fixRounds|length)==3 and .fixRounds[2].dispatch==\"disp-1\" and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_DISPATCH_ID=disp-fix-2 run)
+ok "DEV-818 next sweep: with a valid note it starts one fix worker and charges one round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -se 'map(select(.event==\"worker_start\" and .stage==\"fix\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && jq -e '.stage==\"fix\" and .dispatchStage==\"fix\" and .dispatchId==\"disp-fix-2\" and .attempts==2 and .clashRounds==2 and .extraReviewRounds==1 and (.fixRounds|length)==3 and .fixRounds[2].dispatch==\"disp-fix-2\" and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
 ok "DEV-818 next sweep: the accepted note is copied to the claim and the fix spec carries it" "[ -f '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'Fix the retry flag first.' '$SFT/tmp/ENG-1-fix.md' && grep -q 'Follow the changed approach in this note or say why not.' '$SFT/tmp/ENG-1-fix.md' && grep -q 'fix worker started for PR 5: blocker 1 unresolved review thread(s), round 2 of 2' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
