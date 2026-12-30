@@ -504,9 +504,9 @@ run_step_bots() {
 }
 
 # ---- step 3: bot instructions ----
-matched_folder() { printf '%s\n' "$MATCHED" | awk -F '|' -v r="$1" '$1 == r { print $2; exit }'; }
-matched_dir() { printf '%s\n' "$MATCHED" | awk -F '|' -v r="$1" '$1 == r { print $3; exit }'; }
-is_ambig_role() { printf '%s\n' "$AMBIG_ROLES" | grep -qxF -- "$1"; }
+matched_folder() { awk -F '|' -v r="$1" '$1 == r { print $2; exit }' <<< "$MATCHED"; }
+matched_dir() { awk -F '|' -v r="$1" '$1 == r { print $3; exit }' <<< "$MATCHED"; }
+is_ambig_role() { grep -qxF -- "$1" <<< "$AMBIG_ROLES"; }
 is_real_id_architect() { # FILE RENDERED -> 0 when file differs from rendered only by a real id at the placeholder
   local file=$1 rendered=$2
   awk '
