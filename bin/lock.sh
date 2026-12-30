@@ -198,6 +198,13 @@ case $1 in
  show) show "$2" "$3";;
  show-dir) show "$2" "$3";;
  with) NAME=$2; WAIT=$3; shift 4
+   case "${1##*/}" in
+     with-check.sh)
+       # with-check updates these to the actual command group once its child starts,
+       # so the lock stays held while that group lives even if both wrappers are killed.
+       export _FACTORY_CHECK_LOCK_DIR="$LOCK_DIR"
+       export _FACTORY_CHECK_LOCK_OWNER="pid$$";;
+   esac
    HOLDER_START=$(_factory_process_start "$$")
    HOLDER_PGID=$(LC_ALL=C ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
    _factory_running_pid_plain "$HOLDER_PGID" || HOLDER_PGID=$$
@@ -374,6 +381,17 @@ case $1 in
      release_own_lock
      exit "$code"
    }
+   wait_owned_group_gone() {
+     local pg gs poll="${FACTORY_LOCK_GROUP_POLL:-0.2}"
+     case "$poll" in ''|*[!0-9.]*) poll=0.2;; esac
+     while :; do
+       pg=$(owner_group)
+       [ -n "$pg" ] || return 0
+       gs=$(owner_group_start)
+       _factory_check_group_gone "$pg" "$gs" && return 0
+       sleep "$poll"
+     done
+   }
    publish_wait_ticket
    trap 'cleanup_wait_ticket; release_own_lock' EXIT
    trap 'on_lock_signal TERM 143' TERM
@@ -428,6 +446,7 @@ case $1 in
    : > "$START_STAMP"
    rc=0
    wait "$CHILD_PID" || rc=$?
+   wait_owned_group_gone
    rm -f "$START_STAMP" 2>/dev/null || true
    CHILD_PID=""
    exit "$rc";;

@@ -622,6 +622,33 @@ wait "$o4pid" || true
 ok "e2e order: the runs started in arrival order" "[ \"\$(tr '\n' ' ' < '$EVENTS/order')\" = 'O1 O2 O3 O4 ' ]"
 ok "e2e order: the last run ends and leaves no lock or ticket" "wait_for 5 test -f '$EVENTS/ended-O4' && wait_for 5 [ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
 
+echo "--- an e2e lock stays held while its actual command group runs"
+write_policy 1
+fresh_events e2egroup
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" G1 >/dev/null 2>"$EVENTS/g1.err" &
+g1pid=$!
+printf '%s\n' "$g1pid" >> "$T/bgpids"
+ok "e2e group: the e2e run starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-G1' && [ -d '$SF/state/locks/e2e' ]"
+g1cmd=$(cat "$EVENTS/pid-G1" 2>/dev/null || true)
+g1wc=$(jq -r '(.runnerPid // .pid)|tostring' "$SF/state/checks"/*.json 2>/dev/null | head -1)
+ok "e2e group: the lock owner records the command group, not the check wrapper group" "[ -n '$g1cmd' ] && [ -n '$g1wc' ] && [ '$g1cmd' != '$g1wc' ] && [ \"\$(jq -r .holderPgid '$SF/state/locks/e2e/owner.json')\" = '$g1cmd' ]"
+kill -KILL "$g1pid" "$g1wc" 2>/dev/null || true
+wait "$g1pid" 2>/dev/null || true
+ok "e2e group: the command still runs after both wrappers are killed" "kill -0 '$g1cmd' 2>/dev/null"
+rc=0; show_out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e 2>/dev/null) || rc=$?
+ok "e2e group: show still reports the lock held while the command runs" "[ '$rc' = 0 ] && [ -n '$show_out' ]"
+rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" acquire e2e other >/dev/null 2>&1 || rc=$?
+ok "e2e group: another holder cannot take the lock while the command runs" "[ '$rc' = 1 ]"
+kill -KILL -- -"$g1cmd" 2>/dev/null || kill -KILL "$g1cmd" 2>/dev/null || true
+ok "e2e group: the command group ends" "wait_for 5 group_gone '$g1cmd'"
+rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e >/dev/null 2>&1 || rc=$?
+ok "e2e group: show reports the lock not held once the command group is gone" "[ '$rc' = 1 ]"
+rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" acquire e2e other >/dev/null 2>&1 || rc=$?
+ok "e2e group: a new holder takes the dead e2e lock over" "[ '$rc' = 0 ]"
+FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e other >/dev/null 2>&1 || true
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" -- true >/dev/null 2>&1 || true
+ok "e2e group: the killed wrapper's check ticket is cleaned up" "wait_for 5 no_tickets"
+
 echo "--- an e2e run waiting for the install lock takes no check slot"
 write_policy 1
 fresh_events e2einstall

@@ -66,6 +66,7 @@ restore_caller_env() {
   unset _FACTORY_WITH_CHECK_SNAPSHOT _FACTORY_WITH_CHECK_CALLER_PATH
   unset _FACTORY_WITH_CHECK_CALLER_READONLY_SET _FACTORY_WITH_CHECK_CALLER_READONLY
   unset _FACTORY_WITH_CHECK_CALLER_RESTART_SET _FACTORY_WITH_CHECK_CALLER_RESTART
+  unset _FACTORY_CHECK_LOCK_DIR _FACTORY_CHECK_LOCK_OWNER
 }
 
 ticket_dead() { # FILE
@@ -159,6 +160,26 @@ mark_starting() {
   else
     rm -f "$tmp"
   fi
+}
+update_lock_child() { # PGID
+  local pgid=$1 dir expected start tmp
+  dir=${_FACTORY_CHECK_LOCK_DIR:-}
+  if [ -z "$dir" ]; then return 0; fi
+  expected=${_FACTORY_CHECK_LOCK_OWNER:-}
+  [ -n "$expected" ] || return 1
+  [ -f "$dir/owner.json" ] || return 1
+  [ "$(jq -r '.owner // empty' "$dir/owner.json" 2>/dev/null)" = "$expected" ] || return 1
+  _factory_running_pid_plain "$pgid" || return 1
+  start=$(_factory_process_start "$pgid")
+  tmp=$(mktemp "$dir/.owner.XXXXXX" 2>/dev/null) || return 1
+  if jq --argjson holderPgid "$pgid" --arg groupStart "$start" \
+       '.holderPgid=$holderPgid | .groupStart=$groupStart' "$dir/owner.json" > "$tmp" 2>/dev/null; then
+    if ! mv -f "$tmp" "$dir/owner.json" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+  return 0
 }
 
 on_signal() { # EXIT_CODE
@@ -340,7 +361,7 @@ else
 fi
 CHILD_GROUP=$(LC_ALL=C ps -o pgid= -p "$CHILD_PID" 2>/dev/null | tr -d '[:space:]')
 _factory_running_pid_plain "$CHILD_GROUP" || CHILD_GROUP=$CHILD_PID
-if ! record_child "$CHILD_GROUP" || ! : > "$START_STAMP" 2>/dev/null; then
+if ! record_child "$CHILD_GROUP" || ! update_lock_child "$CHILD_GROUP" || ! : > "$START_STAMP" 2>/dev/null; then
   kill -KILL -- -"$CHILD_GROUP" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
   wait "$CHILD_PID" 2>/dev/null || true
   CHILD_PID=""
