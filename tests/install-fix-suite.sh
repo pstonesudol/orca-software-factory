@@ -390,12 +390,14 @@ hb_pid=$(LC_ALL=C ps -e -o pid=,ppid=,args= 2>/dev/null | awk -v p="$kill_instal
 ok "kill test: the install lock refresh subshell is a child of the installer" "[ -n '$hb_pid' ]"
 kill -KILL "$kill_install_pid" 2>/dev/null || true
 wait "$kill_install_pid" 2>/dev/null || true
-ok "kill test: the orphaned refresh subshell exits after the installer is killed" "wait_for 5 ! kill -0 '$hb_pid' 2>/dev/null"
+pid_gone() { ! kill -0 "$1" 2>/dev/null; }
+no_check_tickets() { [ -z "$(ls "$SFT/state/checks"/*.json 2>/dev/null)" ]; }
+ok "kill test: the orphaned refresh subshell exits after the installer is killed" "wait_for 5 pid_gone '$hb_pid'"
 since_final=$(jq -r .since "$SFT/state/locks/install/owner.json" 2>/dev/null || true)
 ok "kill test: the install lock since time stops advancing after the installer dies" "[ -n '$since_final' ] && ! wait_for 2 since_changed '$since_final'"
 : > "$T/hold2.release"
 wait "$hold2_pid" 2>/dev/null || true
-ok "kill test: the orphaned suite waiter finishes and leaves no check ticket" "wait_for 10 [ -z \"\$(ls '$SFT/state/checks'/*.json 2>/dev/null)\" ]"
+ok "kill test: the orphaned suite waiter finishes and leaves no check ticket" "wait_for 10 no_check_tickets"
 rm -rf "$SFT/state/locks/install"
 
 echo "--- merged PR with a merge commit"
