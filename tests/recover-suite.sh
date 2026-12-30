@@ -1707,4 +1707,61 @@ ok "hand-back at stage merging resets attempts, clears the owner ask fields and 
 cp "$T/merge.real-handback" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 
+echo "--- DEV-818: root-cause start marks and hand-back fields"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+unset STUB_WORKER_LIST_RAW STUB_WORKER_LIST_FAIL STUB_WORKER_LIST_EMPTY STUB_WORKER_LIST STUB_HANDOVER_LIVE STUB_HANDOVER_MAP STUB_HANDOVER_COMPLETED STUB_WORKER_SHOW_FAIL STUB_WORKER_SHOW_FAIL_IDS
+rm -rf "$SFT/state/locks/claim-test-app-ENG-1" "$SFT/state/locks/pr-test-app-5"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+mkdir -p "$WT"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-1-1",pr:5,cause:"failed_check",head:"def456"}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list '[]')" "$SFT/bin/recover.sh" > "$T/log/recover-rootcause-dead" 2>&1; rc=$?
+ok "a dead root-cause mark: recover exits 0" "[ $rc = 0 ]"
+ok "a dead root-cause mark: is handed to bin/remediate.sh at stage fix" "grep -q 'skip ENG-1: stage root-cause start in progress found no worker; bin/remediate.sh decides the next step' '$T/log/recover-rootcause-dead' && grep -q 'stage root-cause start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step' '$SFT/logs/factory.jsonl'"
+ok "a dead root-cause mark: starts no worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "a dead root-cause mark: leaves the claim at stage fix with the mark cleared and no rootCause" "jq -e '.stage==\"fix\" and (has(\"startInProgress\")|not) and (has(\"rootCause\")|not)' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=1 | .clashRounds=2 | .prNumber=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-1-1",pr:5,cause:"failed_check",head:"def456"}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-rc-adopt)]")" "$SFT/bin/recover.sh" > "$T/log/recover-rootcause-live" 2>&1; rc=$?
+ok "a live root-cause mark is adopted without charging a round" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt\" and .attempts==1 and .clashRounds==2 and .rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-adopt\" and (.fixRounds // [] | length)==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null && grep -q 'adopted dispatch disp-rc-adopt for stage root-cause start in progress; no second worker started' '$T/log/recover-rootcause-live'"
+
+echo "--- DEV-818 F11: adopting a live root-cause start keeps the factory release marker"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.factoryReleaseReason="stage fix made no progress" | .prNumber=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-1-1",pr:5,cause:"failed_check",head:"def456"}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-rc-adopt-f11)]")" "$SFT/bin/recover.sh" > "$T/log/recover-rootcause-live-f11" 2>&1; rc=$?
+ok "DEV-818 F11 root-cause adoption keeps factoryReleaseReason with the adopted dispatch" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt-f11\" and .factoryReleaseReason==\"stage fix made no progress\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && grep -q 'adopted dispatch disp-rc-adopt-f11 for stage root-cause start in progress; no second worker started' '$T/log/recover-rootcause-live-f11'"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskBlocker "1 unresolved review thread(s)"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage review made no progress"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-1 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"}]'
+"$SFT/bin/claimctl.sh" set-json ENG-1 rootCause '{"pr":5,"tries":1,"dispatch":"disp-rc-1","startedAt":"2026-01-01T00:00:00Z"}'
+printf '## Root cause\n\nStale.\n\n## Changed approach\n\nStale.\n' > "$SFT/state/claims/test-app/ENG-1/root-cause.md"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-handback-818" 2>&1; rc=$?
+ok "an owner hand-back clears fixRounds, rootCause and the accepted note along with the owner ask fields" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && [ ! -e '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

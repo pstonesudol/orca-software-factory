@@ -107,21 +107,21 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
   # The main loop below already resolved any startInProgress mark before the attempt cap, once per
   # claim: live was adopted and unreadable kept the claim there already, so only a none verdict (the
   # worker is gone with no trace, or there was no mark at all) ever reaches this function.
-  if [ "$SF_START_PROBE_MARK" = 1 ] && [ "$SF_START_PROBE_STAGE" = fix ]; then
-    # Stage fix is owned by bin/remediate.sh (the blocker file, the pr-<N> lock and the review
-    # records it keeps), never by this function's own relaunch: a start killed with no trace
-    # just hands the claim to bin/remediate.sh instead of starting bin/run.sh fix itself.
+  if [ "$SF_START_PROBE_MARK" = 1 ] && { [ "$SF_START_PROBE_STAGE" = fix ] || [ "$SF_START_PROBE_STAGE" = root-cause ]; }; then
+    # Stage fix (and its root-cause step) is owned by bin/remediate.sh (the blocker file, the
+    # pr-<N> lock and the review records it keeps), never by this function's own relaunch: a start
+    # killed with no trace just hands the claim to bin/remediate.sh instead of starting it here.
     if [ $DRY = 1 ]; then
-      echo "WOULD clear $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
+      echo "WOULD clear $K: stage $SF_START_PROBE_STAGE start in progress found no worker; bin/remediate.sh decides the next step"
       return 0
     fi
     clear_fix_start_update "$K"
     if "$SF/bin/claimctl.sh" set-stage "$K" fix; then
-      log "$K" recover "stage fix start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step"
-      echo "skip $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
+      log "$K" recover "stage $SF_START_PROBE_STAGE start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step"
+      echo "skip $K: stage $SF_START_PROBE_STAGE start in progress found no worker; bin/remediate.sh decides the next step"
     else
-      log "$K" recover "could not move $K to stage fix after a stage fix start in progress found no worker"
-      echo "skip $K: could not move $K to stage fix after a stage fix start in progress found no worker"
+      log "$K" recover "could not move $K to stage fix after a stage $SF_START_PROBE_STAGE start in progress found no worker"
+      echo "skip $K: could not move $K to stage fix after a stage $SF_START_PROBE_STAGE start in progress found no worker"
     fi
     return 0
   fi
@@ -410,8 +410,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case "$SF_START_PROBE" in
     live)
       if [ $DRY = 1 ]; then echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"; unlock_claim; continue; fi
+      ADOPT_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F" 2>/dev/null) || ADOPT_RELEASE_REASON=""
       apply_fix_start_update "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
+        if [ "$SF_START_PROBE_STAGE" = root-cause ] && [ -n "$ADOPT_RELEASE_REASON" ]; then
+          "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$ADOPT_RELEASE_REASON"
+        fi
         log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
         echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
       else

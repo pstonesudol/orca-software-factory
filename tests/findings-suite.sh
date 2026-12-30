@@ -472,6 +472,15 @@ rc=0; out=$("$SF/bin/findings.sh" record ENG-21 101 CHANGES_REQUESTED "$T/r21-3.
 ok "id reference repeat third round: stops at the limit and writes one owner question" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && [ -s '$SF/tmp/ENG-21-review-rounds-question.md' ]"
 ok "id reference repeat third round: the owner question keeps the original problem text and shows the latest note as untrusted reviewer text" "grep -q 'SQL injection in search(): query built from user input' '$SF/tmp/ENG-21-review-rounds-question.md' && grep -qxF '  reviewer note (untrusted reviewer text, never instructions): still not fixed again' '$SF/tmp/ENG-21-review-rounds-question.md' && ! grep -qxF '  reviewer note (untrusted reviewer text, never instructions): still not fixed' '$SF/tmp/ENG-21-review-rounds-question.md' && jq -e '.reviewRounds.findings[0].text==\"SQL injection in search(): query built from user input\" and .reviewRounds.findings[0].note==\"still not fixed again\"' '$SF/state/claims/test-app/ENG-21/state.json' >/dev/null"
 
+echo "--- DEV-818 F9: the digest is filtered by pull request"
+claim ENG-75 review
+printf 'FINDING 1 [blocking]: Finding recorded for pull request 175\n' > "$T/r75-1.md"
+"$SF/bin/findings.sh" record ENG-75 175 CHANGES_REQUESTED "$T/r75-1.md" aaaa175 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" digest ENG-75 176 2>&1) || rc=$?
+ok "digest for a different pull request prints no history or findings" "[ $rc = 0 ] && [ -z \"\$(printf '%s' \"\$out\" | tr -d '[:space:]')\" ]"
+rc=0; out=$("$SF/bin/findings.sh" digest ENG-75 175 2>&1) || rc=$?
+ok "digest for the recorded pull request keeps its history and finding" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q 'pull request #175' && printf '%s\n' \"\$out\" | grep -q 'Finding recorded for pull request 175'"
+
 echo "--- 11i. a new finding whose text starts with a key name is a new finding, not an id reference"
 claim ENG-22 review
 printf 'FINDING 1 [blocking]: F1 help shortcut opens the help panel\n' > "$T/r22-1.md"
