@@ -308,14 +308,15 @@ fi
 
 if [ "$CL_STATUS" = ok ]; then
   # Worker files that mention one of the target Claude dispatch ids.
-  jq -r '.[] | select(.source == "claude") | "--dispatch-id " + .dispatch' "$WORK/workers_in.json" > "$WORK/claude_patterns.txt" 2>/dev/null || : > "$WORK/claude_patterns.txt"
-  if [ -s "$WORK/claude_patterns.txt" ]; then
+  jq -r '.[] | select(.source == "claude") | .dispatch' "$WORK/workers_in.json" > "$WORK/claude_ids.txt" 2>/dev/null || : > "$WORK/claude_ids.txt"
+  if [ -s "$WORK/claude_ids.txt" ]; then
+    pattern=$(tr '\n' '|' < "$WORK/claude_ids.txt" | sed 's/|$//')
     : > "$WORK/cl_candidates.txt"
     if [ -n "$REF" ]; then
       find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -newer "$REF" -print0 2>/dev/null
     else
       find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -print0 2>/dev/null
-    fi | xargs -0 grep -l -F -f "$WORK/claude_patterns.txt" 2>/dev/null | grep -v '/subagents/' > "$WORK/cl_candidates.txt" || true
+    fi | LC_ALL=C xargs -0 grep -E -l -- "--dispatch-id ($pattern)" 2>/dev/null | grep -v '/subagents/' > "$WORK/cl_candidates.txt" || true
     if [ -s "$WORK/cl_candidates.txt" ]; then
       tr '\n' '\0' < "$WORK/cl_candidates.txt" | xargs -0 -n 1 jq -R -c -f "$WORK/claude_worker.jq" > "$WORK/cl_raw.jsonl" 2>/dev/null
       if [ $? -ne 0 ]; then
