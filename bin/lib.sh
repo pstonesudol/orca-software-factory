@@ -188,6 +188,24 @@ _factory_check_group_gone() { # PGID [LEADER_START]
   [ "$found" = 1 ] || return 1
   return 0
 }
+# An e2e nested check request marker (DEV-819): a check already inside a live check ticket writes one
+# under state/locks/.wait-e2e/ while it asks for the e2e lock. A plain e2e run waiting for a check slot
+# yields the lock and retries instead of blocking the nested request, so the lock/slot order cannot cycle.
+_factory_e2e_nested_pending() { # LOCK_DIR
+  local dir f pid start
+  dir="${1%/*}/.wait-${1##*/}"
+  [ -d "$dir" ] || return 1
+  for f in "$dir"/.nested-*.json; do
+    [ -f "$f" ] || continue
+    pid=$(jq -r 'if (.pid|type)=="number" and .pid==(.pid|floor) and .pid>0 then (.pid|tostring) else empty end' "$f" 2>/dev/null)
+    start=$(jq -r 'if (.start|type)=="string" then .start else empty end' "$f" 2>/dev/null)
+    if [ -n "$pid" ] && [ -n "$start" ] && ! _factory_check_pid_dead "$pid" "$start"; then
+      return 0
+    fi
+    rm -f "$f" 2>/dev/null || true
+  done
+  return 1
+}
 _factory_ps_load() { # one ps call for every running process; sets _FACTORY_PS_OK and _FACTORY_PSTART_<pid>
   local raw rc=0 line pid start v
   [ "${_FACTORY_PS_LOADED:-0}" = 1 ] && return 0

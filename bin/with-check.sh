@@ -72,7 +72,7 @@ restore_caller_env() {
 }
 
 ticket_dead() { # FILE
-  local f=$1 base pid parsed rpid rstart cstate cpgid cstart sat sepoch sage grace
+  local f=$1 base pid parsed rpid rstart cstate cpgid cstart sat sepoch sage grace extra egpg egs
   base=${f##*/}
   pid=${base#*-}
   pid=${pid%%-*}
@@ -105,6 +105,11 @@ ticket_dead() { # FILE
   cpgid=$(jq -r '(.childPgid // .pgid)|tostring' "$f" 2>/dev/null)
   cstart=$(jq -r 'if (.childStart|type)=="string" then .childStart elif (.pgidStart|type)=="string" then .pgidStart else "" end' "$f" 2>/dev/null)
   _factory_check_group_gone "$cpgid" "$cstart" || return 1
+  extra=$(jq -r 'if (.extraGroups|type)=="array" then (.extraGroups[]? | if (type=="object") and ((.pgid|type)=="number") and (.pgid==(.pgid|floor)) and (.pgid>0) then ((.pgid|tostring) + "\t" + (if (.start|type)=="string" then .start else "" end)) else empty end) else empty end' "$f" 2>/dev/null) || extra=""
+  while IFS=$'\t' read -r egpg egs; do
+    [ -n "$egpg" ] || continue
+    _factory_check_group_gone "$egpg" "$egs" || return 1
+  done <<< "$extra"
   return 0
 }
 
@@ -234,43 +239,114 @@ signal_groups_gone() { # GROUP...
   done
   return 0
 }
+groups_add() { # SEEN_GROUPS NEW_GROUPS...
+  local seen=$1 g
+  shift
+  for g in "$@"; do
+    _factory_running_pid_plain "$g" || continue
+    case " $seen " in *" $g "*) ;; *) seen="${seen:+$seen }$g";; esac
+  done
+  printf '%s\n' "$seen"
+}
+groups_new() { # SEEN_GROUPS CURRENT_GROUPS
+  local seen=$1 g
+  shift
+  for g in "$@"; do
+    _factory_running_pid_plain "$g" || continue
+    case " $seen " in *" $g "*) ;; *) printf '%s\n' "$g";; esac
+  done
+}
+record_extra_groups() { # GROUPS...
+  # Keep every group seen during signal cleanup in the ticket, so a group that outlives the wrapper or
+  # is reparented still keeps the ticket and its slot until the group is gone.
+  local g start json="[]" tmp
+  [ -n "${TICKET:-}" ] && [ -f "$TICKET" ] || return 0
+  for g in "$@"; do
+    _factory_running_pid_plain "$g" || continue
+    start=$(_factory_process_start "$g" 2>/dev/null) || start=""
+    json=$(jq -nc --argjson list "$json" --argjson pgid "$g" --arg start "$start" \
+      '$list + [{pgid:$pgid,start:$start}]' 2>/dev/null) || return 0
+  done
+  tmp=$(mktemp "${CHECKS_DIR}/.groups.XXXXXX" 2>/dev/null) || return 0
+  if jq --argjson groups "$json" '.extraGroups=$groups' "$TICKET" > "$tmp" 2>/dev/null && [ -f "$TICKET" ]; then
+    mv -f "$tmp" "$TICKET" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+}
 on_signal() { # EXIT_CODE
-  local code=$1 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} deadline group=${CHILD_GROUP:-} keep=0 groups g
+  local code=$1 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} deadline group=${CHILD_GROUP:-} keep=0
+  local seen="" groups="" new="" g
   case "$wait_s" in ''|*[!0-9]*) wait_s=10;; esac
   trap '' TERM INT HUP
   if [ -n "${CHILD_PID:-}" ]; then
     [ -n "$group" ] || group=$CHILD_PID
     groups=$(signal_process_groups)
-    case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
-    for g in $groups; do
+    # shellcheck disable=SC2086
+    seen=$(groups_add "" $group $groups)
+    record_extra_groups $seen
+    for g in $seen; do
       kill -TERM -- -"$g" 2>/dev/null || { [ "$g" = "$group" ] && kill -TERM "$CHILD_PID" 2>/dev/null; } || true
     done
     deadline=$(( $(now_epoch) + wait_s ))
     while [ "$(now_epoch)" -lt "$deadline" ]; do
       groups=$(signal_process_groups)
-      case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
       # shellcheck disable=SC2086
-      signal_groups_gone $groups && break
+      new=$(groups_new "$seen" $groups)
+      if [ -n "$new" ]; then
+        # shellcheck disable=SC2086
+        seen=$(groups_add "$seen" $new)
+        record_extra_groups $seen
+        for g in $new; do
+          kill -TERM -- -"$g" 2>/dev/null || true
+        done
+      fi
+      # shellcheck disable=SC2086
+      signal_groups_gone $seen && break
       sleep 0.1
     done
     groups=$(signal_process_groups)
-    case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
-    for g in $groups; do
+    # shellcheck disable=SC2086
+    new=$(groups_new "$seen" $groups)
+    if [ -n "$new" ]; then
+      # shellcheck disable=SC2086
+      seen=$(groups_add "$seen" $new)
+      record_extra_groups $seen
+    fi
+    for g in $seen; do
       kill -KILL -- -"$g" 2>/dev/null || { [ "$g" = "$group" ] && kill -KILL "$CHILD_PID" 2>/dev/null; } || true
     done
     wait "$CHILD_PID" 2>/dev/null || true
     deadline=$(( $(now_epoch) + 1 ))
     while [ "$(now_epoch)" -lt "$deadline" ]; do
       groups=$(signal_process_groups)
-      case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
       # shellcheck disable=SC2086
-      signal_groups_gone $groups && break
+      new=$(groups_new "$seen" $groups)
+      if [ -n "$new" ]; then
+        # shellcheck disable=SC2086
+        seen=$(groups_add "$seen" $new)
+        record_extra_groups $seen
+        for g in $new; do
+          kill -KILL -- -"$g" 2>/dev/null || true
+        done
+      fi
+      # shellcheck disable=SC2086
+      signal_groups_gone $seen && break
       sleep 0.1
     done
     groups=$(signal_process_groups)
-    case " $groups " in *" $group "*) ;; *) groups="$groups $group";; esac
     # shellcheck disable=SC2086
-    signal_groups_gone $groups || keep=1
+    new=$(groups_new "$seen" $groups)
+    if [ -n "$new" ]; then
+      # shellcheck disable=SC2086
+      seen=$(groups_add "$seen" $new)
+      record_extra_groups $seen
+      for g in $new; do
+        kill -KILL -- -"$g" 2>/dev/null || true
+      done
+    fi
+    # shellcheck disable=SC2086
+    signal_groups_gone $seen || keep=1
   elif [ "${STOPPING_LEFTOVER:-0}" = 1 ] && [ -n "$group" ]; then
     # A signal during the leftover grace period must still KILL the leftover group before the slot
     # can be freed; otherwise the wrapper exits leaving the leftover running.
@@ -395,6 +471,18 @@ while :; do
       echo "with-check: starting check: position $((ahead_individual + 1)) in the queue, limit $limit" >&2
     fi
     break
+  fi
+  # A check already holding a slot has asked for the e2e lock. Release the lock and retry after it
+  # finishes instead of waiting for a slot while holding the lock that check needs (F13 deadlock).
+  if [ -n "${_FACTORY_CHECK_LOCK_DIR:-}" ] && [ "${_FACTORY_CHECK_LOCK_DIR##*/}" = e2e ] \
+     && _factory_e2e_nested_pending "$_FACTORY_CHECK_LOCK_DIR"; then
+    rm -f "$TICKET" 2>/dev/null || true
+    TICKET=""
+    if : > "$_FACTORY_CHECK_LOCK_DIR/.yield-$$" 2>/dev/null; then
+      exit 97
+    fi
+    echo "with-check: cannot yield the e2e lock to a nested check in $_FACTORY_CHECK_LOCK_DIR" >&2
+    exit 1
   fi
   now=$(now_epoch)
   if [ "$now" -ge "$deadline" ]; then

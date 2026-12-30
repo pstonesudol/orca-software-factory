@@ -232,14 +232,41 @@ case $1 in
    CHILD_PID=""
    LOCK_RELEASED=0
    WAIT_TICKET=""
+   NESTED_MARKER=""
    WAIT_QUEUE="$LOCKS/.wait-${LOCK_DIR##*/}"
    cleanup_wait_ticket() {
      if [ -n "${WAIT_TICKET:-}" ]; then rm -f "$WAIT_TICKET" 2>/dev/null || true; WAIT_TICKET=""; fi
+   }
+   cleanup_nested_marker() {
+     if [ -n "${NESTED_MARKER:-}" ]; then rm -f "$NESTED_MARKER" 2>/dev/null || true; NESTED_MARKER=""; fi
    }
    release_own_lock() {
      [ "$LOCK_RELEASED" = 0 ] || return 0
      LOCK_RELEASED=1
      release "$NAME" "pid$$" || true
+   }
+   is_nested_check() {
+     local t=${FACTORY_CHECK_TICKET:-} tdir qdir
+     [ -n "$t" ] && [ -f "$t" ] || return 1
+     tdir=${t%/*}
+     [ -n "$tdir" ] || tdir=/
+     tdir=$(CDPATH='' cd -- "$tdir" 2>/dev/null && pwd -P) || return 1
+     qdir=$(CDPATH='' cd -- "$SF/state/checks" 2>/dev/null && pwd -P) || return 1
+     [ "$tdir" = "$qdir" ]
+   }
+   publish_nested_marker() {
+     local tmp rnd
+     mkdir -p "$WAIT_QUEUE" 2>/dev/null || return 0
+     rnd=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \t\n')
+     [ -n "$rnd" ] || rnd=$(printf '%04x%04x' "$RANDOM" "$RANDOM")
+     NESTED_MARKER="$WAIT_QUEUE/.nested-$$-$rnd.json"
+     tmp=$(mktemp "$WAIT_QUEUE/.nesttmp.XXXXXX" 2>/dev/null) || { NESTED_MARKER=""; return 0; }
+     if jq -nc --argjson pid "$$" --arg start "$HOLDER_START" '{pid:$pid,start:$start}' > "$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$NESTED_MARKER" 2>/dev/null; then
+       return 0
+     fi
+     rm -f "$tmp" 2>/dev/null || true
+     NESTED_MARKER=""
    }
    wait_ticket_dead() { # FILE
      local f=$1 base pid parsed rpid rstart
@@ -437,32 +464,12 @@ case $1 in
      release_own_lock
      exit "$code"
    }
-   publish_wait_ticket
-   trap 'cleanup_wait_ticket; release_own_lock' EXIT
+   trap 'cleanup_wait_ticket; release_own_lock; cleanup_nested_marker' EXIT
    trap 'on_lock_signal TERM 143' TERM
    trap 'on_lock_signal INT 130' INT
    trap 'on_lock_signal HUP 129' HUP
-   while :; do
-     if wait_ticket_is_front && acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START"; then
-       break
-     fi
-     now=$(now_epoch)
-     if [ "$now" -ge "$end" ]; then
-       cleanup_wait_ticket
-       echo "lock $NAME wait timeout" >&2
-       exit 75
-     fi
-     if [ "$WAITED" = 0 ] || [ $((now - LAST_WAIT_MSG)) -ge 60 ]; then
-       pos=$(wait_position)
-       echo "lock: waiting for $NAME: position $pos in the queue, limit 1" >&2
-       WAITED=1
-       LAST_WAIT_MSG=$now
-     fi
-     sleep "$WAIT_SLEEP"
-   done
-   cleanup_wait_ticket
+   if [ "$NAME" = e2e ] && is_nested_check; then publish_nested_marker; fi
    START_STAMP="$LOCK_DIR/.start-$$"
-   rm -f "$START_STAMP"
    start_command() {
      while [ ! -e "$START_STAMP" ]; do
        kill -0 "$$" 2>/dev/null || exit 0
@@ -471,36 +478,82 @@ case $1 in
      rm -f "$START_STAMP" 2>/dev/null || true
      exec "$@"
    }
-   if [ -t 0 ]; then
-     set -m
-     start_command "$@" </dev/null &
-     CHILD_PID=$!
-     set +m
-   else
-     set -m
-     start_command "$@" &
-     CHILD_PID=$!
-     set +m
-   fi
-   CHILD_PGID=$(LC_ALL=C ps -o pgid= -p "$CHILD_PID" 2>/dev/null | tr -d '[:space:]')
-   _factory_running_pid_plain "$CHILD_PGID" || CHILD_PGID=$CHILD_PID
-   CHILD_START=$(_factory_process_start "$CHILD_PGID")
-   if [ "$(jq -r .owner "$LOCK_DIR/owner.json" 2>/dev/null)" = "pid$$" ]; then
-     if ! lock_write_owner "$LOCK_DIR" "pid$$" "$$" "$HOLDER_START" "$CHILD_PGID" "$CHILD_START"; then
-       kill -KILL -- -"$CHILD_PGID" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
-       wait "$CHILD_PID" 2>/dev/null || true
-       CHILD_PID=""
-       rm -f "$START_STAMP" 2>/dev/null || true
-       release_own_lock
-       echo "lock: cannot record the command group in $LOCK_DIR" >&2
-       exit 1
+   while :; do
+     WAIT_TICKET=""
+     publish_wait_ticket
+     while :; do
+       if wait_ticket_is_front && acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START"; then
+         break
+       fi
+       now=$(now_epoch)
+       if [ "$now" -ge "$end" ]; then
+         cleanup_wait_ticket
+         echo "lock $NAME wait timeout" >&2
+         exit 75
+       fi
+       if [ "$WAITED" = 0 ] || [ $((now - LAST_WAIT_MSG)) -ge 60 ]; then
+         pos=$(wait_position)
+         echo "lock: waiting for $NAME: position $pos in the queue, limit 1" >&2
+         WAITED=1
+         LAST_WAIT_MSG=$now
+       fi
+       sleep "$WAIT_SLEEP"
+     done
+     cleanup_wait_ticket
+     rm -f "$START_STAMP"
+     if [ -t 0 ]; then
+       set -m
+       start_command "$@" </dev/null &
+       CHILD_PID=$!
+       set +m
+     else
+       set -m
+       start_command "$@" &
+       CHILD_PID=$!
+       set +m
      fi
-   fi
-   : > "$START_STAMP"
-   rc=0
-   wait "$CHILD_PID" || rc=$?
-   stop_leftover_groups
-   rm -f "$START_STAMP" 2>/dev/null || true
-   CHILD_PID=""
-   exit "$rc";;
+     CHILD_PGID=$(LC_ALL=C ps -o pgid= -p "$CHILD_PID" 2>/dev/null | tr -d '[:space:]')
+     _factory_running_pid_plain "$CHILD_PGID" || CHILD_PGID=$CHILD_PID
+     CHILD_START=$(_factory_process_start "$CHILD_PGID")
+     if [ "$(jq -r .owner "$LOCK_DIR/owner.json" 2>/dev/null)" = "pid$$" ]; then
+       if ! lock_write_owner "$LOCK_DIR" "pid$$" "$$" "$HOLDER_START" "$CHILD_PGID" "$CHILD_START"; then
+         kill -KILL -- -"$CHILD_PGID" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
+         wait "$CHILD_PID" 2>/dev/null || true
+         CHILD_PID=""
+         rm -f "$START_STAMP" 2>/dev/null || true
+         release_own_lock
+         echo "lock: cannot record the command group in $LOCK_DIR" >&2
+         exit 1
+       fi
+     fi
+     : > "$START_STAMP"
+     rc=0
+     wait "$CHILD_PID" || rc=$?
+     yielded=0
+     if [ -f "$LOCK_DIR/.yield-$CHILD_PID" ]; then
+       yielded=1
+       rm -f "$LOCK_DIR/.yield-$CHILD_PID" 2>/dev/null || true
+     fi
+     if [ "$yielded" = 1 ]; then
+       rm -f "$START_STAMP" 2>/dev/null || true
+       CHILD_PID=""
+       release_own_lock
+       LOCK_RELEASED=0
+       WAITED=0
+       LAST_WAIT_MSG=0
+       while _factory_e2e_nested_pending "$LOCK_DIR"; do
+         now=$(now_epoch)
+         if [ "$now" -ge "$end" ]; then
+           echo "lock $NAME wait timeout" >&2
+           exit 75
+         fi
+         sleep "$WAIT_SLEEP"
+       done
+       continue
+     fi
+     stop_leftover_groups
+     rm -f "$START_STAMP" 2>/dev/null || true
+     CHILD_PID=""
+     exit "$rc"
+   done;;
 esac

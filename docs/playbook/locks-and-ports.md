@@ -26,7 +26,7 @@ Each suite or shard is wrapped on its own, and several suites must never start i
 A waiting run prints its position in the queue and the limit, repeats that line about every 60 seconds, and prints one line when it starts.
 A ticket is removed only when its runner is dead and its child process group, if recorded, is gone, so a killed runner whose tests still run keeps its place.
 After the command exits on its own, any background child left in its process group is stopped with TERM, then KILL after a grace period, before the ticket is removed, so a ticket never frees its slot while leftover check work runs.
-On TERM, INT or HUP, bin/with-check.sh signals the child process group and any process group created inside the check, waits up to 10 seconds, then KILLs and keeps the ticket until those groups are gone.
+On TERM, INT or HUP, bin/with-check.sh signals the child process group and any process group created inside the check, keeps the union of every group seen during cleanup, waits up to 10 seconds, then KILLs those groups and keeps the ticket until all of them are gone.
 A ticket marked starting before the fork and with no child process group recorded yet is kept alive for a few seconds while the runner records the child's group, and the child does not run until that record is written.
 A waiting for a free check slot line is not a hang: use a long timeout or a background run and do not stop and restart it, because that loses its place.
 Unit tests, lint and typecheck take a place in this queue too; a later non-e2e check can pass an e2e run that is waiting for the e2e lock or its exclusive place.
@@ -35,6 +35,7 @@ Workers get this rule in their spec.
 ## E2E ports
 Parallel worktrees collide when an e2e config uses fixed ports or a dev server allows only one instance per checkout.
 Rule: run e2e one at a time, always through bin/with-lock.sh e2e -- <command>, which waits for the e2e lock in arrival order and prints its waiting position and limit before taking the single exclusive e2e place in the shared check queue and running the command, so a run waiting for the e2e or install lock takes no check slot, and the lock stays held until the actual e2e command group exits.
+When a check that already holds a slot calls bin/with-lock.sh e2e, a plain e2e run waiting for a check slot yields the lock and retries, so the nested call and the waiting run cannot deadlock.
 
 ## Docker checks
 A hung Docker daemon makes `docker info` block forever: two QA workers waited on it during DEV-544 until the watchdog released the claim 49 minutes later.

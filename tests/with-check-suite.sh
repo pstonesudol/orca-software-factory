@@ -1075,4 +1075,56 @@ ok "TERM-ignoring nested e2e: the dead e2e lock is not held" "[ '$rc' = 1 ] && [
 FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e "pid$$" >/dev/null 2>&1 || true
 rm -rf "$SF/state/locks/e2e" "$SF/state/locks/.wait-e2e"
 
+echo "--- TERM signal cleanup keeps a reparented child group and kills it before freeing the slot"
+write_policy 1
+fresh_events reparent
+cat > "$T/bin/reparent-cmd" <<'EOF'
+#!/bin/bash
+set -m
+bash -c 'trap "" TERM INT HUP; printf "%s\n" "$$" > "$1"; while :; do sleep 0.05; done' _ "$1" &
+wait
+EOF
+chmod +x "$T/bin/reparent-cmd"
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_SIGNAL_WAIT_SECONDS=1 \
+  "$D/bin/with-check.sh" -- "$T/bin/reparent-cmd" "$EVENTS/child.pid" >/dev/null 2>"$EVENTS/rep.err" &
+reppid=$!
+printf '%s\n' "$reppid" >> "$T/bgpids"
+ok "reparented group: the TERM-ignoring child starts in its own group" "wait_for 5 test -s '$EVENTS/child.pid'"
+repchild=$(cat "$EVENTS/child.pid" 2>/dev/null || true)
+printf '%s\n' "$repchild" >> "$T/bgpids"
+kill -TERM "$reppid" 2>/dev/null || true
+wait_bg "$reppid"; rc=$WAIT_RC
+ok "reparented group: the wrapper exits 143" "[ '$rc' = 143 ]"
+ok "reparented group: the reparented child is killed before the slot is freed" "wait_for 5 pid_gone '$repchild'"
+ok "reparented group: no check ticket is left" "wait_for 5 no_tickets"
+
+echo "--- a nested e2e call does not deadlock with a plain e2e run waiting for a slot"
+write_policy 1
+fresh_events nesteddeadlock
+(
+  FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" -- \
+    bash -c ': > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done; "$3" e2e -- touch "$4"' _ \
+    "$EVENTS/a-started" "$EVENTS/go-nested" "$D/bin/with-lock.sh" "$EVENTS/nested-ran"
+  printf '%s\n' "$?" > "$EVENTS/a.rc"
+) >/dev/null 2>"$EVENTS/a.err" &
+aid=$!
+printf '%s\n' "$aid" >> "$T/bgpids"
+ok "nested e2e deadlock: the outer check holds the only slot" "wait_for 5 test -f '$EVENTS/a-started' && ticket_count_is 1"
+(
+  FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 \
+    "$D/bin/with-lock.sh" e2e -- touch "$EVENTS/b-ran"
+  printf '%s\n' "$?" > "$EVENTS/b.rc"
+) >/dev/null 2>"$EVENTS/b.err" &
+bid=$!
+printf '%s\n' "$bid" >> "$T/bgpids"
+ok "nested e2e deadlock: the plain e2e run holds the e2e lock while waiting for the slot" \
+  "wait_for 5 test -f '$SF/state/locks/e2e/owner.json'"
+: > "$EVENTS/go-nested"
+ok "nested e2e deadlock: the nested e2e command finishes" "wait_for 10 test -f '$EVENTS/nested-ran'"
+ok "nested e2e deadlock: the plain e2e run finishes after the nested call" "wait_for 10 test -f '$EVENTS/b-ran'"
+ok "nested e2e deadlock: both wrappers exit 0" "wait_for 5 test -f '$EVENTS/a.rc' && wait_for 5 test -f '$EVENTS/b.rc' && [ \"\$(cat '$EVENTS/a.rc')\" = 0 ] && [ \"\$(cat '$EVENTS/b.rc')\" = 0 ]"
+ok "nested e2e deadlock: no lock or ticket is left" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
+kill "$aid" "$bid" 2>/dev/null || true
+wait "$aid" "$bid" 2>/dev/null || true
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]
