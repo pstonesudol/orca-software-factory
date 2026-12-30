@@ -26,6 +26,12 @@ case "$*" in
     cat "${STUB_PRLIST_FILE:-/dev/null}" 2>/dev/null || echo '[]'
     exit 0;;
   "api graphql"*)
+    if [ -n "${STUB_THREADS_FAIL_NTH:-}" ]; then
+      cnt_file="$STUB_FAIL_ONCE_DIR/threads-calls"
+      n=$(( $(cat "$cnt_file" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$cnt_file"
+      if [ "$n" = "$STUB_THREADS_FAIL_NTH" ]; then echo "gh: simulated graphql failure on call $n" >&2; exit 1; fi
+    fi
     [ "${STUB_THREADS_FAIL:-0}" = 1 ] && { echo "gh: simulated graphql failure" >&2; exit 1; }
     echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
   "api "*"/pulls/"*"/reviews "*)
@@ -3162,12 +3168,29 @@ ok "DEV-818 next sweep: with a valid note it starts one fix worker and charges o
 ok "DEV-818 next sweep: the accepted note is copied to the claim and the fix spec carries it" "[ -f '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'Fix the retry flag first.' '$SFT/tmp/ENG-1-fix.md' && grep -q 'Follow the changed approach in this note or say why not.' '$SFT/tmp/ENG-1-fix.md' && grep -q 'fix worker started for PR 5: blocker 1 unresolved review thread(s), round 2 of 2' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
-echo "--- DEV-818: a finished root-cause worker never leads to a review of the unchanged head"
-claim fix 0
+echo "--- DEV-818 F1: a finished root-cause worker with no blocker left moves on to review without charging a round"
+claim fix 2
 jq '.dispatchId="disp-rc-done" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-done",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
-rc=$(STUB_WORKER_SHOW_STATE=succeeded run)
-ok "a finished root-cause worker with no fixable blocker starts no review worker and leaves the head unchanged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'root-cause step finished with no fixable blocker; not starting a review' '$T/log/out' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-done\"' '$F' >/dev/null"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "a finished root-cause worker with no fixable blocker starts a review worker and charges no round at the attempts cap" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==2 and (.fixRounds|length)==2 and (.ownerAskedAt // null)==null' '$F' >/dev/null && ! grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F1: a finished root-cause worker with nothing left and a current approval continues the merge queue without charging a round"
+claim fix 2
+jq '.dispatchId="disp-rc-done" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-done",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=true | .reviewPostedHead="def456"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$SFT/bin/merge.sh" "$T/merge.real818"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.real818" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "a finished root-cause worker with nothing left and a current approval continues the merge queue with no round charge" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==2 and (.clashRounds // 0)==0 and (.extraReviewRounds // 0)==0 and (.extraReviewRetries // 0)==0 and (.fixRounds|length)==2' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- DEV-818: an exhausted limit asks the owner without a root-cause step"
@@ -3199,5 +3222,16 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 cp "$F" "$T/dry818.before"
 rc=$(STUB_UNRESOLVED_THREADS=1 run_dry)
 ok "DEV-818 dry due: prints WOULD start the root-cause step for the key, starts nothing and writes nothing" "[ $rc = 0 ] && grep -qx 'WOULD start the root-cause step for ENG-1' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/dry818.before' && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+
+echo "--- DEV-818 F2: a read that fails only on the second call leaves the unhandled change request and its tokens intact"
+rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_THREADS_FAIL_NTH=2 STUB_HEAD_SHA=aaa111 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "DEV-818 F2: the fix starts and records the unhandled change request tokens despite the snapshot read failure" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q '^gh api graphql' '$STUB_LOG' && jq -e --arg t \"$CR_TOKEN\" '.attempts==1 and .pendingChangesRequested==\$t and .pendingChangesRequestedHead==\"aaa111\" and .pendingChangesRequestedPr==\"5\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "DEV-818 F2: after the head moves the same change request is handled with no second worker and no second round" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e --arg t \"$CR_TOKEN\" '.attempts==1 and (.handledChangesRequested // \"\") == \$t and (.pendingChangesRequested // null)==null' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

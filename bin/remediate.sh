@@ -1024,12 +1024,12 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "stage fix: waiting on CI for PR $PR ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"
       unlock_claim; continue
     fi
-    # A finished root-cause worker reads only and never changed the head, so it must not be taken
-    # for a finished fix and start a review of the unchanged head.
+    # A finished root-cause worker reads only and never changed the head. When nothing fixable is
+    # left (a check passed on rerun or a person resolved the thread), hand the claim on to review or
+    # the merge queue without charging a round, since the root-cause step never charges one.
+    ROOT_CAUSE_HANDON=0
     if [ "$(jq -r '.dispatchStage // empty' "$F" 2>/dev/null)" = root-cause ]; then
-      echo "report $K PR $PR: the root-cause step finished with no fixable blocker; not starting a review"
-      log "$K" remediate "root-cause step for PR $PR finished with no fixable blocker; not starting a review of the unchanged head"
-      unlock_claim; continue
+      ROOT_CAUSE_HANDON=1
     fi
     # A finished fix that nobody can move on to review or merge uses the limit and counter of the
     # round that just finished: a clash round moves on within limits.maxClashRounds and clashRounds,
@@ -1044,17 +1044,19 @@ while [ "$i" -lt "$COUNT" ]; do
     else
       FINISHED_EXTRA=$PENDING_ATTEMPTS
     fi
-    if [ "$FINISHED_ROUND_KIND" = review ]; then
-      # A finished extra review round always goes on to its review, also the last one of the
-      # budget: only continuation retries that already reached limits.maxRemediationAttempts
-      # stop and ask the owner, naming retries rather than used up extra review rounds (F3).
-      if ! review_continuation_budget_ok "$F"; then
-        ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "review-retry"
+    if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
+      if [ "$FINISHED_ROUND_KIND" = review ]; then
+        # A finished extra review round always goes on to its review, also the last one of the
+        # budget: only continuation retries that already reached limits.maxRemediationAttempts
+        # stop and ask the owner, naming retries rather than used up extra review rounds (F3).
+        if ! review_continuation_budget_ok "$F"; then
+          ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "review-retry"
+          unlock_claim; continue
+        fi
+      elif ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
+        ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "$FINISHED_ROUND_KIND"
         unlock_claim; continue
       fi
-    elif ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
-      ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "$FINISHED_ROUND_KIND"
-      unlock_claim; continue
     fi
     # No blocker and checks passed: the fix already finished but nobody moved the claim on. If the
     # recorded review approval is for the current head, continue the merge queue the way bin/recover.sh
@@ -1076,7 +1078,9 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
         unlock_claim; continue
       fi
-      if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+      if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
+        if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+      fi
       unlock_claim
       nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
       log "$K" remediate "stage fix finished with no blocker and the review approved for the current head; continuing the merge queue for PR $PR (log logs/merge-$K.log)"
@@ -1123,7 +1127,9 @@ while [ "$i" -lt "$COUNT" ]; do
           # directly so it cannot retry forever.
           lock_claim "$K" || true
           if [ "$CLAIM_LOCKED" = 1 ]; then
-            if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+            if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
+              if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+            fi
             "$SF/bin/claimctl.sh" unlock "$K"
           fi
           echo "failed to request a bot review for $K PR $PR after a finished fix"
@@ -1174,7 +1180,9 @@ while [ "$i" -lt "$COUNT" ]; do
       # carries nothing pending to drop, so charge the attempt directly so it cannot retry forever.
       lock_claim "$K" || true
       if [ "$CLAIM_LOCKED" = 1 ]; then
-        if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+        if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
+          if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+        fi
         "$SF/bin/claimctl.sh" unlock "$K"
       fi
       echo "failed to start a review worker for $K PR $PR after a finished fix"
@@ -1255,7 +1263,7 @@ while [ "$i" -lt "$COUNT" ]; do
   # owner first. State failed asks the owner once with the existing real-round limit values; --dry
   # with state due prints the WOULD line and writes nothing.
   SNAP_FILE=$(mktemp "$TMP/remediate-snap.XXXXXX" 2>/dev/null) || SNAP_FILE="$TMP/remediate-snap-$$.json"
-  fix_open_snapshot "$K" "$PR" > "$SNAP_FILE" 2>/dev/null || true
+  ( fix_open_snapshot "$K" "$PR" ) > "$SNAP_FILE" 2>/dev/null || true
   if [ "$ROUND_KIND" = clash ]; then
     RC_CAUSE=conflict
   else

@@ -193,7 +193,7 @@ if [ "$S" = fix ]; then
   START_PR=$FIX_PR
   SNAP_FILE="$TMP/$K-start-snapshot.$$.json"
   if [ -n "$START_PR" ]; then
-    fix_open_snapshot "$K" "$START_PR" > "$SNAP_FILE" 2>/dev/null || true
+    ( fix_open_snapshot "$K" "$START_PR" ) > "$SNAP_FILE" 2>/dev/null || true
   fi
   if [ ! -s "$SNAP_FILE" ]; then
     jq -n '{pr:null, findings:[], threads:null, change_requests:null, change_requests_blocked_by:null, mergeable:null, conflict:null, failed_checks:null, running_checks:null, head:null, unreadable:["pull_request"]}' > "$SNAP_FILE" 2>/dev/null || true
