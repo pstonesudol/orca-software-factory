@@ -503,6 +503,47 @@ rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" acquire e2e direct-new-holder >/dev/null
 ok "direct holder: a new holder takes the dead lock over at once" "[ '$rc' = 0 ] && [ \"\$(jq -r .owner '$SF/state/locks/e2e/owner.json')\" = direct-new-holder ]"
 FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e direct-new-holder >/dev/null 2>&1 || true
 
+echo "--- lock.sh with records no caller group before the command starts"
+write_policy 1
+fresh_events lockstartrace
+REAL_PS=$(command -v ps)
+cat > "$T/bin/ps" <<EOF
+#!/bin/bash
+if [ -n "\${LOCK_SLOW_PS_DIR:-}" ] && [ -e "\$LOCK_SLOW_PS_DIR/block" ]; then
+  case " \$* " in
+    *" -o lstart= "*)
+      if [ -f "$SF/state/locks/e2e/owner.json" ] && ! grep -q '"holderPgid"' "$SF/state/locks/e2e/owner.json" 2>/dev/null; then
+        touch "\$LOCK_SLOW_PS_DIR/entered"
+        while [ ! -e "\$LOCK_SLOW_PS_DIR/release" ]; do sleep 0.02; done
+      fi;;
+  esac
+fi
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/bin/ps"
+: > "$EVENTS/block"
+set -m
+FACTORY_SF="$SF" LOCK_SLOW_PS_DIR="$EVENTS" "$D/bin/lock.sh" with e2e 2 -- touch "$EVENTS/should-not-run" >/dev/null 2>"$EVENTS/lockrace.err" &
+lockrace=$!
+set +m
+printf '%s\n' "$lockrace" >> "$T/bgpids"
+ok "startup lock: the holder is blocked after acquire and before recording the command group" "wait_for 5 test -f '$EVENTS/entered'"
+ok "startup lock: initial owner.json records the holder pid and no process group" "jq -e --argjson p '$lockrace' '.holderPid==\$p and (has(\"holderPgid\")|not) and (has(\"pgid\")|not)' '$SF/state/locks/e2e/owner.json' >/dev/null 2>&1"
+lockrace_children=$(pgrep -P "$lockrace" 2>/dev/null | tr '\n' ' ')
+kill -KILL "$lockrace" 2>/dev/null || true
+wait "$lockrace" 2>/dev/null || true
+: > "$EVENTS/release"
+lockrace_children_gone() { local p; for p in $lockrace_children; do kill -0 "$p" 2>/dev/null && return 1; done; return 0; }
+ok "startup lock: the startup child exits without running the command" "wait_for 5 lockrace_children_gone && [ ! -e '$EVENTS/should-not-run' ]"
+jq '.since="2000-01-01T00:00:00Z"' "$SF/state/locks/e2e/owner.json" > "$SF/state/locks/e2e/owner.json.tmp" &&
+  mv "$SF/state/locks/e2e/owner.json.tmp" "$SF/state/locks/e2e/owner.json"
+rc=0; show_out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e 2>/dev/null) || rc=$?
+ok "startup lock: an aged dead holder with no recorded group is not held" "[ '$rc' = 1 ] && [ -z '$show_out' ]"
+rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" acquire e2e new-holder >/dev/null 2>&1 || rc=$?
+ok "startup lock: a new holder takes it over at once while the caller lives" "[ '$rc' = 0 ] && kill -0 '$$' 2>/dev/null && [ \"\$(jq -r .owner '$SF/state/locks/e2e/owner.json')\" = new-holder ]"
+FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e new-holder >/dev/null 2>&1 || true
+rm -f "$T/bin/ps"
+
 echo "--- a lock without holder fields keeps the age and ownerless rules"
 write_policy 1
 mkdir -p "$SF/state/locks/e2e"

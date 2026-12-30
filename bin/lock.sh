@@ -34,16 +34,22 @@ LEGACY_MERGE_DIR="$LOCKS/merge-queue"
 ACQUIRE_GRACE_SEC=${ACQUIRE_GRACE_SEC:-10}
 # Write owner.json via a temp file in the same directory and mv it into place, so a
 # concurrent reader only ever sees it missing or complete, never truncated/empty.
-# Locks taken by lock.sh with also record the holder pid, start time and the command's own process group.
-# The command runs in a new process group, not the caller's group, so killing lock.sh and its command
-# while the caller lives on still leaves a dead holder that is released at once.
+# Locks taken by lock.sh with record the holder pid and start time at once, before any command starts,
+# and the command's own process group once it is forked. A dead holder with no recorded group therefore
+# never keeps the lock, and no caller process group is ever recorded.
 write_owner() { # DIR OWNER [PID START PGID GROUP_START]
   local tmp; tmp=$(mktemp "$1/owner.json.XXXXXX") || return 1
-  if [ "$#" -ge 5 ]; then
+  if [ "$#" -ge 5 ] && [ -n "${5:-}" ]; then
     if ! jq -nc --arg owner "$2" --arg since "$(date -u +%FT%TZ)" --argjson holderPid "$3" \
       --arg holderStart "$4" --argjson holderPgid "$5" --arg groupStart "${6:-}" \
       '{owner:$owner,since:$since,holderPid:$holderPid,holderStart:$holderStart,holderPgid:$holderPgid}
        + (if $groupStart != "" then {groupStart:$groupStart} else {} end)' > "$tmp"; then
+      rm -f "$tmp"; return 1
+    fi
+  elif [ "$#" -ge 4 ]; then
+    if ! jq -nc --arg owner "$2" --arg since "$(date -u +%FT%TZ)" --argjson holderPid "$3" \
+      --arg holderStart "$4" \
+      '{owner:$owner,since:$since,holderPid:$holderPid,holderStart:$holderStart}' > "$tmp"; then
       rm -f "$tmp"; return 1
     fi
   else
@@ -52,7 +58,11 @@ write_owner() { # DIR OWNER [PID START PGID GROUP_START]
   mv -f "$tmp" "$1/owner.json"
 }
 lock_write_owner() { # DIR OWNER [PID START PGID GROUP_START]
-  if [ -n "${3:-}" ]; then write_owner "$1" "$2" "$3" "$4" "$5" "${6:-}"; else write_owner "$1" "$2"; fi
+  if [ -n "${3:-}" ]; then
+    if [ -n "${5:-}" ]; then write_owner "$1" "$2" "$3" "$4" "$5" "${6:-}"; else write_owner "$1" "$2" "$3" "$4"; fi
+  else
+    write_owner "$1" "$2"
+  fi
 }
 # acquire creates the directory before writing owner.json, so a directory without owner.json,
 # or with an owner.json whose since is empty or unparsable JSON (the write landed but the content
@@ -75,10 +85,11 @@ dir_mtime_age_min() { # DIR
 }
 # lock_check DIR MAX_AGE_MIN: classify a lock directory with the same rules as show. Returns 0 when held and
 # fresh, 2 when stale (LOCK_CHECK_AGE minutes old, by owner since or by directory mtime), 3 when ownerless
-# after the grace period, 4 when a lock.sh with holder pid is dead and its process group is gone, and 1 when
-# the directory is absent. A lock with holder fields stays held while its holder pid or process group is alive,
-# regardless of age, so a long queue wait cannot make a live e2e holder stale. acquire and show both call this,
-# so they never disagree on whether a lock, including one whose since cannot be parsed, is held or stale.
+# after the grace period, 4 when a lock.sh with holder pid is dead and its recorded process group is gone
+# or no group was recorded yet, and 1 when the directory is absent. A lock with a holder pid stays held
+# while its holder pid is alive or its recorded command group is alive, regardless of age, so a long queue
+# wait cannot make a live e2e holder stale. acquire and show both call this, so they never disagree on
+# whether a lock, including one whose since cannot be parsed, is held or stale.
 lock_check() { # DIR MAX_AGE_MIN
   local d=$1 max=${2:-90} since epoch age hp hg hs gs
   LOCK_CHECK_AGE=""
@@ -86,12 +97,19 @@ lock_check() { # DIR MAX_AGE_MIN
   if [ -f "$d/owner.json" ]; then
     hp=$(jq -r 'if (.holderPid|type)=="number" and .holderPid==(.holderPid|floor) and .holderPid>0 then (.holderPid|tostring) elif (.pid|type)=="number" and .pid==(.pid|floor) and .pid>0 then (.pid|tostring) else empty end' "$d/owner.json" 2>/dev/null)
     hg=$(jq -r 'if (.holderPgid|type)=="number" and .holderPgid==(.holderPgid|floor) and .holderPgid>0 then (.holderPgid|tostring) elif (.pgid|type)=="number" and .pgid==(.pgid|floor) and .pgid>0 then (.pgid|tostring) else empty end' "$d/owner.json" 2>/dev/null)
-    if [ -n "$hp" ] && [ -n "$hg" ]; then
+    if [ -n "$hp" ]; then
       hs=$(jq -r 'if (.holderStart|type)=="string" then .holderStart elif (.start|type)=="string" then .start else "" end' "$d/owner.json" 2>/dev/null)
-      gs=$(jq -r 'if (.groupStart|type)=="string" then .groupStart else "" end' "$d/owner.json" 2>/dev/null)
-      if [ -z "$gs" ] && [ "$hp" = "$hg" ]; then gs=$hs; fi
-      if _factory_check_pid_dead "$hp" "$hs" && _factory_check_group_gone "$hg" "$gs"; then return 4; fi
-      # The holder pid or its command group is still alive, so age never expires this lock.
+      if _factory_check_pid_dead "$hp" "$hs"; then
+        if [ -n "$hg" ]; then
+          gs=$(jq -r 'if (.groupStart|type)=="string" then .groupStart else "" end' "$d/owner.json" 2>/dev/null)
+          if [ -z "$gs" ] && [ "$hp" = "$hg" ]; then gs=$hs; fi
+          if _factory_check_group_gone "$hg" "$gs"; then return 4; fi
+          return 0
+        fi
+        # The command only starts after its group is recorded, so a dead holder without one never started it.
+        return 4
+      fi
+      # The holder pid is still alive, so age never expires this lock.
       return 0
     fi
     since=$(jq -r .since "$d/owner.json" 2>/dev/null)
@@ -206,9 +224,6 @@ case $1 in
        export _FACTORY_CHECK_LOCK_OWNER="pid$$";;
    esac
    HOLDER_START=$(_factory_process_start "$$")
-   HOLDER_PGID=$(LC_ALL=C ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
-   _factory_running_pid_plain "$HOLDER_PGID" || HOLDER_PGID=$$
-   GROUP_START=$(_factory_process_start "$HOLDER_PGID")
    end=$(( $(now_epoch) + WAIT*60 ))
    WAITED=0
    LAST_WAIT_MSG=0
@@ -398,7 +413,7 @@ case $1 in
    trap 'on_lock_signal INT 130' INT
    trap 'on_lock_signal HUP 129' HUP
    while :; do
-     if wait_ticket_is_front && acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START" "$HOLDER_PGID" "$GROUP_START"; then
+     if wait_ticket_is_front && acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START"; then
        break
      fi
      now=$(now_epoch)
