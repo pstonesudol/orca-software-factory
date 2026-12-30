@@ -456,9 +456,9 @@ job_main() {
   if jq -n --arg id "$id" --arg kind "$kind" --arg outcome "$outcome" \
       --arg startedAt "$started_at" --arg finishedAt "$fin" --argjson seconds "$seconds" \
       --argjson claimed "$claimed_count" --argjson started "$started_count" \
-      --argjson decisions "$(jq -s '.' "$decs" 2>/dev/null || echo '[]')" \
-      --argjson failures "$(jq -s '.' "$fails" 2>/dev/null || echo '[]')" \
-      --argjson outputs "$(jq -s '.' "$outs" 2>/dev/null || echo '[]')" '
+      --slurpfile decisions "$decs" \
+      --slurpfile failures "$fails" \
+      --slurpfile outputs "$outs" '
     {id:$id,kind:$kind,outcome:$outcome,decisions:$decisions,decision_lines:$decisions,decisionLines:$decisions,
      failures:$failures,outputs:$outputs,seconds:$seconds,claimed:$claimed,started:$started,
      startedAt:$startedAt,finishedAt:$finishedAt,
