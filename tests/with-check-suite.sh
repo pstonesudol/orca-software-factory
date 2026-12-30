@@ -138,7 +138,8 @@ fresh_events cap2
 pids=""
 i=1
 while [ "$i" -le 4 ]; do
-  ( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" -- "$T/bin/cap-cmd" "c$i" ) >/dev/null 2>"$EVENTS/err-$i" &
+  mkdir -p "$T/dir2-$i"
+  ( cd "$T/dir2-$i" && FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" -- "$T/bin/cap-cmd" "c$i" ) >/dev/null 2>"$EVENTS/err-$i" &
   pids="$pids $!"
   i=$((i + 1))
 done

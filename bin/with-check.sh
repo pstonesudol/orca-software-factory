@@ -137,8 +137,8 @@ trap 'on_signal 129' HUP
 if [ -n "${FACTORY_CHECK_TICKET:-}" ] && [ -f "$FACTORY_CHECK_TICKET" ]; then
   tdir=${FACTORY_CHECK_TICKET%/*}
   [ -n "$tdir" ] || tdir=/
-  tdir=$(CDPATH='' cd -- "$tdir" 2>/dev/null && pwd) || tdir=""
-  qdir=$(CDPATH='' cd -- "$CHECKS_DIR" 2>/dev/null && pwd) || qdir=""
+  tdir=$(CDPATH='' cd -- "$tdir" 2>/dev/null && pwd -P) || tdir=""
+  qdir=$(CDPATH='' cd -- "$CHECKS_DIR" 2>/dev/null && pwd -P) || qdir=""
   if [ -n "$tdir" ] && [ -n "$qdir" ] && [ "$tdir" = "$qdir" ]; then
     if ! ticket_dead "$FACTORY_CHECK_TICKET"; then
       restore_caller_env
@@ -147,11 +147,11 @@ if [ -n "${FACTORY_CHECK_TICKET:-}" ] && [ -f "$FACTORY_CHECK_TICKET" ]; then
   fi
 fi
 
-if ! mkdir -p "$CHECKS_DIR" 2>/dev/null; then
-  echo "with-check: cannot create check queue directory $CHECKS_DIR" >&2
+if ! mkdir_out=$(mkdir -p "$CHECKS_DIR" 2>&1); then
+  echo "with-check: cannot create check queue directory $CHECKS_DIR${mkdir_out:+: $mkdir_out}" >&2
   exit 75
 fi
-CHECKS_DIR=$(CDPATH='' cd -- "$CHECKS_DIR" 2>/dev/null && pwd) || {
+CHECKS_DIR=$(CDPATH='' cd -- "$CHECKS_DIR" 2>/dev/null && pwd -P) || {
   echo "with-check: cannot read check queue directory $CHECKS_DIR" >&2
   exit 75
 }
@@ -200,7 +200,7 @@ publish_ticket() {
 publish_ticket
 export FACTORY_CHECK_TICKET="$TICKET"
 
-POLL="${FACTORY_CHECK_POLL_SECONDS:-${FACTORY_CHECK_POLL:-2}}"
+POLL="${FACTORY_CHECK_POLL_SECONDS:-${FACTORY_CHECK_POLL:-${FACTORY_CHECK_POLL_INTERVAL:-2}}}"
 if ! [[ "$POLL" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then POLL=2; fi
 WAIT_MAX="${FACTORY_CHECK_WAIT_MAX_MIN:-120}"
 case "$WAIT_MAX" in ''|*[!0-9]*) WAIT_MAX=120;; esac
