@@ -130,6 +130,20 @@ esac
 # finished fix never reads a kind left from an earlier start and a fix started by hand without
 # bin/remediate.sh's pending bookkeeping counts as a real-problem round; the confirmed or adopted
 # start writes this start's own record through apply_fix_start_update or the journal file.
+# Fold journaled post-start updates under the claim lock before judging an extra review round or
+# reading the fix round record, so a journaled fixStartPending null is seen here instead of making
+# this start skip its charge, and a clash record journaled while another process held the lock
+# cannot be restored by a later fold after this fix start has already cleared it.
+if [ "$S" = fix ]; then
+  FOLD_F="$(claim_dir "$K")/state.json"
+  if [ -f "$FOLD_F" ]; then
+    if ! fold_pending_updates "$(dirname "$FOLD_F")/pending-updates" "$FOLD_F"; then
+      echo "could not reconcile journaled claim updates for $K, starting no worker" >&2
+      log "$K" fix "could not reconcile journaled claim updates, starting no worker"
+      exit 1
+    fi
+  fi
+fi
 # Judge whether a direct bin/run.sh fix start is an eligible extra review round before touching
 # the claim, using the same shared eligibility test as bin/remediate.sh; a claim already carrying
 # bin/remediate.sh's pending bookkeeping is charged by that pending record instead.
@@ -189,14 +203,6 @@ restore_fix_proof() {
 if [ "$S" = fix ]; then
   CLR_F="$(claim_dir "$K")/state.json"
   if [ -f "$CLR_F" ]; then
-    # Fold journaled post-start updates under the claim lock before reading the fix round record,
-    # so a clash record journaled while another process held the lock cannot be restored by a
-    # later fold after this fix start has already cleared it.
-    if ! fold_pending_updates "$(dirname "$CLR_F")/pending-updates" "$CLR_F"; then
-      echo "could not reconcile journaled claim updates for $K, starting no worker" >&2
-      log "$K" fix "could not reconcile journaled claim updates, starting no worker"
-      exit 1
-    fi
     if jq -e 'has("clashCountedHead")' "$CLR_F" >/dev/null 2>&1; then
       FIX_PROOF_HAD=1
       FIX_PROOF_JSON=$(jq -c '.clashCountedHead' "$CLR_F" 2>/dev/null) || FIX_PROOF_JSON=null
