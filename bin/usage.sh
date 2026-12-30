@@ -169,6 +169,63 @@ else
     CLAUDE_MSG="could not read every Claude file"
   fi
 
+  # A subagent file can be recent while its parent session file is older than the
+  # usage window. Load dispatch markers from those parent files for the sessions
+  # seen in the window so the recent records keep their dispatch.
+  jq -r 'select(.session != null and .session != "") | .session' "$TMP/claude-all.jsonl" \
+    | sort -u > "$TMP/claude-window-sessions" || jq_fail
+  : > "$TMP/claude-old-parents"
+  if [ -s "$TMP/claude-window-sessions" ]; then
+    find "$CLAUDE_DIR/" -name '*.jsonl' -mtime +"$DAYS" -print0 > "$TMP/claude-old-files" 2>/dev/null
+    old_find_rc=$?
+    if [ "$old_find_rc" != 0 ]; then
+      CLAUDE_STATUS=partial
+      CLAUDE_MSG="could not read every Claude file"
+    fi
+    while IFS= read -r -d '' f; do
+      b="${f##*/}"
+      sid="${b%.jsonl}"
+      if grep -Fxq -e "$sid" "$TMP/claude-window-sessions"; then
+        if [ -f "$f" ] && [ -r "$f" ]; then
+          printf '%s\0' "$f" >> "$TMP/claude-old-parents"
+        else
+          CLAUDE_STATUS=partial
+          CLAUDE_MSG="could not read every Claude file"
+        fi
+      fi
+    done < "$TMP/claude-old-files"
+  fi
+  if [ -s "$TMP/claude-old-parents" ]; then
+    while IFS= read -r -d '' f; do
+      if ! cat "$f"; then
+        printf 'x' >> "$TMP/claude-cat-failed"
+      fi
+      printf '\n'
+    done < "$TMP/claude-old-parents" | jq -R -c "$TS_JQ"'
+      select(type == "string")
+      | select(contains("\"type\"") and contains("\"user\""))
+      | (fromjson? // empty)
+      | select(type == "object" and .type == "user")
+      | (if (.message.content | type) == "string" then .message.content
+         elif (.message.content | type) == "array" then
+           ([.message.content[]? | select(type == "object" and .type == "text") | (.text // "")] | join("\n"))
+         else "" end) as $text
+      | select(($text[0:300] | contains("You are a dispatched worker")))
+      | select($text | test("--dispatch-id ctx_"))
+      | {
+          kind:"dispatch",
+          session:(.sessionId // ""),
+          ts:(if (((.timestamp // "") | type) == "string") then ((.timestamp // "") | tsms) else null end),
+          dispatch:($text | capture("--dispatch-id (?<d>ctx_[A-Za-z0-9]+)").d)
+        }
+      | select(.ts != null)
+    ' >> "$TMP/claude-all.jsonl" || jq_fail
+    if [ -s "$TMP/claude-cat-failed" ]; then
+      CLAUDE_STATUS=partial
+      CLAUDE_MSG="could not read every Claude file"
+    fi
+  fi
+
   jq -c -s "$TS_JQ"'
     . as $all
     | ([$all[] | select(.kind == "dispatch")] | group_by(.session)

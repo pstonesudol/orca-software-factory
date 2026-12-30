@@ -395,6 +395,18 @@ chmod +x "$T/catfail/cat"
 OUT=$(PATH="$T/catfail:$PATH" FACTORY_USAGE_CLAUDE_DIR="$FIX/claude" FACTORY_USAGE_OPENCODE_DB="$DB" FACTORY_LOG="$LOG" FACTORY_SF="$FIX/sf" "$D/bin/usage.sh")
 check_jq "a failed cat makes Claude partial and keeps readable rows" "$OUT" '.sources[0].status == "partial" and .sources[0].message != null and .complete == false and .totals.total == 10'
 
+# 22. A recent subagent file finds its dispatch in an old parent file outside the file window.
+new_fix t22
+F="$FIX/claude/parent1.jsonl"
+claude_dispatch "$F" parent1 "$(at 0)" "$WS" ctx_t22
+touch -t "$(date -u -v-10d +%Y%m%d%H%M 2>/dev/null || date -u -d '10 days ago' +%Y%m%d%H%M)" "$F"
+mkdir -p "$FIX/claude/parent1/subagents"
+claude_assistant "$FIX/claude/parent1/subagents/agent-a.jsonl" parent1 "$(at 10)" "$WS" m1 claude-sonnet-5 1 2 3 4
+log_worker_start "$LOG" "$(at 0)" DEV-33 dev ctx_t22
+log_merged "$LOG" "$(at 20)" DEV-33 33
+OUT=$(usage_run)
+check_jq "an old parent file still supplies dispatch markers for a recent subagent" "$OUT" '.totals.total == 10 and (.rows | map(select(.group == "merged" and .stage == "dev" and .total == 10)) | length) == 1 and (.rows | map(select(.group == "unmatched")) | length) == 0'
+
 # Bad arguments exit 2.
 rc=0; usage_run --days x >/dev/null 2>&1 || rc=$?
 ok "bad --days exits 2" "[ $rc = 2 ]"
