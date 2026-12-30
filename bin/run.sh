@@ -146,7 +146,7 @@ if [ "$S" = fix ]; then
     J_AUTO=$(max_auto_extra_review_rounds 2>/dev/null) || J_AUTO=0
     [[ "$J_AUTO" =~ ^[0-9]+$ ]] || J_AUTO=0
     if [ "$J_AUTO" -gt 0 ]; then
-      J_PR=$(claim_pr_number "$J_F")
+      J_PR=$(fix_pr_number "$K" "$J_F")
       if [[ "$J_PR" =~ ^[0-9]+$ ]]; then
         if review_extra_round_eligible "$J_F" "$J_PR"; then
           if ! round_budget_ok "$J_F" review 0; then
@@ -180,16 +180,7 @@ START_PR=""
 START_HEAD=""
 if [ "$S" = fix ]; then
   F_STATE="$(claim_dir "$K")/state.json"
-  FIX_PR=""
-  if [ -f "$F_STATE" ]; then FIX_PR=$(claim_pr_number "$F_STATE" 2>/dev/null || true); fi
-  if [ -z "$FIX_PR" ]; then
-    FIX_PR_LIST=$(retry cr_list "$REPO_GH" number --head "factory/$K" --state open 2>/dev/null) || true
-    if printf '%s' "$FIX_PR_LIST" | jq -e 'type=="array"' >/dev/null 2>&1; then
-      if [ "$(printf '%s' "$FIX_PR_LIST" | jq 'length' 2>/dev/null)" = 1 ]; then
-        FIX_PR=$(printf '%s' "$FIX_PR_LIST" | jq -r '.[0].number')
-      fi
-    fi
-  fi
+  FIX_PR=$(fix_pr_number "$K" "$F_STATE" 2>/dev/null || true)
   START_PR=$FIX_PR
   SNAP_FILE="$TMP/$K-start-snapshot.$$.json"
   if [ -n "$START_PR" ]; then

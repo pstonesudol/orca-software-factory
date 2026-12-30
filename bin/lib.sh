@@ -475,6 +475,32 @@ claim_pr_number() { # FILE
   ' "$file" 2>/dev/null) || pr=""
   printf '%s\n' "$pr"
 }
+# fix_pr_number KEY FILE: the pull request a fix or root-cause step should use for KEY. Uses
+# .prNumber when digits, otherwise the single open pull request for branch factory/KEY when the
+# forge returns exactly one, and falls back to claim_pr_number when no single open pull request is
+# found or the lookup fails, so a new open pull request is never shadowed by a closed one recorded
+# in reviewRounds.pr.
+fix_pr_number() { # KEY FILE
+  local key=$1 file=$2 pr="" list rc count
+  if [ -f "$file" ]; then
+    pr=$(jq -r '
+      def digits: if type == "number" and . >= 0 and . == floor then tostring
+                  elif type == "string" and test("^[0-9]+$") then .
+                  else "" end;
+      (.prNumber // null) | digits' "$file" 2>/dev/null) || pr=""
+  fi
+  if [ -n "$pr" ]; then printf '%s\n' "$pr"; return 0; fi
+  list=$(retry cr_list "$REPO_GH" number --head "factory/$key" --state open 2>/dev/null); rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$list" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    count=$(printf '%s' "$list" | jq 'length' 2>/dev/null) || count=0
+    if [ "$count" = 1 ]; then
+      pr=$(printf '%s' "$list" | jq -r '.[0].number // empty' 2>/dev/null) || pr=""
+      if [[ "$pr" =~ ^[0-9]+$ ]]; then printf '%s\n' "$pr"; return 0; fi
+    fi
+  fi
+  if [ -f "$file" ]; then pr=$(claim_pr_number "$file" 2>/dev/null || true); fi
+  printf '%s\n' "$pr"
+}
 # early_owner_choice_stop FILE: 0 when the claim stopped on an owner choice or a finding that is not
 # converging below limits.maxReviewRounds while limits.autoExtraReviewRounds is above 0, so the owner
 # question and STOP line use neutral wording.

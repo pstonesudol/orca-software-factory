@@ -44,6 +44,7 @@ case "$*" in
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
   *"--json labels "*) printf '{"labels":[]}\n'; exit 0;;
+  "pr list "*) [ "${STUB_PR_LIST_FAIL:-0}" = 1 ] && exit 1; echo "${STUB_PR_LIST_JSON:-[]}"; exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
 esac
 exit 0
@@ -1198,6 +1199,21 @@ set_pr ENG-419 5
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-419 fix stub/a > "$T/run419.out" 2>&1 || rc=$?
 ok "DEV-818 F4: open findings recorded for another pull request do not make this round a review_finding" "[ $rc = 0 ] && jq -e '.fixRounds[0].cause==\"restart\"' '$F419' >/dev/null"
+
+new_claim ENG-421
+F421="$SFT/state/claims/test-app/ENG-421/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-421 reviewRounds '{"pr":4,"findings":[{"id":"F9","status":"open","blocking":true}]}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_PR_LIST_JSON='[{"number":5}]' STUB_UNRESOLVED_THREADS=1 "$SFT/bin/run.sh" ENG-421 fix stub/a > "$T/run421.out" 2>&1 || rc=$?
+ok "DEV-818 F8: run.sh uses the open pull request, not reviewRounds.pr, and records the round under it" "[ $rc = 0 ] && jq -e '.fixRounds[0].pr==5 and .fixRounds[0].cause==\"review_finding\" and .startInProgress==null' '$F421' >/dev/null && grep -q '^gh pr view 5 ' '$STUB_LOG' && ! grep -q '^gh pr view 4 ' '$STUB_LOG'"
+
+new_claim ENG-422
+F422="$SFT/state/claims/test-app/ENG-422/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-422 reviewRounds '{"pr":4,"findings":[]}'
+"$SFT/bin/claimctl.sh" set-json ENG-422 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"review_finding","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_PR_LIST_JSON='[{"number":5}]' STUB_UNRESOLVED_THREADS=1 WORKER_DISPATCH_ID=disp-rc-5 "$SFT/bin/run.sh" ENG-422 fix stub/a > "$T/run422.out" 2>&1 || rc=$?
+ok "DEV-818 F8: with two rounds recorded for the open pull request, run.sh starts root-cause for it instead of the earlier PR" "[ $rc = 8 ] && jq -e '.rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-5\" and .dispatchStage==\"root-cause\"' '$F422' >/dev/null"
 
 cp "$T/pol.before-818" "$SFT/intake-policy.json"
 

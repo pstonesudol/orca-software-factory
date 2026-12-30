@@ -180,15 +180,7 @@ Follow the changed approach in this note or say why not."
   ;;
  root-cause)
   CF="$(claim_dir "$K")/state.json"
-  RC_PR=""
-  [ -f "$CF" ] && RC_PR=$(claim_pr_number "$CF" 2>/dev/null || true)
-  if [ -z "$RC_PR" ]; then
-    RC_PR_LIST=$(retry cr_list "$REPO_GH" number --head "factory/$K" --state open 2>/dev/null); RC_PR_LIST_RC=$?
-    if [ $RC_PR_LIST_RC -eq 0 ] && printf '%s' "$RC_PR_LIST" | jq -e 'type=="array"' >/dev/null 2>&1; then
-      RC_PR_COUNT=$(printf '%s' "$RC_PR_LIST" | jq 'length')
-      [ "$RC_PR_COUNT" = 1 ] && RC_PR=$(printf '%s' "$RC_PR_LIST" | jq -r '.[0].number')
-    fi
-  fi
+  RC_PR=$(fix_pr_number "$K" "$CF" 2>/dev/null || true)
   RC_SNAP=""
   if [ -n "$RC_PR" ]; then
     RC_SNAP=$(fix_open_snapshot "$K" "$RC_PR" 2>/dev/null)

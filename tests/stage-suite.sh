@@ -231,6 +231,11 @@ claim_held ENG-57 '{"issue":"ENG-57","stage":"fix","reviewRounds":{"pr":67,"find
 RC57=$(STUB_PR_LIST_FAIL=1 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_EXPECT_PR_NUMBER=67 "$SF/bin/stage.sh" ENG-57 root-cause 2>"$T/err57"); rc=$?
 ok "root-cause stage reads the snapshot for reviewRounds.pr and lists only that pull request's rounds" "[ $rc = 0 ] && grep -q 'failed required checks: build' '$RC57' && grep -q 'round 1: cause failed_check' '$RC57' && ! grep -q 'round 2: cause review_finding' '$RC57'"
 
+echo "--- DEV-818 F8/F9: the root-cause stage uses the open pull request and hides another pull request's digest"
+claim_held ENG-59 '{"issue":"ENG-59","stage":"fix","reviewRounds":{"pr":67,"findings":[{"id":"F9","status":"open","blocking":true,"text":"finding from old PR 67","firstRound":1,"lastRound":1}],"rounds":[{"round":1,"verdict":"CHANGES_REQUESTED","head":"old","at":"2026-01-01T00:00:00Z","count":1,"blocking":1,"new":1,"repeated":0,"ids":["F9"]}]},"fixRounds":[{"pr":67,"cause":"failed_check","head":"old","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":68,"cause":"failed_check","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"},{"pr":68,"cause":"review_finding","head":"def456","dispatch":"d3","at":"2026-01-03T00:00:00Z"}]}'
+RC59=$(STUB_PR_LIST_JSON='[{"number":68}]' STUB_EXPECT_PR_NUMBER=68 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SF/bin/stage.sh" ENG-59 root-cause 2>"$T/err59"); rc=$?
+ok "root-cause stage reads the snapshot for the open pull request 68 and its own rounds" "[ $rc = 0 ] && grep -q 'failed required checks: build' '$RC59' && grep -q 'round 1: cause failed_check' '$RC59' && grep -q 'round 2: cause review_finding' '$RC59' && ! grep -q 'old PR 67' '$RC59' && ! grep -q 'finding from old PR 67' '$RC59'"
+
 echo "--- the review stage spec requires the worker-finish reply shape"
 REVIEW=$("$SF/bin/stage.sh" ENG-1 review 2>"$T/err"); rc=$?
 ok "stage.sh review: exit 0" "[ $rc = 0 ]"
