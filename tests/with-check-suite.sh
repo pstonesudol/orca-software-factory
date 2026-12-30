@@ -399,10 +399,19 @@ chmod +x "$T/bin/ps"
 group_check() { # PGID
   ( FACTORY_READONLY=1 FACTORY_SF="$SF" . "$D/bin/lib.sh"; _factory_check_group_gone "$1" )
 }
+group_check_eperm() { # PGID: kill -0 is refused for an unreaped zombie on macOS
+  ( FACTORY_READONLY=1 FACTORY_SF="$SF" . "$D/bin/lib.sh"
+    kill() { printf 'kill: %s: Operation not permitted\n' "$*" >&2; return 1; }
+    _factory_check_group_gone "$1" )
+}
 rc=0; group_check "$zgroup_pid" || rc=$?
 ok "zombie group: a live process group counts as alive" "[ '$rc' = 1 ]"
 rc=0; FAKE_PS_MODE=zombie FAKE_PS_PGID="$zgroup_pid" group_check "$zgroup_pid" || rc=$?
 ok "zombie group: a group whose only member is a zombie counts as gone" "[ '$rc' = 0 ]"
+rc=0; FAKE_PS_MODE=zombie FAKE_PS_PGID="$zgroup_pid" group_check_eperm "$zgroup_pid" || rc=$?
+ok "zombie group: an unreaped zombie whose kill -0 is refused counts as gone" "[ '$rc' = 0 ]"
+rc=0; FAKE_PS_MODE=mixed FAKE_PS_PGID="$zgroup_pid" group_check_eperm "$zgroup_pid" || rc=$?
+ok "zombie group: a live member counts as alive when kill -0 is refused" "[ '$rc' = 1 ]"
 rc=0; FAKE_PS_MODE=mixed FAKE_PS_PGID="$zgroup_pid" group_check "$zgroup_pid" || rc=$?
 ok "zombie group: a group with a live member counts as alive" "[ '$rc' = 1 ]"
 rc=0; FAKE_PS_MODE=fail FAKE_PS_PGID="$zgroup_pid" group_check "$zgroup_pid" || rc=$?

@@ -165,11 +165,12 @@ _factory_check_group_gone() { # PGID [LEADER_START]
     case "$err" in
       *"No such process"*|*"no such process"*) return 0;;
     esac
-    return 1
+    # On macOS kill -0 fails with "Operation not permitted" for a group whose only member is an
+    # unreaped zombie, so an unclear failure still needs the ps check below.
   fi
-  # kill -0 also succeeds for a zombie in the group. A group is gone only when ps succeeds and
-  # every member of that group has a zombie state. Live, missing, unreadable or unclear answers
-  # count as alive.
+  # kill -0 succeeds for zombies on Linux and can fail with "Operation not permitted" on macOS. A
+  # group is gone only when ps succeeds and every member of that group has a zombie state. Live,
+  # missing, unreadable or unclear answers count as alive.
   raw=$(LC_ALL=C ps -eo pgid=,stat= 2>/dev/null) || ps_rc=$?
   [ "$ps_rc" = 0 ] && [ -n "$raw" ] || return 1
   while IFS= read -r line; do
