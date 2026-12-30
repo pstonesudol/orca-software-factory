@@ -147,6 +147,8 @@ EOT
 fi
 cat >> "$F" <<EOT
 
+Local check rule: run every local check (test suites, lint, typecheck, shellcheck, actionlint, unit tests, builds used as a check and the policy test commands) as $SF/bin/with-check.sh -- <command>, with bash -c for a compound command; wrap each suite or shard on its own and never start several suites in parallel inside one wrapper; run e2e through $SF/bin/with-lock.sh e2e -- <command> only, which already takes a slot; a waiting for a free check slot line is not a hang: use a long timeout or a background run, and do not stop and restart it, because that loses its place.
+
 Rules: work only inside this worktree. Never write secrets anywhere. No em dashes in any text you write. Never push to $BASE_BRANCH, never merge, never touch other repos.
 EOT
 echo "$F"

@@ -542,7 +542,7 @@ printf '%s\n' "$UP_OUT" | sed '/^$/d'
 
 # ---- 6 and 7. Template tests, local checks, dry-run sweeps and prechecks ----
 run_checks() {
-  local f s p rc out
+  local f s p rc out log
   for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh "$TARGET"/shim/*; do
     [ -e "$f" ] || continue
     bash -n "$f" 2>/dev/null || { echo "install-fix: syntax error: $f" >&2; return 1; }
@@ -552,9 +552,10 @@ run_checks() {
     for s in "${suites[@]}"; do
       [ "$(basename "$s")" = "install-fix-suite.sh" ] && continue
       echo "install-fix: running $(basename "$s")"
-      if ! out=$(bash "$s" "$HERE" 2>&1); then
+      log="$WORK/suite-$(basename "$s").log"
+      if ! FACTORY_SF="$TARGET" "$HERE/bin/with-check.sh" -- bash -c 'env -u FACTORY_SF bash "$1" "$2" >"$3" 2>&1' _ "$s" "$HERE" "$log"; then
         echo "install-fix: test suite failed: $s" >&2
-        printf '%s\n' "$out" | tail -20 >&2
+        [ -f "$log" ] && tail -n 20 "$log" >&2
         return 1
       fi
     done

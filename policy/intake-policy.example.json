@@ -81,6 +81,7 @@
     "hours": "24/7",
     "maxRemediationAttempts": 3,
     "maxClashRounds": 10,
+    "maxConcurrentChecks": 4,
     "maxReviewRounds": 3,
     "autoExtraReviewRounds": 0,
     "stageTimeoutMinutes": 45,

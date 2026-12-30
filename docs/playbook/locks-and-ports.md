@@ -6,17 +6,27 @@ A lock older than its max age (default 90 minutes) is stale and is taken over.
 Names: claim-<slug>-<KEY> (one per ticket, held by every path that starts, relaunches, reviews, merges, finishes or releases a claim; if it is held, skip that ticket), start-<slug>-<KEY> (held by bin/run.sh while it starts a worker, so a worker start yields to a live install lock; if it is held, the start is busy), pr-<N> (held by whoever remediates or merges PR N; if it is held, do not touch that PR, report and move on), merge-queue-<slug> (one per repository, pass the logical name merge-queue to lock.sh with a project selected; one merge at a time within a repository while different repositories merge independently), e2e (see below), settings (held by bin/settings.sh for one settings change, with a 5 minute max age), install (held by bin/install-fix.sh for the whole install and refuses while any repository holds its merge-queue-<slug> lock or a legacy merge-queue lock, or a fresh settings lock; claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while it is held, and an acquire re-checks the install lock after creating its directory so it yields if an install started in between).
 A lock directory and a fresh claim directory are won by an exclusive token file created with noclobber right after mkdir, because on Linux the system mkdir can exit 0 for two processes creating the same directory at once; a failed token create returns 1 and removes nothing.
 bin/lock.sh acquire including both stale takeover paths, bin/claimctl.sh claim and lock, bin/idea-claim.sh and the bin/install-fix.sh fallback all use this rule.
+A lock taken by bin/lock.sh with records the holder pid, start time and process group in owner.json, and is taken over at once when that pid is dead and its process group is gone; a live holder keeps it, and a lock without holder fields keeps the 90 minute and ownerless rules.
+bin/lock.sh with prints a waiting line when it has to wait and on exit releases only a lock it still owns.
 Event and sweep chats must acquire pr-<N> before editing a PR title or body or pushing to its branch, and release it after.
 The merge queue registry at state/merge-queue/ is state, not a lock: one JSON file per waiting pull request plus the shared turns log (state/merge-queue/turns) and shared wake marker.
 Entries carry their repo and selection only considers entries for the repository running the merge, while an entry with no repo counts as a peer of every repository.
 Each turn line also carries repo and only turns from the same repository count toward pass-overs.
 It only advises which waiter should try state/locks/merge-queue-<slug> next in its repository, never grants a merge and never blocks an install; every waiter still holds its pr-<N> lock, which is what bin/install-fix.sh checks.
 
+## Local check queue (state/checks)
+Rule: run every local check (test suites, lint, typecheck, shellcheck, actionlint, unit tests, builds used as a check and the policy test commands) as bin/with-check.sh -- <command>, with bash -c for a compound command.
+bin/with-check.sh keeps one ticket file per run under state/checks in arrival order and starts a run only when the live tickets ahead are below limits.maxConcurrentChecks (default 4) and no live ticket ahead has the same --exclusive name.
+Each suite or shard is wrapped on its own, and several suites must never start in parallel inside one wrapper.
+A waiting run prints its position in the queue and the limit, repeats that line about every 60 seconds, and prints one line when it starts.
+A ticket is removed only when its runner is dead and its child process group, if recorded, is gone, so a killed runner whose tests still run keeps its place.
+A waiting for a free check slot line is not a hang: use a long timeout or a background run and do not stop and restart it, because that loses its place.
+Unit tests, lint and typecheck take a place in this queue too; a later non-e2e check can pass an e2e run that is only waiting for its exclusive place.
+Workers get this rule in their spec.
+
 ## E2E ports
 Parallel worktrees collide when an e2e config uses fixed ports or a dev server allows only one instance per checkout.
-Rule: run e2e one at a time, always through bin/with-lock.sh e2e -- <command>.
-Workers get this rule in their spec.
-Unit tests, lint and typecheck need no lock.
+Rule: run e2e one at a time, always through bin/with-lock.sh e2e -- <command>, which takes the single exclusive e2e place in the shared check queue before it runs the command.
 
 ## Docker checks
 A hung Docker daemon makes `docker info` block forever: two QA workers waited on it during DEV-544 until the watchdog released the claim 49 minutes later.

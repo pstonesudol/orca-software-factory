@@ -82,7 +82,7 @@ is_stage_list() {
 # policy omits). Any other key under limits or reconciliation is never printed by name (F1).
 policy_known_limit() {
   case "$1" in
-    limits.autoExtraReviewRounds|limits.ciWaitMaxMinutes|limits.hours|limits.maxClashRounds|limits.maxConcurrentImplementations|limits.maxHeldClaims|\
+    limits.autoExtraReviewRounds|limits.ciWaitMaxMinutes|limits.hours|limits.maxClashRounds|limits.maxConcurrentChecks|limits.maxConcurrentImplementations|limits.maxHeldClaims|\
     limits.maxRemediationAttempts|limits.maxReviewRounds|limits.stageTimeoutMinutes|\
     limits.workerHardCapMinutes|limits.workerSilenceMinutes|\
     reconciliation.healthEveryMinutes|reconciliation.intakeEveryMinutes) return 0;;

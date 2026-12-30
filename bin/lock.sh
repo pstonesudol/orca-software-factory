@@ -32,10 +32,23 @@ LEGACY_MERGE_DIR="$LOCKS/merge-queue"
 ACQUIRE_GRACE_SEC=${ACQUIRE_GRACE_SEC:-10}
 # Write owner.json via a temp file in the same directory and mv it into place, so a
 # concurrent reader only ever sees it missing or complete, never truncated/empty.
-write_owner() { # DIR OWNER
+# Locks taken by lock.sh with also record the holder pid, start time and process group.
+write_owner() { # DIR OWNER [PID START PGID GROUP_START]
   local tmp; tmp=$(mktemp "$1/owner.json.XXXXXX") || return 1
-  echo "{\"owner\":\"$2\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$tmp"
+  if [ "$#" -ge 5 ]; then
+    if ! jq -nc --arg owner "$2" --arg since "$(date -u +%FT%TZ)" --argjson holderPid "$3" \
+      --arg holderStart "$4" --argjson holderPgid "$5" --arg groupStart "${6:-}" \
+      '{owner:$owner,since:$since,holderPid:$holderPid,holderStart:$holderStart,holderPgid:$holderPgid}
+       + (if $groupStart != "" then {groupStart:$groupStart} else {} end)' > "$tmp"; then
+      rm -f "$tmp"; return 1
+    fi
+  else
+    echo "{\"owner\":\"$2\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$tmp"
+  fi
   mv -f "$tmp" "$1/owner.json"
+}
+lock_write_owner() { # DIR OWNER [PID START PGID GROUP_START]
+  if [ -n "${3:-}" ]; then write_owner "$1" "$2" "$3" "$4" "$5" "${6:-}"; else write_owner "$1" "$2"; fi
 }
 # acquire creates the directory before writing owner.json, so a directory without owner.json,
 # or with an owner.json whose since is empty or unparsable JSON (the write landed but the content
@@ -58,13 +71,22 @@ dir_mtime_age_min() { # DIR
 }
 # lock_check DIR MAX_AGE_MIN: classify a lock directory with the same rules as show. Returns 0 when held and
 # fresh, 2 when stale (LOCK_CHECK_AGE minutes old, by owner since or by directory mtime), 3 when ownerless
-# after the grace period, and 1 when the directory is absent. acquire and show both call this, so they never
-# disagree on whether a lock, including one whose since cannot be parsed, is held or stale.
+# after the grace period, 4 when a lock.sh with holder pid is dead and its process group is gone, and 1 when
+# the directory is absent. acquire and show both call this, so they never disagree on whether a lock, including
+# one whose since cannot be parsed, is held or stale.
 lock_check() { # DIR MAX_AGE_MIN
-  local d=$1 max=${2:-90} since epoch age
+  local d=$1 max=${2:-90} since epoch age hp hg hs gs
   LOCK_CHECK_AGE=""
   [ -d "$d" ] || return 1
   if [ -f "$d/owner.json" ]; then
+    hp=$(jq -r 'if (.holderPid|type)=="number" and .holderPid==(.holderPid|floor) and .holderPid>0 then (.holderPid|tostring) elif (.pid|type)=="number" and .pid==(.pid|floor) and .pid>0 then (.pid|tostring) else empty end' "$d/owner.json" 2>/dev/null)
+    hg=$(jq -r 'if (.holderPgid|type)=="number" and .holderPgid==(.holderPgid|floor) and .holderPgid>0 then (.holderPgid|tostring) elif (.pgid|type)=="number" and .pgid==(.pgid|floor) and .pgid>0 then (.pgid|tostring) else empty end' "$d/owner.json" 2>/dev/null)
+    if [ -n "$hp" ] && [ -n "$hg" ]; then
+      hs=$(jq -r 'if (.holderStart|type)=="string" then .holderStart elif (.start|type)=="string" then .start else "" end' "$d/owner.json" 2>/dev/null)
+      gs=$(jq -r 'if (.groupStart|type)=="string" then .groupStart else "" end' "$d/owner.json" 2>/dev/null)
+      if [ -z "$gs" ] && [ "$hp" = "$hg" ]; then gs=$hs; fi
+      if _factory_check_pid_dead "$hp" "$hs" && _factory_check_group_gone "$hg" "$gs"; then return 4; fi
+    fi
     since=$(jq -r .since "$d/owner.json" 2>/dev/null)
     if [ -n "$since" ] && [ "$since" != null ]; then
       if epoch=$(iso_to_epoch "$since" 2>/dev/null); then
@@ -96,8 +118,9 @@ blocked_by_install() { # NAME
   LOCK_DIR=$(lock_dir install)
   show install >/dev/null 2>&1
 }
-acquire() { # NAME OWNER MAXAGE
+acquire() { # NAME OWNER MAXAGE [HOLDER_PID HOLDER_START HOLDER_PGID [GROUP_START]]
   local d="$LOCK_DIR" max=${3:-90} name="$1" owner="$2"
+  local hp=${4:-} hs=${5:-} hg=${6:-} gs=${7:-}
   blocked_by_install "$name" && return 1
   if [ "$name" = merge-queue ]; then
     lock_check "$LEGACY_MERGE_DIR" "$max"
@@ -105,10 +128,11 @@ acquire() { # NAME OWNER MAXAGE
       0) return 1;;
       2) rm -rf "$LEGACY_MERGE_DIR"; log "" lock "stale lock merge-queue (age ${LOCK_CHECK_AGE}m) taken over by $owner";;
       3) rm -rf "$LEGACY_MERGE_DIR"; log "" lock "stale ownerless lock merge-queue taken over by $owner";;
+      4) rm -rf "$LEGACY_MERGE_DIR"; log "" lock "dead lock merge-queue: holder was dead, taken over by $owner";;
     esac
   fi
   if mkdir_lock "$d"; then
-    write_owner "$d" "$owner" || return 1
+    lock_write_owner "$d" "$owner" "$hp" "$hs" "$hg" "$gs" || return 1
   else
     # Classify the existing directory with the same lock_check show() uses, so acquire never
     # disagrees with it, including an owner.json whose since cannot be parsed (judged by the
@@ -117,9 +141,11 @@ acquire() { # NAME OWNER MAXAGE
     case $? in
       0) return 1;;
       2) rm -rf "$d"; log "" lock "stale lock $name (age ${LOCK_CHECK_AGE}m) taken over by $owner"
-         mkdir_lock "$d" && write_owner "$d" "$owner" || return 1;;
+         mkdir_lock "$d" && lock_write_owner "$d" "$owner" "$hp" "$hs" "$hg" "$gs" || return 1;;
+      4) rm -rf "$d"; log "" lock "dead lock $name: holder was dead, taken over by $owner"
+         mkdir_lock "$d" && lock_write_owner "$d" "$owner" "$hp" "$hs" "$hg" "$gs" || return 1;;
       *) rm -rf "$d"; log "" lock "stale ownerless lock $name taken over by $owner"
-         mkdir_lock "$d" && write_owner "$d" "$owner" || return 1;;
+         mkdir_lock "$d" && lock_write_owner "$d" "$owner" "$hp" "$hs" "$hg" "$gs" || return 1;;
     esac
   fi
   # An install may have taken the install lock while this lock was being created. Yield to it and remove only
@@ -165,8 +191,19 @@ case $1 in
  show) show "$2" "$3";;
  show-dir) show "$2" "$3";;
  with) NAME=$2; WAIT=$3; shift 4
+   HOLDER_START=$(_factory_process_start "$$")
+   HOLDER_PGID=$(LC_ALL=C ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
+   _factory_running_pid_plain "$HOLDER_PGID" || HOLDER_PGID=$$
+   GROUP_START=$(_factory_process_start "$HOLDER_PGID")
    end=$(( $(now_epoch) + WAIT*60 ))
-   until acquire "$NAME" "pid$$" 90; do [ "$(now_epoch)" -ge "$end" ] && { echo "lock $NAME wait timeout" >&2; exit 75; }; sleep 15; done
-   trap 'rm -rf "$LOCK_DIR"' EXIT
+   WAITED=0
+   WAIT_SLEEP="${FACTORY_LOCK_WAIT_SLEEP:-1}"
+   case "$WAIT_SLEEP" in ''|*[!0-9.]*) WAIT_SLEEP=1;; esac
+   until acquire "$NAME" "pid$$" 90 "$$" "$HOLDER_START" "$HOLDER_PGID" "$GROUP_START"; do
+     [ "$(now_epoch)" -ge "$end" ] && { echo "lock $NAME wait timeout" >&2; exit 75; }
+     if [ "$WAITED" = 0 ]; then echo "lock: waiting for $NAME" >&2; WAITED=1; fi
+     sleep "$WAIT_SLEEP"
+   done
+   trap 'release "$NAME" "pid$$" || true' EXIT
    "$@";;
 esac
