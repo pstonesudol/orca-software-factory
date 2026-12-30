@@ -79,7 +79,7 @@ release_needs_human() { # KEY REASON
 # decision, adopted or already on the claim, empty when there is none), 1 to keep the claim (already printed and
 # logged), 2 to release it now (GATE_REASON already set).
 resolve_start_mark() { # K F STAGE IDLE_AGE DRY
-  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0 RECORDED_D
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_RELEASE_REASON MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0 RECORDED_D
   GATE_REASON=
   RESOLVED_PROBED=0
   RESOLVED_PROBED_D=""
@@ -103,8 +103,12 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY
         if [ "$DRY" = 1 ]; then
           echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
         else
+          MARK_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F" 2>/dev/null) || MARK_RELEASE_REASON=""
           apply_fix_start_update "$K" "$MARK_STAGE" "$RESOLVED_D"
           "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$RESOLVED_D" >/dev/null 2>&1 || true
+          if [ "$MARK_STAGE" = root-cause ] && [ -n "$MARK_RELEASE_REASON" ]; then
+            "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$MARK_RELEASE_REASON" >/dev/null 2>&1 || true
+          fi
           log "$K" watchdog "adopted live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
           echo "adopted $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
         fi
