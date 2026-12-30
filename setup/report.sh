@@ -82,7 +82,7 @@ is_stage_list() {
 # policy omits). Any other key under limits or reconciliation is never printed by name (F1).
 policy_known_limit() {
   case "$1" in
-    limits.autoExtraReviewRounds|limits.ciWaitMaxMinutes|limits.hours|limits.maxClashRounds|limits.maxConcurrentImplementations|limits.maxHeldClaims|\
+    limits.autoExtraReviewRounds|limits.ciWaitMaxMinutes|limits.hours|limits.maxClashRounds|limits.maxContextTokens|limits.maxConcurrentImplementations|limits.maxHeldClaims|\
     limits.maxRemediationAttempts|limits.maxReviewRounds|limits.stageTimeoutMinutes|\
     limits.workerHardCapMinutes|limits.workerSilenceMinutes|\
     reconciliation.healthEveryMinutes|reconciliation.intakeEveryMinutes) return 0;;
@@ -284,7 +284,7 @@ for f in "$HERE"/../ofs/stages/*.md; do
   case " $STAGE_VOCAB " in *" $b "*) ;; *) STAGE_VOCAB="$STAGE_VOCAB $b";; esac
 done
 if [ -z "$STAGE_VOCAB" ]; then STAGE_VOCAB=" architect claim code-review develop escalate finish idea-claim idea-criteria idea-design idea-post idea-split install-fix merge-gate open-pr qa remediate spec-check triage"; fi
-for extra_stage in spec claimed awaiting-approval merge-queue merging ci-wait review fix dev score; do
+for extra_stage in spec claimed awaiting-approval merge-queue merging ci-wait review fix dev score root-cause; do
   case " $STAGE_VOCAB " in *" $extra_stage "*) ;; *) STAGE_VOCAB="$STAGE_VOCAB $extra_stage";; esac
 done
 STAGE_VOCAB="${STAGE_VOCAB# }"

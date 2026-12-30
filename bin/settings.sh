@@ -12,7 +12,7 @@ export FACTORY_DEFER_PROJECT
 # never inherit record-only: keep this variable unexported even when the parent exported it.
 FACTORY_RUNNING_RECORD=record-only
 export -n FACTORY_RUNNING_RECORD 2>/dev/null || true
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 CHECK="$HERE/validate-policy.sh"
 TMPFILE=""
