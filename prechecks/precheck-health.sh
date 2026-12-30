@@ -290,11 +290,11 @@ while IFS= read -r FACTORY_PROJECT; do
     PR_NEEDS_HUMAN=0
     if printf '%s\n' "$LABELS" | grep -qx 'needs-human'; then PR_NEEDS_HUMAN=1; fi
     KEY=${BR#factory/}
-    [ -n "$KEY" ] || wake "orphan-pr $NUM"
+    [ -n "$KEY" ] || wake "orphan-pr $NUM $REPO project=$FACTORY_PROJECT"
     if ! has_claim "$KEY"; then
       # A needs-human pull request the factory does not own is kept skipped as before, never treated as orphaned.
       if [ "$PR_NEEDS_HUMAN" = 1 ]; then i=$((i+1)); continue; fi
-      wake "orphan-pr $NUM"
+      wake "orphan-pr $NUM $REPO project=$FACTORY_PROJECT"
     fi
     CS=$(claim_effective_state "$KEY" || true)
     CSTAGE=""
@@ -397,7 +397,7 @@ while IFS= read -r FACTORY_PROJECT; do
         case "$TICKET_STATE" in
           Done|Canceled) i=$((i+1)); continue;;
         esac
-        wake "pending-label-removal $NUM"
+        wake "pending-label-removal $NUM $REPO project=$FACTORY_PROJECT"
       fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
@@ -421,7 +421,7 @@ while IFS= read -r FACTORY_PROJECT; do
     case "$MERGEABLE" in
       conflict)
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        wake "pr-conflict $NUM";;
+        wake "pr-conflict $NUM $REPO project=$FACTORY_PROJECT";;
       unknown)
         # A factory-parked needs-human pull request that is only behind or of unknown merge state has no blocker
         # bin/remediate.sh acts on, so keep checking its other blockers instead of waking every sweep.
@@ -429,7 +429,7 @@ while IFS= read -r FACTORY_PROJECT; do
           :
         else
           if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-          wake "pr-mergeable-unknown $NUM"
+          wake "pr-mergeable-unknown $NUM $REPO project=$FACTORY_PROJECT"
         fi;;
       # A pull request that is only behind its base is not a blocker on its own: keep checking other blockers and
       # stay quiet when it is otherwise healthy (DEV-593).
@@ -441,7 +441,7 @@ while IFS= read -r FACTORY_PROJECT; do
     if [ "$FORGE" = gitlab ] && [ $RC -eq "${FG_CHECKS_FATAL:-3}" ]; then
       if [ "$PR_NEEDS_HUMAN" != 1 ]; then
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        wake "pr-checks-fatal $NUM"
+        wake "pr-checks-fatal $NUM $REPO project=$FACTORY_PROJECT"
       fi
     else
       [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
@@ -463,7 +463,7 @@ while IFS= read -r FACTORY_PROJECT; do
       # pull request keeps checking its other blockers instead of waking on CI alone.
       if [ "$PR_NEEDS_HUMAN" != 1 ]; then
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        wake "pr-ci-fail $NUM"
+        wake "pr-ci-fail $NUM $REPO project=$FACTORY_PROJECT"
       fi
     fi
     THREADS=$(cr_unresolved_threads "$REPO" "$NUM" 2>"$ERRF"); RC=$?
@@ -472,7 +472,7 @@ while IFS= read -r FACTORY_PROJECT; do
     case "$THREADS" in ''|*[!0-9]*) err "cannot parse unresolved thread count for $REPO#$NUM: $THREADS";; esac
     if [ "$THREADS" -gt 0 ]; then
       if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-      wake "pr-threads $NUM"
+      wake "pr-threads $NUM $REPO project=$FACTORY_PROJECT"
     fi
     # A fixable change-requested review (from anyone other than the factory account) must wake the sweep even when
     # checks pass, there are no unresolved threads and the awaiting-merge-approval label suppresses the old-head wake.

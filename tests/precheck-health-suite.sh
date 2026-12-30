@@ -967,10 +967,12 @@ ok "an unreadable pending removal target stays quiet and leaves the record untou
 healthy; claims_reset
 run
 ok "factory pull request with no claim directory exits 0 (orphaned claim)" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "an orphaned pull request decision names the repository and project" "grep -q 'orphan-pr 7 acme/test-app project=Test App' '$T/out'"
 
 healthy
 run STUB_PR_LIST_JSON="$(factory_pr '[]' conflict)"
 ok "mergeable conflict exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+ok "a conflict decision names the repository and project" "grep -q 'pr-conflict 7 acme/test-app project=Test App' '$T/out'"
 
 healthy
 run STUB_PR_LIST_JSON="$(factory_pr '[]' behind)"
