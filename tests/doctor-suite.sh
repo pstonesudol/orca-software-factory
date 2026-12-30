@@ -36,6 +36,7 @@ case "$1 $2 $3" in
   "linear team states") echo '{"result":{"states":[{"name":"Todo"},{"name":"In Progress"},{"name":"Done"}]}}'; exit 0;;
   "repo list "*) echo "id1  test-app  $STUB_CO"; exit 0;;
   "bot list "*|"bot list") for b in "Factory Lead" Architect "Spec Validator" Developer "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation" Installer; do [ "$STUB_BOTS_MISSING" = 1 ] && [ "$b" = Developer ] && continue; case "$b" in *" "*) echo "\"bot:$b\" (opencode)  id address: bot:0000";; *) echo "bot:$b (opencode)  id address: bot:0000";; esac; echo "  For: x"; echo; done; exit 0;;
+  "automations list --json") if [ -n "${STUB_AUTOS_JSON:-}" ]; then printf '%s\n' "$STUB_AUTOS_JSON"; exit 0; fi; echo "id  Factory intake sweep"; echo "id  Factory health sweep"; echo "id  Factory idea sweep"; exit 0;;
   "automations list "*|"automations list") echo "id  Factory intake sweep"; echo "id  Factory health sweep"; echo "id  Factory idea sweep"; exit 0;;
 esac
 echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"; exit 99
@@ -569,5 +570,33 @@ dd if=/dev/zero of="$MEM_BOT/MEMORY.md" bs=20481 count=1 2>/dev/null
 S2=$(snap); rc=$(doc --offline)
 ok "an invalid bot.json does not hide an over-limit WARN line and doctor still exits 0" "[ $rc = 0 ] && grep -q '^WARN  Factory Lead memory is over the 20 KB limit: 20481 bytes in .*factory-lead-test/MEMORY.md' '$T/log/doc.out' && grep -q '^WARN  memory-size: warning: invalid bot file: .*broken-bot/bot.json' '$T/log/doc.out' && ! grep -q '^FAIL' '$T/log/doc.out' && [ \"\$(snap)\" = '$S2' ]"
 rm -rf "$MEM_BOT" "$BROKEN_BOT"
+
+echo "--- DEV-816: doctor requires the script-first sweep scripts and names a sweep still on an old precheck"
+autos_json() { # PRECHECK_FOR_INTAKE
+  jq -nc --arg sf "$HOME/.orca/software-factory" --arg intake "$1" '{ok:true,result:{automations:[
+    {name:"Factory intake sweep",precheck:{command:$intake}},
+    {name:"Factory health sweep",precheck:{command:($sf + "/bin/sweep.sh health")}},
+    {name:"Factory idea sweep",precheck:{command:($sf + "/bin/sweep.sh ideas")}},
+    {name:"Factory approval sweep",precheck:{command:($sf + "/bin/sweep.sh approvals")}},
+    {name:"Factory score summary",precheck:{command:($sf + "/bin/sweep.sh score-summary")}}]}}'
+}
+export STUB_AUTOS_JSON; STUB_AUTOS_JSON=$(autos_json "$HOME/.orca/software-factory/bin/sweep.sh intake")
+rc=$(doc)
+ok "doctor passes every new sweep script" "for f in sweep eligible intake-start handoffs sweep-report; do grep -q \"PASS  bin/\$f.sh exists\" '$T/log/doc.out' || exit 1; done"
+ok "doctor passes when every scheduled sweep uses bin/sweep.sh" "grep -q 'PASS  every scheduled sweep uses bin/sweep.sh' '$T/log/doc.out' && grep -q 'PASS  the three scheduled sweeps exist' '$T/log/doc.out' && ! grep -q 'old precheck' '$T/log/doc.out'"
+ok "doctor reads the automations with a read-only call only" "grep -q '^orca automations list --json' '$STUB_LOG' && ! grep -q '^orca automations \(create\|edit\|remove\|delete\)' '$STUB_LOG' && [ ! -e '$STUB_LOG.bad' ]"
+STUB_AUTOS_JSON=$(autos_json "$HOME/.orca/software-factory/precheck-intake.sh")
+rc=$(doc)
+ok "doctor warns, and does not fail, when a scheduled sweep still uses an old precheck and names the fix" "grep -q 'WARN  scheduled sweeps still use an old precheck: \[Factory intake sweep:.*precheck-intake.sh\]' '$T/log/doc.out' && grep -q 'automations/README.md' '$T/log/doc.out' && ! grep -q 'Factory health sweep:' '$T/log/doc.out'"
+STUB_AUTOS_JSON=$(jq -nc '{ok:true,result:{automations:[{name:"Factory intake sweep"},{name:"Factory health sweep",precheck:null},{name:"Factory idea sweep",precheck:"x"}]}}')
+rc=$(doc)
+ok "doctor names a scheduled sweep with no precheck at all" "grep -q 'WARN  scheduled sweeps still use an old precheck: \[Factory intake sweep:none\] \[Factory health sweep:none\] \[Factory idea sweep:x\]' '$T/log/doc.out'"
+unset STUB_AUTOS_JSON
+rc=$(doc)
+ok "doctor with an Orca that prints no JSON list still finds the three sweeps and says the prechecks could not be read" "grep -q 'PASS  the three scheduled sweeps exist' '$T/log/doc.out' && grep -q 'could not read the precheck commands of the scheduled sweeps' '$T/log/doc.out'"
+mv "$HOME/.orca/software-factory/bin/sweep.sh" "$T/sweep.sh.keep"
+rc=$(doc)
+ok "doctor fails when bin/sweep.sh is missing" "[ $rc != 0 ] && grep -q 'FAIL  bin/sweep.sh is missing' '$T/log/doc.out'"
+mv "$T/sweep.sh.keep" "$HOME/.orca/software-factory/bin/sweep.sh"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
