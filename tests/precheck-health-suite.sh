@@ -150,7 +150,15 @@ healthy() { # green, clean, thread free, recent head and a claim directory that 
   STUB_PR_LIST_JSON=$(factory_pr '[]' clean)
 }
 now() { date -u +%FT%TZ; }
-run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-health.sh" > "$T/out" 2> "$T/err" || rc=$?; }
+run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-health.sh" > "$T/out" 2> "$T/err" || rc=$?; wake_shape; }
+# DEV-816: an exit 0 must print one wake reason on stdout, and any other exit must print nothing there.
+WAKES=0; WAKE_BAD=""
+wake_shape() {
+  if [ "$rc" = 0 ]; then
+    WAKES=$((WAKES+1))
+    if [ "$(grep -c . "$T/out")" != 1 ]; then WAKE_BAD="$WAKE_BAD [exit 0 without exactly one reason line, run $WAKES]"; fi
+  elif [ -s "$T/out" ]; then WAKE_BAD="$WAKE_BAD [exit $rc printed on stdout: $(head -n 1 "$T/out")]"; fi
+}
 
 defaults
 run
@@ -1254,5 +1262,7 @@ ok "gitlab CI switched off (cr_checks exit 3) wakes the sweep instead of exiting
 gl_healthy
 run STUB_GL_JOBS_FAIL=1
 ok "transient gitlab checks read failure still exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err'"
+
+ok "every exit 0 in this suite printed exactly one wake reason and no other exit printed on stdout (DEV-816)" "[ \"\$WAKES\" -gt 5 ] && [ -z \"\$WAKE_BAD\" ] || { echo \"\$WAKE_BAD\"; false; }"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -67,7 +67,15 @@ parked_issue() {
   printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapIssue":"ENG-2","overlapFiles":"bin/merge.sh"}' > "$SF/state/claims/test-app/ENG-1/state.json"
   printf '%s\n' '{"issue":"ENG-2","repo":"acme/test-app","stage":"dev"}' > "$SF/state/claims/test-app/ENG-2/state.json"
 }
-run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-intake.sh" > "$T/out" 2> "$T/err" || rc=$?; }
+run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-intake.sh" > "$T/out" 2> "$T/err" || rc=$?; wake_shape; }
+# DEV-816: an exit 0 must print one wake reason on stdout, and any other exit must print nothing there.
+WAKES=0; WAKE_BAD=""
+wake_shape() {
+  if [ "$rc" = 0 ]; then
+    WAKES=$((WAKES+1))
+    if [ "$(grep -c . "$T/out")" != 1 ]; then WAKE_BAD="$WAKE_BAD [exit 0 without exactly one reason line, run $WAKES]"; fi
+  elif [ -s "$T/out" ]; then WAKE_BAD="$WAKE_BAD [exit $rc printed on stdout: $(head -n 1 "$T/out")]"; fi
+}
 
 defaults; awaiting
 run
@@ -392,5 +400,12 @@ rm -f "$SF/state/intake-pause.json"; mkdir "$SF/state/intake-pause.json"
 run
 ok "unreadable pause state exits 2 and makes no orca call" "[ $rc = 2 ] && grep -q 'cannot read intake pause state' '$T/err' && ! grep -q '^orca ' '$STUB_LOG'"
 rmdir "$SF/state/intake-pause.json"
+
+# DEV-816: bin/sweep.sh reads the wake reason, so every exit 0 prints one and a quiet or failed run prints none.
+defaults; awaiting
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "an approved awaiting claim prints the reason with its ticket and pull request" "[ $rc = 0 ] && grep -qx 'awaiting-approval ENG-1 [0-9][0-9]*' '$T/out' && [ \$(wc -l < '$T/out' | tr -d ' ') = 1 ]"
+
+ok "every exit 0 in this suite printed exactly one wake reason and no other exit printed on stdout (DEV-816)" "[ \"\$WAKES\" -gt 5 ] && [ -z \"\$WAKE_BAD\" ] || { echo \"\$WAKE_BAD\"; false; }"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

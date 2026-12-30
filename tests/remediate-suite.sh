@@ -3141,4 +3141,17 @@ rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HANDOVER_MAP="dis
 ok "F5 handed-on fix: latest dispatch disp-2 finished before the review, so it restarts the fix" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && grep -q 'unaddressed factory review findings' '$T/log/out'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-816: a script-started worker waiting for a session handoff gets no fix round"
+claim fix 1
+jq '.dispatchId="disp-lead" | .leadPending="disp-lead"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/lead.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "handoff waiting: remediate exits 0, prints the skip and starts no fix worker" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: script-started worker disp-lead is waiting for a session handoff' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "handoff waiting: no round is charged, no label or comment is written and the claim is unchanged" "cmp -s '$F' '$T/lead.before' && grep -q 'no round charged' '$SFT/logs/factory.jsonl' && ! grep -q 'linear comment add\|linear label add\|pr comment\|add-label' '$STUB_LOG'"
+ok "handoff waiting: the claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run_dry)
+ok "handoff waiting: a dry run prints the same skip and writes nothing" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: script-started worker disp-lead is waiting for a session handoff' '$T/log/out' && cmp -s '$F' '$T/lead.before'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
