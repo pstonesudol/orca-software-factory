@@ -4,8 +4,10 @@
 # limits.maxConcurrentChecks (default 4), keeps arrival order, prints waiting lines with the
 # queue position and limit, and removes a ticket only when its runner is dead and its recorded
 # child process group is gone. A ticket marked starting before the fork is kept alive for a few
-# seconds while its child records its group. A nested call inside a live ticket in the same queue
-# directory runs directly so it never waits for a second slot.
+# seconds while the runner records its child's group, and the child waits for the ticket to be
+# recorded before it executes so a reclaimed ticket can never run an unrecorded child. A nested
+# call inside a live ticket in the same queue directory runs directly so it never waits for a
+# second slot.
 main() {
 CALLER_PATH=$PATH
 CALLER_READONLY_SET=0
@@ -33,6 +35,7 @@ done
 CHECKS_DIR="$SF/state/checks"
 TICKET=""
 CHILD_PID=""
+RUNNER_PID=$$
 RUNNER_START=$(_factory_process_start "$$")
 
 restore_caller_env() {
@@ -112,15 +115,17 @@ ticket_exclusive() {
 
 record_child() { # PGID
   local pgid=$1 start tmp
-  [ -n "${TICKET:-}" ] && [ -f "$TICKET" ] || return 0
-  _factory_running_pid_plain "$pgid" || return 0
+  [ -n "${TICKET:-}" ] && [ -f "$TICKET" ] || return 1
+  _factory_running_pid_plain "$pgid" || return 1
   start=$(_factory_process_start "$pgid")
-  tmp=$(mktemp "$CHECKS_DIR/.child.XXXXXX" 2>/dev/null) || return 0
-  if jq --argjson childPgid "$pgid" --arg childStart "$start" '.childPgid=$childPgid | .childStart=$childStart | del(.startingAt)' "$TICKET" > "$tmp" 2>/dev/null; then
-    mv -f "$tmp" "$TICKET" 2>/dev/null || rm -f "$tmp"
+  tmp=$(mktemp "$CHECKS_DIR/.child.XXXXXX" 2>/dev/null) || return 1
+  if jq --argjson childPgid "$pgid" --arg childStart "$start" '.childPgid=$childPgid | .childStart=$childStart | del(.startingAt)' "$TICKET" > "$tmp" 2>/dev/null && [ -f "$TICKET" ]; then
+    if ! mv -f "$tmp" "$TICKET" 2>/dev/null; then rm -f "$tmp"; return 1; fi
   else
     rm -f "$tmp"
+    return 1
   fi
+  return 0
 }
 mark_starting() {
   local tmp
@@ -277,35 +282,53 @@ while :; do
   sleep "$POLL"
 done
 
+START_STAMP="$TICKET.go"
+rm -f "$START_STAMP" 2>/dev/null || true
+start_check_child() {
+  local n=1 live
+  trap - TERM INT HUP
+  while [ ! -e "$START_STAMP" ]; do
+    if ! kill -0 "$RUNNER_PID" 2>/dev/null; then exit 1; fi
+    if [ "$n" = 0 ] && [ -n "$RUNNER_START" ]; then
+      live=$(_factory_process_start "$RUNNER_PID" 2>/dev/null) || live=""
+      if [ -n "$live" ] && [ "$live" != "$RUNNER_START" ]; then exit 1; fi
+    fi
+    n=$(( (n + 1) % 10 ))
+    sleep 0.05
+  done
+  rm -f "$START_STAMP" 2>/dev/null || true
+  [ -f "$TICKET" ] || exit 1
+  restore_caller_env
+  exec "$@"
+}
 mark_starting
 if [ -t 0 ]; then
   set -m
-  (
-    trap - TERM INT HUP
-    pgid=$(exec sh -c 'echo $PPID')
-    record_child "$pgid"
-    restore_caller_env
-    exec "$@"
-  ) </dev/null &
+  start_check_child "$@" </dev/null &
   CHILD_PID=$!
   set +m
 else
   set -m
-  (
-    trap - TERM INT HUP
-    pgid=$(exec sh -c 'echo $PPID')
-    record_child "$pgid"
-    restore_caller_env
-    exec "$@"
-  ) &
+  start_check_child "$@" &
   CHILD_PID=$!
   set +m
+fi
+CHILD_GROUP=$(LC_ALL=C ps -o pgid= -p "$CHILD_PID" 2>/dev/null | tr -d '[:space:]')
+_factory_running_pid_plain "$CHILD_GROUP" || CHILD_GROUP=$CHILD_PID
+if ! record_child "$CHILD_GROUP" || ! : > "$START_STAMP" 2>/dev/null; then
+  kill -KILL -- -"$CHILD_GROUP" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
+  wait "$CHILD_PID" 2>/dev/null || true
+  CHILD_PID=""
+  rm -f "$TICKET" "$START_STAMP" 2>/dev/null || true
+  TICKET=""
+  echo "with-check: could not record the check child in $CHECKS_DIR" >&2
+  exit 1
 fi
 
 rc=0
 wait "$CHILD_PID" || rc=$?
 CHILD_PID=""
-rm -f "$TICKET" 2>/dev/null || true
+rm -f "$TICKET" "$START_STAMP" 2>/dev/null || true
 TICKET=""
 exit "$rc"
 }

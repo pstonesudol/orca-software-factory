@@ -313,6 +313,42 @@ wait "$LAST_BG" 2>/dev/null || true
 wait_for 5 test -f "$EVENTS/ended-S"
 wait_for 5 no_tickets
 
+echo "--- a forked child waits for its ticket record and cannot run after the runner is killed"
+write_policy 1
+fresh_events startrace
+REAL_PS=$(command -v ps)
+cat > "$T/bin/ps" <<EOF
+#!/bin/bash
+if [ -n "\${SLOW_CHECK_PS_DIR:-}" ] && [ -e "\$SLOW_CHECK_PS_DIR/block" ] && grep -q '"startingAt"' "$SF/state/checks"/[0-9]*-*.json 2>/dev/null; then
+  case " \$* " in
+    *" -o lstart= "*)
+      touch "\$SLOW_CHECK_PS_DIR/entered"
+      while [ ! -e "\$SLOW_CHECK_PS_DIR/release" ]; do sleep 0.02; done;;
+  esac
+fi
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/bin/ps"
+: > "$EVENTS/block"
+FACTORY_SF="$SF" SLOW_CHECK_PS_DIR="$EVENTS" FACTORY_CHECK_POLL_SECONDS=0.05 \
+  "$D/bin/with-check.sh" -- touch "$EVENTS/should-not-run" >/dev/null 2>"$EVENTS/race.err" &
+racepid=$!
+printf '%s\n' "$racepid" >> "$T/bgpids"
+ok "startup race: the runner is blocked after the fork before it records the child" "wait_for 5 test -f '$EVENTS/entered'"
+race_children=$(pgrep -P "$racepid" 2>/dev/null | tr '\n' ' ')
+ok "startup race: the runner has a forked child waiting for its ticket record" "[ -n '$race_children' ]"
+kill -KILL "$racepid" 2>/dev/null || true
+wait "$racepid" 2>/dev/null || true
+: > "$EVENTS/release"
+race_children_gone() { local p; for p in $race_children; do kill -0 "$p" 2>/dev/null && return 1; done; return 0; }
+ok "startup race: the forked child sees its runner gone and exits without running the command" "wait_for 5 race_children_gone && [ ! -e '$EVENTS/should-not-run' ]"
+race_ticket=$(ls "$SF/state/checks"/*.json 2>/dev/null | head -1)
+ok "startup race: the orphan ticket still has only its starting marker and no child group" "[ -n '$race_ticket' ] && jq -e 'has(\"startingAt\") and (.childPgid|not)' '$race_ticket' >/dev/null 2>&1"
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_START_GRACE_SECONDS=0 \
+  "$D/bin/with-check.sh" -- touch "$EVENTS/second-ran" >/dev/null 2>"$EVENTS/race2.err"
+ok "startup race: a later check reclaims the stale starting ticket and runs" "[ -e '$EVENTS/second-ran' ] && wait_for 5 no_tickets"
+rm -f "$T/bin/ps"
+
 echo "--- killed runner with a live child keeps its place until the child ends"
 write_policy 1
 fresh_events killedchild
