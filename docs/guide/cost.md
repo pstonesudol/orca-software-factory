@@ -22,3 +22,14 @@ Keep it within 20 KB (20480 bytes) and move existing history to files under `mem
 It exits 0 when nothing is over the limit, 1 when at least one file is over the limit (over lines are still printed, and a 2 wins over a 1) and 2 when it cannot check, with the reason on stderr.
 The health sweep runs the check and reports an oversized file without editing memory.
 It never wakes the sweep on its own: the health precheck is unchanged, so the next sweep that wakes for real work reports it.
+
+## Conversation size
+
+The conversation size counted here is the context of the latest step: fresh input tokens plus cache read tokens plus cache write tokens.
+Output tokens are not counted, and the latest step is what decides whether a run is at or over the limit, while the peak is only shown for reference.
+The setting `limits.maxContextTokens` holds the limit, with 200000 as the default when the policy or the key is missing or invalid.
+Run `bin/context-size.sh [--days N] [--dispatch ID] [--json]` to measure the last N days (one by default) or one dispatch at any age against that limit.
+Worker runs and Factory Lead chats are read from the two record sources, the OpenCode database and Claude Code project files; OpenCode sessions on a Claude model are counted once.
+The command is read only, changes nothing and prints no message text, title or full path.
+Right after a compaction the size stays at the old value until the next step.
+Nothing acts on the limit yet: it only measures, and a worker hand-over and a Factory Lead chat refresh are later changes DEV-833 and DEV-834.

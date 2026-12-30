@@ -82,6 +82,7 @@
     "maxRemediationAttempts": 3,
     "maxClashRounds": 10,
     "maxConcurrentChecks": 4,
+    "maxContextTokens": 200000,
     "maxReviewRounds": 3,
     "autoExtraReviewRounds": 0,
     "stageTimeoutMinutes": 45,
