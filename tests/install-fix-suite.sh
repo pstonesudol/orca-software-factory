@@ -348,6 +348,28 @@ ok "template suites run through with-check.sh with FACTORY_SF unset" "[ $rc = 0 
 ok "no check tickets are left in the live target after the template suites" "[ -z \"\$(ls '$SFT/state/checks'/*.json 2>/dev/null)\" ]"
 restore_template
 
+echo "--- the install lock is refreshed while a template suite waits in the check queue"
+reset_home
+restore_template
+STUB_PR_JSON="$PR_JSON_ORIG"
+jq '.limits.maxConcurrentChecks = 1' "$SFT/intake-policy.json" > "$T/pol.refresh" && mv "$T/pol.refresh" "$SFT/intake-policy.json"
+: > "$T/hold.started"
+FACTORY_SF="$SFT" FACTORY_CHECK_POLL_SECONDS=0.05 "$SFT/bin/with-check.sh" -- bash -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.05; done' _ "$T/hold.started" "$T/hold.release" >/dev/null 2>"$T/hold.err" &
+hold_pid=$!
+wait_for 5 test -f "$T/hold.started"
+FACTORY_INSTALL_LOCK_REFRESH_SECONDS=1 "$T/template/bin/install-fix.sh" 1 >"$T/out" 2>"$T/err" &
+install_pid=$!
+two_tickets() { [ "$(ls "$SFT/state/checks"/*.json 2>/dev/null | wc -l | tr -d ' ')" = 2 ]; }
+ok "refresh: the install lock is held while its suite waits in the check queue" "wait_for 30 two_tickets && [ -f '$SFT/state/locks/install/owner.json' ]"
+since1=$(jq -r .since "$SFT/state/locks/install/owner.json" 2>/dev/null || true)
+since_refreshed() { [ -n "$1" ] && [ "$(jq -r .since "$SFT/state/locks/install/owner.json" 2>/dev/null)" != "$1" ]; }
+ok "refresh: the install lock since time is updated while one wait continues" "wait_for 5 since_refreshed '$since1'"
+: > "$T/hold.release"
+wait "$hold_pid" 2>/dev/null || true
+rc=0; wait "$install_pid" || rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "refresh: the install finishes after the wait and releases the lock" "[ '$rc' = 0 ] && [ ! -d '$SFT/state/locks/install' ]"
+
 echo "--- merged PR with a merge commit"
 reset_home
 restore_template
