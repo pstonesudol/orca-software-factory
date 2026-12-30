@@ -666,6 +666,49 @@ ok "startup lock: a new holder takes it over at once while the caller lives" "[ 
 FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e new-holder >/dev/null 2>&1 || true
 rm -f "$T/bin/ps"
 
+echo "--- lock.sh with does not start its command when recording the command group fails"
+write_policy 1
+fresh_events lockownerfail
+REAL_PS2=$(command -v ps)
+REAL_MV=$(command -v mv)
+cat > "$T/bin/ps" <<EOF
+#!/bin/bash
+if [ -n "\${LOCK_SLOW_PS_DIR:-}" ] && [ -e "\$LOCK_SLOW_PS_DIR/block" ]; then
+  case " \$* " in
+    *" -o lstart= "*)
+      if [ -f "$SF/state/locks/e2e/owner.json" ] && ! grep -q '"holderPgid"' "$SF/state/locks/e2e/owner.json" 2>/dev/null; then
+        touch "\$LOCK_SLOW_PS_DIR/entered"
+        while [ ! -e "\$LOCK_SLOW_PS_DIR/release" ]; do sleep 0.02; done
+      fi;;
+  esac
+fi
+exec "$REAL_PS2" "\$@"
+EOF
+cat > "$T/bin/mv" <<EOF
+#!/bin/bash
+if [ -n "\${LOCK_FAIL_MV_DIR:-}" ] && [ -e "\$LOCK_FAIL_MV_DIR/fail-owner" ]; then
+  case " \$* " in
+    *"owner.json"*) echo "mv: write failed" >&2; exit 1;;
+  esac
+fi
+exec "$REAL_MV" "\$@"
+EOF
+chmod +x "$T/bin/ps" "$T/bin/mv"
+: > "$EVENTS/block"
+set -m
+FACTORY_SF="$SF" LOCK_SLOW_PS_DIR="$EVENTS" LOCK_FAIL_MV_DIR="$EVENTS" \
+  "$D/bin/lock.sh" with e2e 2 -- touch "$EVENTS/should-not-run" >/dev/null 2>"$EVENTS/lockownerfail.err" &
+ownerfail_pid=$!
+set +m
+printf '%s\n' "$ownerfail_pid" >> "$T/bgpids"
+ok "owner write failure: lock.sh with reaches the command group recording" "wait_for 5 test -f '$EVENTS/entered'"
+: > "$EVENTS/fail-owner"
+: > "$EVENTS/release"
+wait_bg "$ownerfail_pid"; rc=$WAIT_RC
+ok "owner write failure: lock.sh with exits nonzero without starting the command" "[ '$rc' != 0 ] && [ ! -e '$EVENTS/should-not-run' ]"
+ok "owner write failure: the lock is released and no child is left" "[ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
+rm -f "$T/bin/ps" "$T/bin/mv"
+
 echo "--- a command that leaves a background child does not hang lock.sh with"
 write_policy 1
 fresh_events lockbg
@@ -1011,5 +1054,25 @@ wait_bg "$itpid"; rc=$WAIT_RC
 ok "TERM-ignoring e2e: the outer wrapper exits 143" "[ '$rc' = 143 ]"
 ok "TERM-ignoring e2e: the command group is stopped before the outer grace ends" "wait_for 5 group_gone '$itchild'"
 ok "TERM-ignoring e2e: the e2e lock and all check tickets are released" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
+
+write_policy 1
+fresh_events ndterm
+set -m
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 \
+  "$D/bin/with-check.sh" -- "$D/bin/with-lock.sh" e2e -- "$T/bin/ignore-term-cmd" >/dev/null 2>"$EVENTS/ndt.err" &
+ndtpid=$!
+set +m
+printf '%s\n' "$ndtpid" >> "$T/bgpids"
+ok "TERM-ignoring nested e2e: the command starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-IT' && [ -d '$SF/state/locks/e2e' ]"
+ndchild=$(cat "$EVENTS/pid-IT" 2>/dev/null || true)
+kill -TERM "$ndtpid" 2>/dev/null || true
+wait_bg "$ndtpid"; rc=$WAIT_RC
+ok "TERM-ignoring nested e2e: the outer check exits 143" "[ '$rc' = 143 ]"
+ok "TERM-ignoring nested e2e: the command group is stopped before the slot is freed" "wait_for 5 group_gone '$ndchild'"
+ok "TERM-ignoring nested e2e: no check ticket is left" "wait_for 5 no_tickets"
+rc=0; out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e 2>/dev/null) || rc=$?
+ok "TERM-ignoring nested e2e: the dead e2e lock is not held" "[ '$rc' = 1 ] && [ -z '$out' ]"
+FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e "pid$$" >/dev/null 2>&1 || true
+rm -rf "$SF/state/locks/e2e" "$SF/state/locks/.wait-e2e"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]

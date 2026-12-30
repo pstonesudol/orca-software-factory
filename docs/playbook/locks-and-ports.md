@@ -7,6 +7,7 @@ Names: claim-<slug>-<KEY> (one per ticket, held by every path that starts, relau
 A lock directory and a fresh claim directory are won by an exclusive token file created with noclobber right after mkdir, because on Linux the system mkdir can exit 0 for two processes creating the same directory at once; a failed token create returns 1 and removes nothing.
 bin/lock.sh acquire including both stale takeover paths, bin/claimctl.sh claim and lock, bin/idea-claim.sh and the bin/install-fix.sh fallback all use this rule.
 A lock taken by bin/lock.sh with records the holder pid and start time in owner.json before any command starts, then the command's own process group once it is forked, and is taken over at once when that pid is dead and its process group is gone or was never recorded; a live holder keeps it regardless of age, and a lock without holder fields keeps the 90 minute and ownerless rules.
+If recording the command's process group fails, bin/lock.sh with stops the command before it starts and releases the lock.
 After the command exits on its own, any background child left in its process group is stopped with TERM, then KILL after a grace period, so the wrapper returns and releases the lock instead of waiting forever for the leftover.
 The command runs in its own process group, so killing lock.sh and its command while the caller is still alive still releases the lock.
 When with-lock.sh e2e wraps with-check.sh, the e2e lock records the actual check command group instead of the wrapper process group and stays held until that group is gone, even if both lock.sh and with-check.sh are killed.
@@ -25,6 +26,7 @@ Each suite or shard is wrapped on its own, and several suites must never start i
 A waiting run prints its position in the queue and the limit, repeats that line about every 60 seconds, and prints one line when it starts.
 A ticket is removed only when its runner is dead and its child process group, if recorded, is gone, so a killed runner whose tests still run keeps its place.
 After the command exits on its own, any background child left in its process group is stopped with TERM, then KILL after a grace period, before the ticket is removed, so a ticket never frees its slot while leftover check work runs.
+On TERM, INT or HUP, bin/with-check.sh signals the child process group and any process group created inside the check, waits up to 10 seconds, then KILLs and keeps the ticket until those groups are gone.
 A ticket marked starting before the fork and with no child process group recorded yet is kept alive for a few seconds while the runner records the child's group, and the child does not run until that record is written.
 A waiting for a free check slot line is not a hang: use a long timeout or a background run and do not stop and restart it, because that loses its place.
 Unit tests, lint and typecheck take a place in this queue too; a later non-e2e check can pass an e2e run that is waiting for the e2e lock or its exclusive place.
