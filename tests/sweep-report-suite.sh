@@ -11,6 +11,7 @@ cat > "$H/.claude/projects/-x--orca-bots-factory-lead/a.jsonl" <<'JSON'
 {"type":"assistant","timestamp":"2026-12-22T00:00:00.000Z","sessionId":"s1","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":1}}}
 {"type":"assistant","timestamp":"2026-12-22T00:00:01.000Z","sessionId":"s1","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":1}}}
 {"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","sessionId":"s2","message":{"id":"m2","usage":{"input_tokens":20,"output_tokens":3,"cache_read_input_tokens":7,"cache_creation_input_tokens":2}}}
+{"type":"assistant","timestamp":"2026-12-23T23:59:59.000Z","sessionId":"s2","message":{"id":"m3","usage":{"input_tokens":30,"output_tokens":4,"cache_read_input_tokens":8,"cache_creation_input_tokens":3}}}
 JSON
 if command -v sqlite3 >/dev/null 2>&1; then
   sqlite3 "$H/.local/share/opencode/opencode.db" "CREATE TABLE session_v2(id text primary key, directory text, tokens_input integer, tokens_output integer, tokens_cache_read integer, tokens_cache_write integer, time_created integer); INSERT INTO session_v2 VALUES('o1','/x/.orca/bots/factory-lead',100,20,5,1,1797981190000); INSERT INTO session_v2 VALUES('o2','/x/.orca/bots/code-reviewer',999,999,999,999,1797981190000);"
@@ -30,6 +31,7 @@ else
   ok "OpenCode source absent reports not reported" "jq -e '.sources.opencode==\"not reported\"' '$T/out' >/dev/null"
 fi
 ok "sweep_run outcomes are grouped by day" "jq -e '.days[0].sweep_runs.quiet==1 and .days[0].sweep_runs.decision==1 and .days[1].sweep_runs.failure==1' '$T/out' >/dev/null"
+ok "the last day includes a record late in the day (fixed 00:00:00 parse)" "jq -e '(.days|length)==2 and .days[1].claude.tokens.output==7 and .days[1].claude.tokens.input==50' '$T/out' >/dev/null"
 run --since 2026-12-22 --until 2026-12-23
 ok "text report prints the date range and totals" "grep -q 'Sweep report 2026-12-22 to 2026-12-23' '$T/out' && grep -q '2026-12-23' '$T/out'"
 # missing Claude source

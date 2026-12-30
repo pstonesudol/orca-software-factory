@@ -27,7 +27,7 @@ for d in "$SINCE" "$UNTIL"; do
   [ -z "$d" ] && continue
   [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "sweep-report: dates must be YYYY-MM-DD: $d" >&2; exit 2; }
 done
-to_epoch_day() { date -u -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null || date -u -d "$1" +%s 2>/dev/null; }
+to_epoch_day() { date -u -j -f "%Y-%m-%d %H:%M:%S" "$1 00:00:00" +%s 2>/dev/null || date -u -d "$1 00:00:00" +%s 2>/dev/null; }
 epoch_to_day() { date -u -r "$1" +%F 2>/dev/null || date -u -d "@$1" +%F 2>/dev/null; }
 TODAY=$(date -u +%F)
 if [ -n "$SINCE" ] && [ -z "$UNTIL" ]; then UNTIL="$TODAY"; fi
