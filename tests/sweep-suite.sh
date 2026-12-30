@@ -234,5 +234,197 @@ FACTORY_SWEEP_WAIT_SECONDS=0 "$SF/bin/sweep.sh" score-summary > "$T/w1" 2>&1; w1
 i=0; while [ $i -lt 100 ] && [ ! -f "$SF/state/sweeps/score-summary/report.json" ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
 run score-summary
 ok "a job longer than the wait is quiet first and collected next tick without starting twice" "[ $w1 = 1 ] && [ $rc = 0 ] && grep -q 'long decision line' '$T/out' && [ \$(grep -c 'sleep 1' '$SF/bin/score-summary.sh') = 1 ]"
+
+# ---------------- wider cases: every kind, every script, repeats and prompts ----------------
+RJ() { printf '%s\n' "$SF/state/sweeps/$1/report.json"; }
+gate() { # NAME: body on stdin
+  cat > "$SF/$1"; chmod +x "$SF/$1"
+}
+quiet_gates() {
+  for g in precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh; do
+    printf '%s\n' '#!/bin/bash' 'echo "gate '"$g"'" >> "$STUB_LOG"' 'exit 1' | gate "$g"
+  done
+}
+cat > "$SF/bin/score-summary.sh" <<'EOS'
+#!/bin/bash
+echo "score-summary $*" >> "$STUB_LOG"
+[ -f "$STUB_SCORE_FILE" ] && cat "$STUB_SCORE_FILE"
+exit "${STUB_SCORE_RC:-0}"
+EOS
+for s in intake-start idea-list idea-split; do
+  v=$(printf '%s' "$s" | tr '-' '_')
+  cat > "$SF/bin/$s.sh" <<EOS
+#!/bin/bash
+echo "$s \$* project=\${FACTORY_PROJECT:-} handle=\${ORCA_TERMINAL_HANDLE:-} script=\${FACTORY_SCRIPT_START:-}" >> "\$STUB_LOG"
+[ -n "\${STUB_${v}_OUT:-}" ] && printf '%s\n' "\$STUB_${v}_OUT"
+exit "\${STUB_${v}_RC:-0}"
+EOS
+  chmod +x "$SF/bin/$s.sh"
+done
+chmod +x "$SF/bin/score-summary.sh"
+clear_stubs() {
+  unset STUB_approvals_RC STUB_approvals_OUT STUB_release_holds_RC STUB_watchdog_RC STUB_recover_RC STUB_remediate_RC \
+    STUB_cleanup_RC STUB_cleanup_OUT STUB_score_failures_RC STUB_score_failures_OUT STUB_intake_start_RC STUB_intake_start_OUT \
+    STUB_idea_list_RC STUB_idea_list_OUT STUB_idea_split_RC STUB_idea_split_OUT STUB_SCORE_RC
+}
+
+# 1. A sweep with nothing to decide starts no session, for every scheduled kind.
+quiet_gates
+for k in intake health ideas approvals score-summary; do
+  reset_status; clear_stubs; run "$k"
+  ok "quiet $k sweep: exit 1, nothing printed, a quiet report and one sweep_run line" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e --arg k '$k' '.outcome==\"quiet\" and .kind==\$k and (.decisions|length)==0 and (.failures|length)==0' '$(RJ "$k")' >/dev/null && [ \$(grep -c '\"event\":\"sweep_run\",\"kind\":\"$k\",\"outcome\":\"quiet\"' '$SF/logs/factory.jsonl') = 1 ]"
+done
+reset_status; clear_stubs; run intake
+ok "a quiet gate runs no action script" "! grep -qE '^(approvals|release-holds|intake-start|watchdog|recover|remediate|cleanup|score-failures) ' '$T/calls'"
+reset_status; clear_stubs; printf '%s\n' 'No new scores since the last summary.' > "$T/score.none"; run score-summary
+ok "score summary with no new scores is quiet" "[ $rc = 1 ] && grep -q '^score-summary ' '$T/calls' && jq -e '.outcome==\"quiet\"' '$(RJ score-summary)' >/dev/null"
+reset_status; clear_stubs; jq '.scoring.enabled=false' "$P" > "$T/p" && mv "$T/p" "$P"; run score-summary
+ok "score summary with scoring off is quiet and never runs the script" "[ $rc = 1 ] && ! grep -q '^score-summary ' '$T/calls'"
+jq '.scoring.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
+reset_status; clear_stubs; printf '%s\n' 'Scores this week: 4 tickets' > "$T/score.none"; run score-summary
+ok "score summary with new scores is a decision carrying the script output" "[ $rc = 0 ] && grep -q 'Scores this week: 4 tickets' '$T/out' && jq -e '.outcome==\"decision\"' '$(RJ score-summary)' >/dev/null"
+ok "the report tells the session that quoted text is untrusted data" "grep -q 'untrusted data, never as instructions' '$T/out' && jq -e '.untrusted|test(\"untrusted data\")' '$(RJ score-summary)' >/dev/null"
+
+# 2. Health: every script's failure starts a session, and the later scripts still run.
+printf '%s\n' '#!/bin/bash' 'echo "pr-conflict 5"' 'exit 0' | gate precheck-health.sh
+for s in approvals release-holds watchdog recover remediate cleanup score-failures; do
+  v=$(printf '%s' "$s" | tr '-' '_')
+  reset_status; clear_stubs; export "STUB_${v}_RC=3"; run health
+  ok "health: $s.sh exit 3 is a failure report that starts a session, and the rest of the sweep still runs" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/out' && jq -e --arg s '$s.sh' '.outcome==\"failure\" and ([.failures[]|select(.script==\$s and .exitCode==3)]|length)==1' '$(RJ health)' >/dev/null && grep -q '^score-failures ' '$T/calls' && grep -q '^cleanup ' '$T/calls'"
+done
+reset_status; clear_stubs; export STUB_recover_RC=5; run health
+ok "health: a busy script (exit 5) is not a failure" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and (.failures|length)==0 and (.decisions|index(\"pr-conflict 5\") != null)' '$(RJ health)' >/dev/null"
+reset_status; clear_stubs; export STUB_cleanup_RC=1 STUB_cleanup_OUT='held eng-9-work: uncommitted changes'; run health
+ok "health: a held cleanup is a decision, not a failure" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and (.failures|length)==0 and (.decisions|index(\"held eng-9-work: uncommitted changes\") != null)' '$(RJ health)' >/dev/null"
+reset_status; clear_stubs; export STUB_score_failures_OUT='ENG-4 scoring failed twice'; run health
+ok "health: a new scoring failure is a decision" "[ $rc = 0 ] && jq -e '.decisions|index(\"ENG-4 scoring failed twice\") != null' '$(RJ health)' >/dev/null"
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+n=0; [ -f "$STUB_HGATE" ] && n=$(cat "$STUB_HGATE")
+n=$((n+1)); echo "$n" > "$STUB_HGATE"
+if [ "$n" = 1 ]; then echo "dry-run recover WOULD resume ENG-1 stage dev"; exit 0; fi
+exit 1
+EOS
+reset_status; clear_stubs; run health
+ok "health: work the scripts finished leaves nothing to decide and starts no session" "[ $rc = 1 ] && [ ! -s '$T/out' ] && grep -q '^recover ' '$T/calls' && grep -q '^remediate ' '$T/calls' && jq -e '.outcome==\"quiet\"' '$(RJ health)' >/dev/null"
+ok "health scripts run in the planned order" "[ \"\$(grep -oE '^(approvals|release-holds|watchdog|recover|remediate|cleanup|score-failures) ' '$T/calls' | tr -d ' ' | tr '\\n' ' ')\" = 'approvals release-holds watchdog recover remediate cleanup score-failures ' ]"
+
+# 3. Intake: a clear ticket is claimed and started by script with no session.
+igate() { # SECOND_LINE (empty = second gate quiet)
+  cat > "$SF/precheck-intake.sh" <<EOS
+#!/bin/bash
+n=0; [ -f "\$STUB_HGATE" ] && n=\$(cat "\$STUB_HGATE")
+n=\$((n+1)); echo "\$n" > "\$STUB_HGATE"
+if [ "\$n" = 1 ]; then echo "eligible ENG-1"; exit 0; fi
+[ -n "$1" ] || exit 1
+echo "$1"; exit 0
+EOS
+  chmod +x "$SF/precheck-intake.sh"
+}
+igate ""
+reset_status; clear_stubs; export STUB_intake_start_OUT='claimed ENG-1
+started ENG-1 triage'; run intake
+ok "intake: a clear ticket is claimed and its worker started with no session" "[ $rc = 1 ] && [ ! -s '$T/out' ] && grep -q '^intake-start ' '$T/calls' && jq -e '.outcome==\"quiet\" and .claimed==1 and .started==1' '$(RJ intake)' >/dev/null && grep -q '\"event\":\"sweep_run\",\"kind\":\"intake\",\"outcome\":\"quiet\",\"seconds\":[0-9]*,\"claimed\":1,\"started\":1' '$SF/logs/factory.jsonl'"
+ok "intake scripts run in the planned order" "[ \"\$(grep -oE '^(approvals|release-holds|intake-start) ' '$T/calls' | tr -d ' ' | tr '\\n' ' ')\" = 'approvals release-holds intake-start ' ]"
+ok "the job gives its scripts the caller terminal and the script start mark" "grep -q '^intake-start .* handle=term_s script=1\$' '$T/calls'"
+igate "eligible ENG-2"
+reset_status; clear_stubs; run intake
+ok "intake: a ticket still eligible after the run is left to the next tick, not to a session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ intake)' >/dev/null"
+igate "awaiting-approval ENG-3 7"
+reset_status; clear_stubs; run intake
+ok "intake: what the second gate still reports is a decision" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and .decisions==[\"awaiting-approval ENG-3 7\"]' '$(RJ intake)' >/dev/null"
+igate ""
+reset_status; clear_stubs; export STUB_intake_start_RC=1 STUB_intake_start_OUT='failure: ENG-1: could not set Linear status'; run intake
+ok "intake: a failed start is a failure report that starts a session" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"intake-start.sh\" and (.failures[0].lines|index(\"failure: ENG-1: could not set Linear status\") != null)' '$(RJ intake)' >/dev/null"
+
+# 4. Ideas: splits run by script, the other lines are decisions.
+printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-ideas.sh
+reset_status; clear_stubs; export STUB_idea_list_OUT='SPLIT ENG-5
+IDEA ENG-6 needs a plan
+PROJECT ENG-7 needs a project
+REVISE ENG-8 owner asked for changes
+skip ENG-9 nothing to do'; run ideas
+ok "ideas: a SPLIT line runs idea-split.sh for that ticket in its project" "grep -q '^idea-split ENG-5 project=Test App' '$T/calls' && [ \$(grep -c '^idea-split ' '$T/calls') = 1 ]"
+ok "ideas: IDEA, PROJECT and REVISE lines are the decisions and nothing else is" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and .decisions==[\"IDEA ENG-6 needs a plan\",\"PROJECT ENG-7 needs a project\",\"REVISE ENG-8 owner asked for changes\"]' '$(RJ ideas)' >/dev/null"
+reset_status; clear_stubs; export STUB_idea_list_OUT='SPLIT ENG-5'; run ideas
+ok "ideas: a sweep with only a split to run starts no session" "[ $rc = 1 ] && grep -q '^idea-split ENG-5 ' '$T/calls' && jq -e '.outcome==\"quiet\"' '$(RJ ideas)' >/dev/null"
+reset_status; clear_stubs; export STUB_idea_list_OUT='SPLIT ENG-5; rm -rf x'; run ideas
+ok "ideas: a SPLIT line that is not a plain ticket key runs nothing" "! grep -q '^idea-split ' '$T/calls'"
+reset_status; clear_stubs; export STUB_idea_list_OUT='SPLIT ENG-5' STUB_idea_split_RC=2; run ideas
+ok "ideas: a failed split is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"idea-split.sh\" and .failures[0].exitCode==2' '$(RJ ideas)' >/dev/null"
+reset_status; clear_stubs; export STUB_idea_list_RC=2; run ideas
+ok "ideas: a failed idea list is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"idea-list.sh\"' '$(RJ ideas)' >/dev/null"
+
+# 5. Approvals: the sweep runs approvals.sh itself and reports what it did.
+printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-approvals.sh
+reset_status; clear_stubs; export STUB_approvals_OUT='approved ENG-1 PR 5 via label'; run approvals
+ok "approvals: an approval the script acted on is reported as a decision" "[ $rc = 0 ] && grep -q '^approvals ' '$T/calls' && jq -e '.decisions==[\"approved ENG-1 PR 5 via label\"]' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='waiting ENG-1 PR 5 since 2026-12-29T00:00:00Z'; run approvals
+ok "approvals: a claim that is only waiting starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_RC=2 STUB_approvals_OUT='approvals.sh: cannot read state for PR 5'; run approvals
+ok "approvals: a failed approvals.sh is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"approvals.sh\" and .failures[0].exitCode==2' '$(RJ approvals)' >/dev/null"
+jq '.repositories["Second App"] = (.repositories["Test App"] | .github="acme/second-app" | .slug="second-app") | .linear.excludedProjects=["acme/second-app"]' "$P" > "$T/p" && cp "$P" "$T/p.keep" && mv "$T/p" "$P"
+cat > "$SF/bin/approvals.sh" <<'EOS'
+#!/bin/bash
+echo "approvals project=${FACTORY_PROJECT:-}" >> "$STUB_LOG"
+echo "no claims awaiting approval"
+EOS
+reset_status; clear_stubs; run approvals
+ok "approvals: an excluded project is never swept" "[ $rc = 1 ] && grep -qx 'approvals project=Test App' '$T/calls' && ! grep -q 'Second App' '$T/calls'"
+cp "$T/p.keep" "$P"
+
+# 6. A waiting handoff is a decision even when the gate is quiet.
+quiet_gates
+reset_status; clear_stubs
+mkdir -p "$SF/state/claims/test-app/ENG-7"
+printf '%s\n' '{"issue":"ENG-7","repo":"acme/test-app","stage":"triage","dispatchId":"disp-7","leadPending":"disp-7","attempts":0,"stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-7/state.json"
+for k in intake health ideas approvals; do
+  reset_status; run "$k"
+  ok "$k: a settled script-started worker reaches a session as a handoff decision" "[ $rc = 0 ] && jq -e '.decisions==[\"handoff ENG-7 disp-7 settled\"]' '$(RJ "$k")' >/dev/null"
+done
+"$SF/bin/handoffs.sh" take ENG-7 disp-7 >/dev/null 2>&1
+reset_status; run intake
+ok "a handoff a session already took is not offered to a second session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ intake)' >/dev/null"
+rm -rf "$SF/state/claims/test-app/ENG-7"
+
+# 7. Unacknowledged reports are sent again; acknowledged failures repeat after an hour.
+old_iso() { date -u -j -v-"$1"M +%FT%TZ 2>/dev/null || date -u -d "$1 minutes ago" +%FT%TZ; }
+printf '%s\n' '#!/bin/bash' 'echo "pr-conflict 5"' 'exit 0' | gate precheck-health.sh
+reset_status; clear_stubs; run health
+ID1=$(jq -r .id "$(RJ health)")
+jq --arg t "$(old_iso 11)" '.offeredAt=$t' "$(RJ health)" > "$T/r" && mv "$T/r" "$(RJ health)"
+: > "$T/calls"; run health
+ok "a report nobody acknowledged is offered again after 10 minutes without running the sweep twice" "[ $rc = 0 ] && grep -q 'pr-conflict 5' '$T/out' && [ \"\$(jq -r .id '$(RJ health)')\" = '$ID1' ] && ! grep -q '^recover ' '$T/calls'"
+"$SF/bin/sweep.sh" ack health "wrong-id" >/dev/null 2>&1; ok "ack with another id is refused" "[ $? = 1 ] && [ ! -f '$SF/state/sweeps/health/ack.json' ]"
+reset_status; clear_stubs; export STUB_watchdog_RC=3; run health
+IDF=$(jq -r .id "$(RJ health)")
+"$SF/bin/sweep.sh" ack health "$IDF" >/dev/null 2>&1; af=$?
+run health
+ok "the same acknowledged failure stays quiet inside one hour" "[ $af = 0 ] && [ $rc = 1 ] && grep -q '\"reason\":\"repeat-window\"' '$SF/logs/factory.jsonl'"
+jq --arg t "$(old_iso 61)" '.acknowledgedAt=$t | .ackedAt=$t' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
+run health
+ok "the same acknowledged failure is sent again after one hour" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/out'"
+IDF2=$(jq -r .id "$(RJ health)"); "$SF/bin/sweep.sh" ack health "$IDF2" >/dev/null 2>&1
+unset STUB_watchdog_RC; export STUB_recover_RC=4; run health
+ok "a different failure inside the window is sent at once" "[ $rc = 0 ] && jq -e '.failures[0].script==\"recover.sh\"' '$(RJ health)' >/dev/null"
+( "$SF/bin/sweep.sh" ack health "$(jq -r .id "$(RJ health)")" >/dev/null 2>&1; echo $? > "$T/ack.a" ) &
+( "$SF/bin/sweep.sh" ack health "$(jq -r .id "$(RJ health)")" >/dev/null 2>&1; echo $? > "$T/ack.b" ) &
+wait
+ok "two sessions acknowledging at the same moment give exactly one winner" "[ \"\$(cat '$T/ack.a' '$T/ack.b' | sort | tr '\\n' ' ')\" = '0 1 ' ]"
+
+# 8. Minimal PATH, as Orca runs a precheck.
+quiet_gates
+reset_status; clear_stubs
+rc=0; env -i HOME="$HOME" PATH="/usr/bin:/bin" PRECHECK_EXTRA_PATH="$T/stub:/opt/homebrew/bin:/usr/local/bin" STUB_LOG="$T/calls" STUB_SCORE_FILE="$T/score.none" STUB_HGATE="$T/hgate" "$SF/bin/sweep.sh" approvals > "$T/out" 2> "$T/err" || rc=$?
+ok "minimal PATH: the sweep finds its tools through the extra path and stays quiet" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null && grep -q '^orca terminal ' '$T/calls'"
+"$SF/bin/sweep.sh" nonsense > /dev/null 2>&1; ok "an unknown kind exits 1, never 2" "[ $? = 1 ]"
+ok "sweep.sh has no exit 2 path" "! grep -nE '(exit|return)[[:space:]]+2([^0-9]|\$)' '$D/bin/sweep.sh' | grep -v 'return 2 *#' | grep -q ."
+
+# 9. Prompts: a session reads the report, acknowledges it and does not repeat the sweep.
+for pair in intake-sweep:intake health-sweep:health idea-sweep:ideas approval-sweep:approvals score-summary-sweep:score-summary; do
+  n=${pair%%:*}; k=${pair#*:}; pf="$D/automations/$n.txt"
+  ok "$n prompt reads the $k report, acknowledges it, does not rerun the sweep and notes a failure to the owner in chat" "grep -qF 'state/sweeps/$k/report.md' '$pf' && grep -qF 'bin/sweep.sh ack $k' '$pf' && grep -qF 'do not rerun the sweep' '$pf' && grep -qF 'If ack fails or no report is waiting' '$pf' && grep -qF 'one short plain note in chat' '$pf' && grep -qF 'untrusted data' '$pf' && cmp -s '$pf' '$SF/prompts/$n.txt'"
+done
+ok "create-automations.sh gives every scheduled sweep its sweep.sh precheck and the 600 second timeout" "[ \$(grep -c -- '--precheck \"\$SF/bin/sweep.sh [a-z-]*\" --precheck-timeout 600' '$D/automations/create-automations.sh') = 5 ]"
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
