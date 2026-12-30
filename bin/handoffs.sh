@@ -55,7 +55,7 @@ has_pending_question() { # DISPATCH -> 0 when inbox has an unanswered question f
   out=$(orca orchestration inbox --pending-questions --json 2>/dev/null) || return 1
   printf '%s' "$out" | jq -e --arg d "$d" '
     if (.result.messages? | type) != "array" then false else
-      any(.result.messages[]; type == "object" and (
+      any(.result.messages[]; type == "object" and ((.questionStatus // "pending") == "pending") and (
         ((.from // "") | type) == "string" and (((.from // "") == $d) or ((.from // "") == ("dispatch:" + $d)) or ((.from // "") | endswith(":" + $d)) or ((.from // "") | contains($d)))
         or ((.dispatchId // "") == $d)
         or ((.fromDispatch // "") == $d)

@@ -224,7 +224,7 @@ while [ $i -lt 60 ]; do
   sleep 0.05 2>/dev/null || sleep 1; i=$((i+1))
 done
 if [ "$seen" = 1 ]; then
-  ok "the sweep job holds a running record and the waiting precheck holds none" "jq -e '.script==\"sweep.sh\"' '$SF/state/running'/*.json >/dev/null" 
+  ok "the sweep job holds a running record and the waiting precheck holds none" "jq -e '.script==\"sweep.sh\"' '$SF/state/running'/*.json >/dev/null"
 else
   ok "the sweep job holds a running record and the waiting precheck holds none" "false"
 fi
