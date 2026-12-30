@@ -91,6 +91,7 @@ started_count() { local n=0; [ -f "$EVENTS/start-order" ] && n=$(wc -l < "$EVENT
 started_at_least() { [ "$(started_count)" -ge "$1" ]; }
 proc_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 group_gone() { local err rc=0; err=$(LC_ALL=C kill -0 -- -"$1" 2>&1) || rc=$?; [ "$rc" != 0 ] && case "$err" in *"No such process"*|*"no such process"*) return 0;; esac; return 1; }
+pid_gone() { ! kill -0 "$1" 2>/dev/null; }
 
 launch_check() { # ERR_FILE CHECK_ARGS...
   local err=$1; shift
@@ -543,6 +544,39 @@ rc=0; FACTORY_SF="$SF" "$D/bin/lock.sh" acquire e2e new-holder >/dev/null 2>&1 |
 ok "startup lock: a new holder takes it over at once while the caller lives" "[ '$rc' = 0 ] && kill -0 '$$' 2>/dev/null && [ \"\$(jq -r .owner '$SF/state/locks/e2e/owner.json')\" = new-holder ]"
 FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e new-holder >/dev/null 2>&1 || true
 rm -f "$T/bin/ps"
+
+echo "--- a command that leaves a background child does not hang lock.sh with"
+write_policy 1
+fresh_events lockbg
+( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 \
+    "$D/bin/with-lock.sh" e2e -- bash -c 'sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
+    >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
+bgwrap=$!
+printf '%s\n' "$bgwrap" >> "$T/bgpids"
+ok "leftover background: the command exits and leaves a child running" "wait_for 5 test -s '$EVENTS/bg.pid'"
+bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
+printf '%s\n' "$bgchild" >> "$T/bgpids"
+ok "leftover background: the wrapper returns after the command exits" "wait_for 5 test -f '$EVENTS/bg.rc'"
+wait "$bgwrap" 2>/dev/null || true
+ok "leftover background: the wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
+ok "leftover background: the leftover child is stopped" "wait_for 5 pid_gone '$bgchild'"
+ok "leftover background: the e2e lock is released" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ]"
+ok "leftover background: no check ticket is left" "wait_for 5 no_tickets"
+
+fresh_events lockbgterm
+( FACTORY_SF="$SF" FACTORY_LOCK_GROUP_GRACE_SECONDS=1 \
+    "$D/bin/lock.sh" with e2e 2 -- bash -c 'trap "" TERM; sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
+    >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
+bgwrap=$!
+printf '%s\n' "$bgwrap" >> "$T/bgpids"
+ok "leftover background: a TERM-ignoring child is left running when the command exits" "wait_for 5 test -s '$EVENTS/bg.pid'"
+bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
+printf '%s\n' "$bgchild" >> "$T/bgpids"
+ok "leftover background: the direct holder returns after TERM and KILL" "wait_for 5 test -f '$EVENTS/bg.rc'"
+wait "$bgwrap" 2>/dev/null || true
+ok "leftover background: the direct holder exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
+ok "leftover background: the TERM-ignoring child is stopped" "wait_for 5 pid_gone '$bgchild'"
+ok "leftover background: the direct holder releases the lock" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ]"
 
 echo "--- a lock without holder fields keeps the age and ownerless rules"
 write_policy 1
