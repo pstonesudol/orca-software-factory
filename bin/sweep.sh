@@ -67,7 +67,11 @@ write_report_md() { # DIR
   return 1
 }
 report_fingerprint() { # REPORT_JSON
-  jq -c '{outcome:(.outcome // ""), decisions:(.decisions // .decision_lines // []), failures:((.failures // []) | map({script:(.script // ""), exitCode:(.exitCode // .exit_code // ""), lines:(.lines // .last_lines // [])}))}' "$1" 2>/dev/null | shasum -a 256 | cut -c1-16
+  local sha
+  if command -v shasum >/dev/null 2>&1; then sha="shasum -a 256"
+  elif command -v sha256sum >/dev/null 2>&1; then sha="sha256sum"
+  else sha="cat"; fi
+  jq -c '{outcome:(.outcome // ""), decisions:(.decisions // .decision_lines // []), failures:((.failures // []) | map({script:(.script // ""), exitCode:(.exitCode // .exit_code // ""), lines:(.lines // .last_lines // [])}))}' "$1" 2>/dev/null | $sha | cut -c1-16
 }
 write_failure_report() { # DIR KIND SCRIPT EXIT_CODE MESSAGE
   local dir=$1 kind=$2 script=$3 code=$4 msg=$5 id t now

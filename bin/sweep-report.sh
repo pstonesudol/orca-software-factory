@@ -27,19 +27,21 @@ for d in "$SINCE" "$UNTIL"; do
   [ -z "$d" ] && continue
   [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "sweep-report: dates must be YYYY-MM-DD: $d" >&2; exit 2; }
 done
-TODAY=$(date -u +%F)
-if [ -n "$SINCE" ] && [ -z "$UNTIL" ]; then UNTIL="$TODAY"; fi
-if [ -z "$SINCE" ] && [ -n "$UNTIL" ]; then
-  SINCE=$(date -u -j -v-"$((DAYS - 1))"d -f "%Y-%m-%d" "$UNTIL" +%F 2>/dev/null || date -u -d "$UNTIL -$((DAYS - 1)) days" +%F 2>/dev/null) || exit 2
-fi
-if [ -z "$SINCE" ]; then
-  UNTIL="$TODAY"
-  SINCE=$(date -u -j -v-"$((DAYS - 1))"d +%F 2>/dev/null || date -u -d "$((DAYS - 1)) days ago" +%F 2>/dev/null) || exit 2
-fi
 to_epoch_day() { date -u -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null || date -u -d "$1" +%s 2>/dev/null; }
 epoch_to_day() { date -u -r "$1" +%F 2>/dev/null || date -u -d "@$1" +%F 2>/dev/null; }
-SE=$(to_epoch_day "$SINCE") || { echo "sweep-report: invalid date: $SINCE" >&2; exit 2; }
-UE=$(to_epoch_day "$UNTIL") || { echo "sweep-report: invalid date: $UNTIL" >&2; exit 2; }
+TODAY=$(date -u +%F)
+if [ -n "$SINCE" ] && [ -z "$UNTIL" ]; then UNTIL="$TODAY"; fi
+if [ -z "$SINCE" ] && [ -z "$UNTIL" ]; then UNTIL="$TODAY"; fi
+if [ -n "$UNTIL" ]; then
+  UE=$(to_epoch_day "$UNTIL") || { echo "sweep-report: invalid date: $UNTIL" >&2; exit 2; }
+else UE=""; fi
+if [ -n "$SINCE" ]; then
+  SE=$(to_epoch_day "$SINCE") || { echo "sweep-report: invalid date: $SINCE" >&2; exit 2; }
+elif [ -n "$UE" ]; then
+  SE=$((UE - (DAYS - 1) * 86400))
+  SINCE=$(epoch_to_day "$SE") || exit 2
+else SE=""; fi
+if [ -z "$UNTIL" ] && [ -n "$SE" ]; then UNTIL=$(epoch_to_day "$UE") || exit 2; fi
 [ "$SE" -le "$UE" ] || { echo "sweep-report: --since is after --until" >&2; exit 2; }
 if [ $(( (UE - SE) / 86400 )) -gt 3660 ]; then echo "sweep-report: date range too large" >&2; exit 2; fi
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-sweep-report.XXXXXX") || exit 2
