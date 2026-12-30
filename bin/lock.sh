@@ -486,7 +486,15 @@ case $1 in
    _factory_running_pid_plain "$CHILD_PGID" || CHILD_PGID=$CHILD_PID
    CHILD_START=$(_factory_process_start "$CHILD_PGID")
    if [ "$(jq -r .owner "$LOCK_DIR/owner.json" 2>/dev/null)" = "pid$$" ]; then
-     lock_write_owner "$LOCK_DIR" "pid$$" "$$" "$HOLDER_START" "$CHILD_PGID" "$CHILD_START" || true
+     if ! lock_write_owner "$LOCK_DIR" "pid$$" "$$" "$HOLDER_START" "$CHILD_PGID" "$CHILD_START"; then
+       kill -KILL -- -"$CHILD_PGID" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
+       wait "$CHILD_PID" 2>/dev/null || true
+       CHILD_PID=""
+       rm -f "$START_STAMP" 2>/dev/null || true
+       release_own_lock
+       echo "lock: cannot record the command group in $LOCK_DIR" >&2
+       exit 1
+     fi
    fi
    : > "$START_STAMP"
    rc=0
