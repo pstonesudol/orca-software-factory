@@ -466,6 +466,32 @@ ok "check background: the next check starts after the slot is freed" "wait_for 5
 wait "$LAST_BG" 2>/dev/null || true
 ok "check background: no check tickets are left" "wait_for 5 no_tickets"
 
+echo "--- a signal during the leftover grace period kills the leftover group before freeing the slot"
+write_policy 1
+fresh_events siggrace
+cat > "$T/bin/grace-cmd" <<'EOF'
+#!/bin/bash
+pidfile=$1 termfile=$2
+( trap 'printf term > "$termfile"' TERM; while :; do sleep 0.2; done ) &
+printf '%s\n' "$!" > "$pidfile"
+exit 0
+EOF
+chmod +x "$T/bin/grace-cmd"
+FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=30 \
+  "$D/bin/with-check.sh" -- "$T/bin/grace-cmd" "$EVENTS/grace.pid" "$EVENTS/grace.term" \
+  >/dev/null 2>"$EVENTS/grace.err" &
+grpid=$!
+printf '%s\n' "$grpid" >> "$T/bgpids"
+ok "leftover signal: the command exits leaving a TERM-catching leftover child" "wait_for 5 test -s '$EVENTS/grace.pid'"
+grchild=$(cat "$EVENTS/grace.pid" 2>/dev/null || true)
+printf '%s\n' "$grchild" >> "$T/bgpids"
+ok "leftover signal: the wrapper sends TERM and enters the leftover grace period" "wait_for 5 test -f '$EVENTS/grace.term'"
+kill -TERM "$grpid" 2>/dev/null || true
+wait_bg "$grpid"; rc=$WAIT_RC
+ok "leftover signal: the wrapper exits 143" "[ '$rc' = 143 ]"
+ok "leftover signal: the leftover group is killed rather than left running" "wait_for 5 pid_gone '$grchild'"
+ok "leftover signal: the slot is freed only after the group is gone" "wait_for 5 no_tickets"
+
 echo "--- a reused pid shown by another start time is dead"
 write_policy 1
 fresh_events reused

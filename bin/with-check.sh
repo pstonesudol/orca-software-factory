@@ -55,6 +55,8 @@ done
 CHECKS_DIR="$SF/state/checks"
 TICKET=""
 CHILD_PID=""
+CHILD_GROUP=""
+STOPPING_LEFTOVER=0
 RUNNER_PID=$$
 RUNNER_START=$(_factory_process_start "$$")
 
@@ -206,21 +208,32 @@ stop_leftover_group() {
 }
 
 on_signal() { # EXIT_CODE
-  local code=$1 n=0 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} max_ticks
+  local code=$1 n=0 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} max_ticks group=${CHILD_GROUP:-} keep=0
   case "$wait_s" in ''|*[!0-9]*) wait_s=10;; esac
   max_ticks=$((wait_s * 10))
   trap '' TERM INT HUP
   if [ -n "${CHILD_PID:-}" ]; then
-    kill -TERM -- -"$CHILD_PID" 2>/dev/null || kill -TERM "$CHILD_PID" 2>/dev/null || true
+    [ -n "$group" ] || group=$CHILD_PID
+    kill -TERM -- -"$group" 2>/dev/null || kill -TERM "$CHILD_PID" 2>/dev/null || true
     while [ "$n" -lt "$max_ticks" ]; do
-      kill -0 -- -"$CHILD_PID" 2>/dev/null || break
+      _factory_check_group_gone "$group" && break
       sleep 0.1
       n=$((n + 1))
     done
-    kill -KILL -- -"$CHILD_PID" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
+    kill -KILL -- -"$group" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
     wait "$CHILD_PID" 2>/dev/null || true
+    n=0
+    while [ "$n" -lt 10 ] && ! _factory_check_group_gone "$group"; do sleep 0.1; n=$((n + 1)); done
+    _factory_check_group_gone "$group" || keep=1
+  elif [ "${STOPPING_LEFTOVER:-0}" = 1 ] && [ -n "$group" ]; then
+    # A signal during the leftover grace period must still KILL the leftover group before the slot
+    # can be freed; otherwise the wrapper exits leaving the leftover running.
+    kill -KILL -- -"$group" 2>/dev/null || true
+    n=0
+    while [ "$n" -lt 10 ] && ! _factory_check_group_gone "$group"; do sleep 0.1; n=$((n + 1)); done
+    _factory_check_group_gone "$group" || keep=1
   fi
-  if [ -n "${TICKET:-}" ]; then rm -f "$TICKET" 2>/dev/null || true; fi
+  if [ -n "${TICKET:-}" ] && [ "$keep" = 0 ]; then rm -f "$TICKET" 2>/dev/null || true; fi
   exit "$code"
 }
 trap 'on_signal 143' TERM
@@ -397,10 +410,13 @@ fi
 rc=0
 wait "$CHILD_PID" || rc=$?
 CHILD_PID=""
+STOPPING_LEFTOVER=1
 if stop_leftover_group; then
+  STOPPING_LEFTOVER=0
   rm -f "$TICKET" "$START_STAMP" 2>/dev/null || true
   TICKET=""
 else
+  STOPPING_LEFTOVER=0
   echo "with-check: leftover processes in group $CHILD_GROUP did not stop; keeping its ticket" >&2
 fi
 rm -f "$START_STAMP" 2>/dev/null || true
