@@ -761,6 +761,37 @@ ok "the failed replace after an added file removes the marker and releases the l
 rm -f "$T/template/bin/brand-new.sh"
 git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "remove brand-new after added rollback case"
 
+echo "--- a record that vanishes between listing and reading does not block standalone upgrade"
+fresh hvanish800
+install
+append_line bin/merge.sh '# TEMPLATE VANISH RECORD CHANGE' "template vanish record change"
+printf '%s\n' '{"pid":5000091,"startedAt":"Thu Jan  1 00:00:00 1970","script":"vanishing.sh","at":"x"}' > "$SFT/state/running/vanishing.json"
+mkdir -p "$T/psvanishbin"
+VANISH_REAL_PS=$(command -v ps)
+cat > "$T/psvanishbin/ps" <<EOF
+#!/bin/bash
+rm -f "$SFT/state/running/vanishing.json"
+exec "$VANISH_REAL_PS" "\$@"
+EOF
+chmod +x "$T/psvanishbin/ps"
+PATH="$T/psvanishbin:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/uvanishing" 2>&1; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/uvanishing" >&2; fi
+ok "a standalone upgrade whose record vanishes between listing and reading exits 0 and applies the change" "[ $rc = 0 ] && grep -q 'TEMPLATE VANISH RECORD CHANGE' '$SFT/bin/merge.sh'"
+
+if [ "$(id -u)" != 0 ]; then
+echo "--- standalone upgrade refuses when state/running cannot be listed or searched"
+for runmode in 300 600; do
+  fresh "hrunmode$runmode"
+  install
+  append_line bin/merge.sh "# TEMPLATE RUNNING MODE $runmode CHANGE" "template running mode $runmode change"
+  cp "$SFT/bin/merge.sh" "$T/merge.runmode$runmode.before"
+  chmod "$runmode" "$SFT/state/running"
+  upgrade >"$T/urunmode$runmode" 2>&1; rc=$?
+  chmod 755 "$SFT/state/running"
+  ok "a mode $runmode state/running folder makes standalone upgrade exit 3, name the folder and change no file" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/urunmode$runmode' && grep -q '$SFT/state/running' '$T/urunmode$runmode' && cmp -s '$T/merge.runmode$runmode.before' '$SFT/bin/merge.sh' && [ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+done
+fi
+
 echo "--- scan restores the nullglob setting"
 mkdir -p "$T/empty-target"
 rc=0; bash -c '. "$1/setup/lib-running.sh"; shopt -u nullglob; scan_running_work "$2"; shopt -q nullglob && exit 1; exit 0' _ "$T/template" "$T/empty-target" || rc=$?

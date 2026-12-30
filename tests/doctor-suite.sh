@@ -549,4 +549,25 @@ rc=$(doc --offline)
 ok "DEV-759: setup/doctor.sh reports an invalid limits.autoExtraReviewRounds through the validator WARN and exits 0" "[ $rc = 0 ] && grep -q 'WARN  limits.autoExtraReviewRounds' '$T/log/doc.out'"
 cp "$T/base759.json" "$P"
 
+echo "--- DEV-814: doctor reports the Factory Lead memory size"
+MEM_BOT="$HOME/.orca/bots/factory-lead-test"
+mkdir -p "$MEM_BOT"
+printf '{"name":"Factory Lead"}\n' > "$MEM_BOT/bot.json"
+dd if=/dev/zero of="$MEM_BOT/MEMORY.md" bs=100 count=1 2>/dev/null
+rc=$(doc --offline)
+ok "small Factory Lead memory: doctor prints a PASS line and exits 0" "[ $rc = 0 ] && grep -q '^PASS  Factory Lead memory is 100 bytes, within the 20 KB limit: .*factory-lead-test/MEMORY.md\$' '$T/log/doc.out' && [ ! -s '$STUB_LOG' ]"
+dd if=/dev/zero of="$MEM_BOT/MEMORY.md" bs=20481 count=1 2>/dev/null
+S1=$(snap); rc=$(doc --offline)
+ok "20481 byte Factory Lead memory: doctor prints a WARN line, exits 0, makes no gh or orca call and changes nothing under HOME" "[ $rc = 0 ] && grep -q '^WARN  Factory Lead memory is over the 20 KB limit: 20481 bytes in .*factory-lead-test/MEMORY.md' '$T/log/doc.out' && ! grep -q '^FAIL' '$T/log/doc.out' && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = '$S1' ]"
+BROKEN_BOT="$HOME/.orca/bots/broken-bot"
+mkdir -p "$BROKEN_BOT"; printf '{ not json\n' > "$BROKEN_BOT/bot.json"
+rm -rf "$MEM_BOT"
+rc=$(doc --offline)
+ok "an invalid bot.json makes doctor print a WARN line, not a PASS line, and exit 0" "[ $rc = 0 ] && grep -q '^WARN  memory-size: warning: invalid bot file: .*broken-bot/bot.json' '$T/log/doc.out' && ! grep -q '^PASS  memory-size: warning' '$T/log/doc.out' && ! grep -q '^FAIL' '$T/log/doc.out'"
+mkdir -p "$MEM_BOT"; printf '{"name":"Factory Lead"}\n' > "$MEM_BOT/bot.json"
+dd if=/dev/zero of="$MEM_BOT/MEMORY.md" bs=20481 count=1 2>/dev/null
+S2=$(snap); rc=$(doc --offline)
+ok "an invalid bot.json does not hide an over-limit WARN line and doctor still exits 0" "[ $rc = 0 ] && grep -q '^WARN  Factory Lead memory is over the 20 KB limit: 20481 bytes in .*factory-lead-test/MEMORY.md' '$T/log/doc.out' && grep -q '^WARN  memory-size: warning: invalid bot file: .*broken-bot/bot.json' '$T/log/doc.out' && ! grep -q '^FAIL' '$T/log/doc.out' && [ \"\$(snap)\" = '$S2' ]"
+rm -rf "$MEM_BOT" "$BROKEN_BOT"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -244,6 +244,14 @@ remove_workspace() { # NAME DIR KEY REASON
   return 0
 }
 
+claim_worker_status_reason() { # KEY
+  local r="failed to read worker status for $1"
+  if [ "${SF_CLAIM_WORKER_CHAIN_UNREADABLE:-0}" = 1 ]; then
+    r="$r (worker ${SF_CLAIM_WORKER_CHAIN_DISPATCH} chain could not be read)"
+  fi
+  printf '%s\n' "$r"
+}
+
 assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|error), WS_REASON, WS_ERR
   local name=$1 W=$2 KEY=$3 F STAGE CRS CRC OPEN LATEST_N LATEST_S VIEW VRC VSTATE
   local SRC COUNT TJ CANCELED DONE PR_HEAD TIP READONLY=0 CR_COUNT CLAIM_PR CANDIDATE DIRTY WORKER
@@ -322,7 +330,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
         if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
           claim_worker_running "$KEY"; WORKER=$?
           if [ "$WORKER" -eq 2 ]; then
-            WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+            WS_DECISION=hold; WS_REASON="$(claim_worker_status_reason "$KEY")"
             return 0
           fi
           if [ "$WORKER" -eq 0 ]; then
@@ -369,7 +377,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
       if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
         claim_worker_running "$KEY"; WORKER=$?
         if [ "$WORKER" -eq 2 ]; then
-          WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+          WS_DECISION=hold; WS_REASON="$(claim_worker_status_reason "$KEY")"
           return 0
         fi
         if [ "$WORKER" -eq 0 ]; then
@@ -468,7 +476,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
     fi
     claim_worker_running "$KEY"; WORKER=$?
     if [ "$WORKER" -eq 2 ]; then
-      WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+      WS_DECISION=hold; WS_REASON="$(claim_worker_status_reason "$KEY")"
       return 0
     fi
     if [ "$WORKER" -eq 0 ]; then
@@ -1020,7 +1028,12 @@ idle_observe_live() { # KEY DISPATCH
 # dispatch observed live and idle, due or not) and IDLE_LIVE_SINCE (the epoch its age is measured
 # from when live). Also resets WORKER_GONE=0 up front, before any early return that skips the
 # worker-show read, so a caller checking WORKER_GONE after a 1 never sees a leftover value from
-# an earlier dispatch or ticket. Pure read: takes no lock and changes nothing.
+# an earlier dispatch or ticket. When D has settled and handed on to a later dispatch, the latest
+# dispatch in that handedOnTo chain is read first: a live, gone or unreadable latest dispatch
+# leaves D alone (returns 1 with WORKER_GONE reset to 0, so a caller never treats D itself as
+# gone), and only a chain that is confirmed read with a settled latest dispatch falls through to
+# judge D by its own fields, exactly as when D never handed on. Pure read: takes no lock and
+# changes nothing.
 idle_dispatch_due() { # KEY DISPATCH
   local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0 M SINCE PROG RC
   IDLE_DUE_D=""
@@ -1050,6 +1063,19 @@ idle_dispatch_due() { # KEY DISPATCH
   NOW=$(now_epoch)
   if [[ "$RWU" =~ ^[0-9]+$ ]] && [ "$RWU" -gt "$NOW" ]; then return 1; fi
   worker_show_fields "$D" || return 1
+  if [ -n "$WORKER_HANDED_ON" ]; then
+    # D has settled and handed its ticket on to a later dispatch. Judge the latest dispatch in
+    # that chain: a live, gone or unreadable latest dispatch leaves D alone entirely, so the
+    # idle pass never stops, releases or clears a recorded dispatch on the strength of a chain
+    # it cannot confirm settled. An idle live worker that was handed on is therefore not
+    # stopped automatically here (DEV-832 covers that separately).
+    worker_chain_fields "$D"; RC=$?
+    if [ "$RC" -ne 0 ] || [ "$WORKER_GONE" = 1 ] || ! worker_state_settled; then
+      WORKER_GONE=0
+      return 1
+    fi
+    worker_show_fields "$D" || return 1
+  fi
   if ! worker_state_settled; then
     worker_activity_idle || return 1
     IDLE_LIVE_D=$D
