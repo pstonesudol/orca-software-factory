@@ -155,6 +155,10 @@ increment_review_retry() { # FILE: add one extraReviewRetries continuation retry
   local f=$1
   jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
 }
+mark_root_cause_handoff_retry() { # FILE: record that the root-cause hand-on failed once, so later sweeps apply the round budget
+  local f=$1
+  jq 'if (.rootCause|type)=="object" then .rootCause.handoffRetry=true else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+}
 review_continuation_budget_ok() { # FILE: 0 when extraReviewRetries is below limits.maxRemediationAttempts
   local file=$1 retries max
   retries=$(jq -r '.extraReviewRetries // 0' "$file" 2>/dev/null) || retries=0
@@ -165,8 +169,14 @@ review_continuation_budget_ok() { # FILE: 0 when extraReviewRetries is below lim
   ROUND_MAX=$max
   [ "$retries" -lt "$max" ]
 }
-set_label_removal_record() { # KEY FIELD VALUE [PR_OR_NULL] [PRS_JSON_OR_NULL]: record a pending factory label removal, journaling if the claim lock is busy
-  local k=$1 field=$2 value=$3 pr=${4-} prs=${5-} locked=0 update rc=0
+set_label_removal_record() { # KEY FIELD VALUE [PR_OR_NULL] [PRS_JSON_OR_NULL] [LOCK_HELD]: record a pending factory label removal, writing directly when the caller already holds the claim lock, otherwise locking or journaling if the claim lock is busy
+  local k=$1 field=$2 value=$3 pr=${4-} prs=${5-} held=${6:-0} locked=0 update rc=0
+  if [ "$held" = 1 ]; then
+    "$SF/bin/claimctl.sh" set-field "$k" "$field" "$value" || rc=1
+    if [ -n "$pr" ]; then "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalPr "$pr" || rc=1; fi
+    if [ -n "$prs" ]; then "$SF/bin/claimctl.sh" set-json "$k" factoryLabelRemovalPrs "$prs" || rc=1; fi
+    return $rc
+  fi
   for _try in 1 2 3; do
     if "$SF/bin/claimctl.sh" lock "$k"; then locked=1; break; fi
     [ "$_try" = 3 ] || sleep 0.2
@@ -227,8 +237,8 @@ write_pending_pr_removal_set() { # KEY NEWLINE_TARGETS: rewrite the pending pull
   fi
   return $rc
 }
-record_pending_pr_removal_set() { # KEY NEWLINE_TARGETS: rewrite the pending pull request removal set, locking or journaling
-  local k=$1 remaining=$2 n first prs="" rc=0
+record_pending_pr_removal_set() { # KEY NEWLINE_TARGETS [LOCK_HELD]: rewrite the pending pull request removal set, locking or journaling unless the claim lock is already held
+  local k=$1 remaining=$2 held=${3:-0} n first prs="" rc=0
   local -a nums
   nums=()
   while IFS= read -r n; do
@@ -237,7 +247,7 @@ record_pending_pr_removal_set() { # KEY NEWLINE_TARGETS: rewrite the pending pul
     nums+=("$n")
   done <<< "$remaining"
   if [ "${#nums[@]}" = 0 ]; then
-    set_label_removal_record "$k" factoryLabelRemovalPrPending false null null
+    set_label_removal_record "$k" factoryLabelRemovalPrPending false null null "$held"
     return $?
   fi
   first=${nums[0]}
@@ -247,11 +257,79 @@ record_pending_pr_removal_set() { # KEY NEWLINE_TARGETS: rewrite the pending pul
     prs=$(printf '%s\n' "${nums[@]}" | jq -sc 'map(tonumber)')
   fi
   if [ -n "$prs" ]; then
-    set_label_removal_record "$k" factoryLabelRemovalPrPending true "$first" "$prs" || rc=1
+    set_label_removal_record "$k" factoryLabelRemovalPrPending true "$first" "$prs" "$held" || rc=1
   else
-    set_label_removal_record "$k" factoryLabelRemovalPrPending true "$first" || rc=1
+    set_label_removal_record "$k" factoryLabelRemovalPrPending true "$first" "" "$held" || rc=1
   fi
   return $rc
+}
+# remove_factory_hold_labels KEY PR [LOCK_HELD]: remove the factory-added needs-human labels from the
+# Linear ticket and the pull request and clear their pending removal records, as a confirmed fix start
+# or a finished root-cause step handing the claim to review or the merge queue must do. Uses the
+# loop's current label flags; records a pending removal on any failure and returns 1 when one failed.
+remove_factory_hold_labels() { # KEY PR [LOCK_HELD]
+  local k=$1 pr=$2 held=${3:-0} state failed=0 pr_record_other remaining primary union
+  state="$(claim_dir "$k")/state.json"
+  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ "$TICKET_LABEL_RETRIED" = 0 ]; then
+    TICKET_LABEL_RETRIED=1
+    if retry orca linear label remove "$k" --label needs-human >/dev/null 2>&1; then
+      log "$k" remediate "removed factory-added needs-human label from $k while restarting PR $pr"
+      set_label_removal_record "$k" factoryLabelRemovalTicketPending false "" "" "$held" || true
+      TICKET_NEEDS_HUMAN=0
+    else
+      echo "warning: failed to remove factory-added needs-human label from $k"
+      log "$k" remediate "failed to remove factory-added needs-human label from $k for PR $pr"
+      if ! set_label_removal_record "$k" factoryLabelRemovalTicketPending true "" "" "$held"; then
+        log "$k" remediate "could not record pending factory label removal for $k"
+      fi
+      failed=1
+    fi
+  fi
+  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ "$PR_LABEL_RETRIED_PR" != "$pr" ]; then
+    PR_LABEL_RETRIED_PR=$pr
+    # A pending removal record can name another open pull request on the same branch, so only touch the record when it
+    # is this pull request's own (or absent); a retry for another pull request does not skip this removal.
+    pr_record_other=0
+    if jq -e --arg pr "$pr" '(.factoryLabelRemovalPrPending == true) and (((.factoryLabelRemovalPr // "") | tostring) as $p | ($p | test("^[0-9]+$")) and ($p != $pr))' "$state" >/dev/null 2>&1; then
+      pr_record_other=1
+    fi
+    if retry cr_label_remove "$REPO_GH" "$pr" needs-human >/dev/null 2>&1; then
+      log "$k" remediate "removed factory-added needs-human label from PR $pr while restarting"
+      if [ "$(jq -r '.factoryLabelRemovalPrPending // false' "$state" 2>/dev/null)" = true ]; then
+        remaining=$(pending_pr_targets "$state" "$pr")
+        if printf '%s\n' "$remaining" | grep -qx -- "$pr"; then
+          remaining=$(printf '%s\n' "$remaining" | grep -vx -- "$pr" || true)
+          if ! record_pending_pr_removal_set "$k" "$remaining" "$held"; then
+            log "$k" remediate "could not update the pending factory label removal record after removing PR $pr from the pending set"
+          fi
+        fi
+      fi
+      PR_NEEDS_HUMAN=0
+    else
+      echo "warning: failed to remove factory-added needs-human label from PR $pr"
+      log "$k" remediate "failed to remove factory-added needs-human label from PR $pr"
+      if [ "$pr_record_other" = 1 ]; then
+        log "$k" remediate "kept pending factory pull request label removal record for another pull request; failed to record PR $pr"
+        primary=$(jq -r '.factoryLabelRemovalPr // empty' "$state" 2>/dev/null)
+        union=$(jq -c --argjson cur "$pr" --arg primary "$primary" '
+          (if ($primary | test("^[0-9]+$")) then [($primary | tonumber)] else [] end)
+          + ((.factoryLabelRemovalPrs // []) | if type == "array" then . else [] end)
+          + [$cur]
+          | map(select(type == "number" or ((tostring | test("^[0-9]+$")))))
+          | map(tonumber) | unique | sort
+        ' "$state" 2>/dev/null)
+        if [ -z "$union" ] || ! set_label_removal_record "$k" factoryLabelRemovalPrPending true "$primary" "$union" "$held"; then
+          log "$k" remediate "could not record pending factory label removal for PR $pr"
+        else
+          log "$k" remediate "added PR $pr to the pending factory pull request label removal set for $k"
+        fi
+      elif ! set_label_removal_record "$k" factoryLabelRemovalPrPending true "$pr" "" "$held"; then
+        log "$k" remediate "could not record pending factory label removal for PR $pr"
+      fi
+      failed=1
+    fi
+  fi
+  return $failed
 }
 stale_record_complete() { # KEY PR: factory review approved for the current head and current owner approval accepted
   local k=$1 pr=$2 f head aw pending_pr ok=0
@@ -1028,8 +1106,12 @@ while [ "$i" -lt "$COUNT" ]; do
     # left (a check passed on rerun or a person resolved the thread), hand the claim on to review or
     # the merge queue without charging a round, since the root-cause step never charges one.
     ROOT_CAUSE_HANDON=0
+    ROOT_CAUSE_HANDOFF_RETRY=0
     if [ "$(jq -r '.dispatchStage // empty' "$F" 2>/dev/null)" = root-cause ]; then
       ROOT_CAUSE_HANDON=1
+      if jq -e --arg pr "$PR" '(.rootCause|type)=="object" and (((.rootCause.pr // "")|tostring)==$pr) and (.rootCause.handoffRetry == true)' "$F" >/dev/null 2>&1; then
+        ROOT_CAUSE_HANDOFF_RETRY=1
+      fi
     fi
     # A finished fix that nobody can move on to review or merge uses the limit and counter of the
     # round that just finished: a clash round moves on within limits.maxClashRounds and clashRounds,
@@ -1044,7 +1126,7 @@ while [ "$i" -lt "$COUNT" ]; do
     else
       FINISHED_EXTRA=$PENDING_ATTEMPTS
     fi
-    if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
+    if [ "$ROOT_CAUSE_HANDON" = 0 ] || [ "$ROOT_CAUSE_HANDOFF_RETRY" = 1 ]; then
       if [ "$FINISHED_ROUND_KIND" = review ]; then
         # A finished extra review round always goes on to its review, also the last one of the
         # budget: only continuation retries that already reached limits.maxRemediationAttempts
@@ -1078,6 +1160,11 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
         unlock_claim; continue
       fi
+      if ! remove_factory_hold_labels "$K" "$PR" 1; then
+        echo "warning: could not remove factory-added needs-human label before continuing the merge queue for $K PR $PR"
+        log "$K" remediate "could not remove factory-added needs-human label before continuing the merge queue for PR $PR, retrying next sweep"
+        unlock_claim; continue
+      fi
       if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
         if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
       fi
@@ -1096,6 +1183,11 @@ while [ "$i" -lt "$COUNT" ]; do
     if [ "$(policy '.stageRouting.codeReviewer // "worker"')" = bot ]; then
       if [ "$DRY" = 1 ]; then
         echo "WOULD request a bot review for $K: PR $PR has no fixable blocker and no approval for the current head"
+        unlock_claim; continue
+      fi
+      if ! remove_factory_hold_labels "$K" "$PR" 1; then
+        echo "warning: could not remove factory-added needs-human label before requesting a bot review for $K PR $PR"
+        log "$K" remediate "could not remove factory-added needs-human label before requesting a bot review for PR $PR, retrying next sweep"
         unlock_claim; continue
       fi
       unlock_claim
@@ -1127,9 +1219,8 @@ while [ "$i" -lt "$COUNT" ]; do
           # directly so it cannot retry forever.
           lock_claim "$K" || true
           if [ "$CLAIM_LOCKED" = 1 ]; then
-            if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
-              if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
-            fi
+            if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+            [ "$ROOT_CAUSE_HANDON" = 1 ] && mark_root_cause_handoff_retry "$F"
             "$SF/bin/claimctl.sh" unlock "$K"
           fi
           echo "failed to request a bot review for $K PR $PR after a finished fix"
@@ -1149,6 +1240,11 @@ while [ "$i" -lt "$COUNT" ]; do
     if [ "$CAP_ACTIVE" -gt "$CAP_MAX" ]; then
       echo "skip $K: over global implementation cap ($CAP_ACTIVE active, limit $CAP_MAX)"
       log "$K" remediate "skip: over global implementation cap for PR $PR"
+      unlock_claim; continue
+    fi
+    if ! remove_factory_hold_labels "$K" "$PR" 1; then
+      echo "warning: could not remove factory-added needs-human label before handing $K PR $PR to review"
+      log "$K" remediate "could not remove factory-added needs-human label before handing PR $PR to review, retrying next sweep"
       unlock_claim; continue
     fi
     REVIEW_ROLE=$(stage_role review)
@@ -1180,9 +1276,8 @@ while [ "$i" -lt "$COUNT" ]; do
       # carries nothing pending to drop, so charge the attempt directly so it cannot retry forever.
       lock_claim "$K" || true
       if [ "$CLAIM_LOCKED" = 1 ]; then
-        if [ "$ROOT_CAUSE_HANDON" = 0 ]; then
-          if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
-        fi
+        if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
+        [ "$ROOT_CAUSE_HANDON" = 1 ] && mark_root_cause_handoff_retry "$F"
         "$SF/bin/claimctl.sh" unlock "$K"
       fi
       echo "failed to start a review worker for $K PR $PR after a finished fix"
@@ -1549,59 +1644,7 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "failed to record the fix attempt for $K PR $PR"
     log "$K" remediate "failed to record the fix attempt for PR $PR: could not update attempts"
   fi
-  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ "$TICKET_LABEL_RETRIED" = 0 ]; then
-    if retry orca linear label remove "$K" --label needs-human >/dev/null 2>&1; then
-      log "$K" remediate "removed factory-added needs-human label from $K while restarting PR $PR"
-      set_label_removal_record "$K" factoryLabelRemovalTicketPending false || true
-    else
-      echo "warning: failed to remove factory-added needs-human label from $K"
-      log "$K" remediate "failed to remove factory-added needs-human label from $K for PR $PR"
-      if ! set_label_removal_record "$K" factoryLabelRemovalTicketPending true; then
-        log "$K" remediate "could not record pending factory label removal for $K"
-      fi
-    fi
-  fi
-  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ "$PR_LABEL_RETRIED_PR" != "$PR" ]; then
-    # A pending removal record can name another open pull request on the same branch, so only touch the record when it
-    # is this pull request's own (or absent); a retry for another pull request does not skip this removal.
-    PR_RECORD_OTHER=0
-    if jq -e --arg pr "$PR" '(.factoryLabelRemovalPrPending == true) and (((.factoryLabelRemovalPr // "") | tostring) as $p | ($p | test("^[0-9]+$")) and ($p != $pr))' "$F" >/dev/null 2>&1; then
-      PR_RECORD_OTHER=1
-    fi
-    if retry cr_label_remove "$REPO_GH" "$PR" needs-human >/dev/null 2>&1; then
-      log "$K" remediate "removed factory-added needs-human label from PR $PR while restarting"
-      if [ "$(jq -r '.factoryLabelRemovalPrPending // false' "$F" 2>/dev/null)" = true ]; then
-        PR_REMAINING_NOW=$(pending_pr_targets "$F" "$PR")
-        if printf '%s\n' "$PR_REMAINING_NOW" | grep -qx -- "$PR"; then
-          PR_REMAINING_NOW=$(printf '%s\n' "$PR_REMAINING_NOW" | grep -vx -- "$PR" || true)
-          if ! record_pending_pr_removal_set "$K" "$PR_REMAINING_NOW"; then
-            log "$K" remediate "could not update the pending factory label removal record after removing PR $PR from the pending set"
-          fi
-        fi
-      fi
-    else
-      echo "warning: failed to remove factory-added needs-human label from PR $PR"
-      log "$K" remediate "failed to remove factory-added needs-human label from PR $PR"
-      if [ "$PR_RECORD_OTHER" = 1 ]; then
-        log "$K" remediate "kept pending factory pull request label removal record for another pull request; failed to record PR $PR"
-        PR_RECORD_PRIMARY=$(jq -r '.factoryLabelRemovalPr // empty' "$F" 2>/dev/null)
-        PR_RECORD_UNION=$(jq -c --argjson cur "$PR" --arg primary "$PR_RECORD_PRIMARY" '
-          (if ($primary | test("^[0-9]+$")) then [($primary | tonumber)] else [] end)
-          + ((.factoryLabelRemovalPrs // []) | if type == "array" then . else [] end)
-          + [$cur]
-          | map(select(type == "number" or ((tostring | test("^[0-9]+$")))))
-          | map(tonumber) | unique | sort
-        ' "$F" 2>/dev/null)
-        if [ -z "$PR_RECORD_UNION" ] || ! set_label_removal_record "$K" factoryLabelRemovalPrPending true "$PR_RECORD_PRIMARY" "$PR_RECORD_UNION"; then
-          log "$K" remediate "could not record pending factory label removal for PR $PR"
-        else
-          log "$K" remediate "added PR $PR to the pending factory pull request label removal set for $K"
-        fi
-      elif ! set_label_removal_record "$K" factoryLabelRemovalPrPending true "$PR"; then
-        log "$K" remediate "could not record pending factory label removal for PR $PR"
-      fi
-    fi
-  fi
+  remove_factory_hold_labels "$K" "$PR" 0 || true
   [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
   log "$K" fix "fix worker started for PR $PR: blocker $BLOCKER_DESC, round $ROUND of $ROUND_MAX, $ROUND_WORD, limit $ROUND_LIMIT_KEY"
   echo "fix worker started for $K PR $PR: blocker $BLOCKER_DESC, round $ROUND of $ROUND_MAX, $ROUND_WORD, limit $ROUND_LIMIT_KEY"

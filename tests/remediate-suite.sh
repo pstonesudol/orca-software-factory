@@ -3234,4 +3234,109 @@ jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
 ok "DEV-818 F2: after the head moves the same change request is handled with no second worker and no second round" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e --arg t \"$CR_TOKEN\" '.attempts==1 and (.handledChangesRequested // \"\") == \$t and (.pendingChangesRequested // null)==null' '$F' >/dev/null"
 
+echo "--- DEV-818 F6: a released claim handed on to review after root-cause removes its factory needs-human labels"
+jq '.limits.maxRemediationAttempts=2 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=0 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -f "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+claim released 0
+jq '.attempts=1 | .factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"review_finding",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_DISPATCH_ID=disp-rc-f6 run)
+ok "DEV-818 F6 exit 8: root-cause starts and the factory labels stay for the later fix start" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .factoryReleaseReason==\"stage fix made no progress\"' '$F' >/dev/null && grep -qx needs-human '$STUB_LABELS_FILE' && ! grep -q 'linear label remove ENG-1' '$STUB_LOG'"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_DISPATCH_ID=disp-review-f6 run)
+ok "DEV-818 F6 hand-on: the root-cause hand-on to review removes both factory labels before set-stage" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && grep -q '^gh pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && ! grep -qx needs-human '$STUB_LABELS_FILE' && jq -e '.stage==\"review\" and (.factoryReleaseReason // \"\") == \"\" and (.factoryLabelRemovalTicketPending // false) == false and (.factoryLabelRemovalPrPending // false) == false' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+printf 'clean\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "DEV-818 F6 next sweep: no owner-only hold remains for the removed ticket label" "[ $rc = 0 ] && ! grep -q 'owner-only hold' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F6: a root-cause hand-on to the merge queue removes factory labels before launching merge"
+rm -f "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+claim fix 2
+jq '.dispatchId="disp-rc-merge" | .dispatchStage="root-cause" | .factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-merge",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=true | .reviewPostedHead="def456"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+cp "$SFT/bin/merge.sh" "$T/merge.real-f6"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.real-f6" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "DEV-818 F6 merge hand-on: both factory labels are removed before merge.sh starts" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && grep -q '^gh pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && ! grep -qx needs-human '$STUB_LABELS_FILE'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 F6: a root-cause hand-on to bot review removes factory labels before requesting it"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 2
+jq '.dispatchId="disp-rc-bot" | .dispatchStage="root-cause" | .factoryReleaseReason="stage fix made no progress" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-bot",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+cp "$SFT/bin/review-stage.sh" "$T/review-stage.real-f6"
+cat > "$SFT/bin/review-stage.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "review-stage.sh args: $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/review-stage.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+cp "$T/review-stage.real-f6" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+ok "DEV-818 F6 bot hand-on: both factory labels are removed before the bot review request" "[ $rc = 0 ] && grep -qF 'review-stage.sh args: start ENG-1 5' '$STUB_LOG' && grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && grep -q '^gh pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && ! grep -qx needs-human '$STUB_LABELS_FILE'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+printf 'clean\n' > "$STUB_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 thread: failed review starts after the root-cause hand-on are counted and capped"
+jq '.limits.maxRemediationAttempts=2 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=0 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 0
+jq '.dispatchId="disp-rc-retry" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-retry",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.real-retry"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "run.sh-stub $*" >> "$STUB_LOG"
+exit 1
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "first failed review start after root-cause: the initial hand-on ran once and the failure charges one attempt and marks the retry" "[ $rc = 0 ] && grep -q 'run.sh-stub ENG-1 review' '$STUB_LOG' && jq -e '.attempts==1 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "second failed review start after root-cause: still within the limit, it retries and charges the second attempt" "[ $rc = 0 ] && grep -q 'run.sh-stub ENG-1 review' '$STUB_LOG' && jq -e '.attempts==2 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "third sweep after the failed hand-offs: the budget is used up, the owner is asked and no review start is retried" "[ $rc = 0 ] && ! grep -q 'run.sh-stub' '$STUB_LOG' && jq -e '.attempts==2 and .ownerAskedAt != null and .ownerAskBlocker==\"a finished fix that could not be moved on to review or merge\"' '$F' >/dev/null && grep -q 'limits.maxRemediationAttempts (2 of 2 fix rounds used)' '$STUB_LOG'"
+cp "$T/run.real-retry" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-818 thread: a failed bot review request after the root-cause hand-on is counted and capped"
+jq '.stageRouting.codeReviewer="bot" | .limits.maxRemediationAttempts=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 0
+jq '.dispatchId="disp-rc-bot-retry" | .dispatchStage="root-cause" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-bot-retry",startedAt:"2026-01-01T00:00:00Z"} | .reviewApproved=false | del(.reviewPostedHead)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/review-stage.sh" "$T/review-stage.real-retry"
+cat > "$SFT/bin/review-stage.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "review-stage.sh args: $*" >> "$STUB_LOG"
+exit 1
+EOS
+chmod +x "$SFT/bin/review-stage.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "first failed bot review request after root-cause: the failure charges one attempt and marks the retry" "[ $rc = 0 ] && grep -qF 'review-stage.sh args: start ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .rootCause.handoffRetry==true and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
+ok "second sweep after the failed bot review requests: the budget is used up and the owner is asked before another request" "[ $rc = 0 ] && ! grep -q 'review-stage.sh args' '$STUB_LOG' && jq -e '.attempts==1 and .ownerAskedAt != null and .ownerAskBlocker==\"a finished fix that could not be moved on to review or merge\"' '$F' >/dev/null && grep -q 'limits.maxRemediationAttempts (1 of 1 fix rounds used)' '$STUB_LOG'"
+cp "$T/review-stage.real-retry" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+jq '.limits.maxRemediationAttempts=2 | del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
