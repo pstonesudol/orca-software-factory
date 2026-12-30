@@ -172,11 +172,26 @@ slot_alive() {
   fi
 }
 
-# signal_slot SLOT SIGNAL: signal the suite's own process group when one was verified at start, else
-# just the pid. SLOT_PGID is only set when ps confirmed pgid equals pid, so a group kill after the
-# leader has gone can never reach a group that is not the suite's own.
+# lookup_slot_pgid SLOT: record the suite's process group id when ps confirms pgid equals pid.
+# A group kill after the leader has gone can never reach a group that is not the suite's own.
+lookup_slot_pgid() {
+  local slot="$1" pgid pid="${SLOT_PID[$1]}"
+  [ -n "$pid" ] || return 0
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || true
+  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
+    SLOT_PGID[$slot]="$pgid"
+  fi
+}
+
+# signal_slot SLOT SIGNAL: signal the suite's own process group when one was verified at start or
+# look it up now and verify it with ps before signalling the group, else just the pid.
 signal_slot() {
-  local slot="$1" sig="$2" pgid="${SLOT_PGID[$1]}" pid="${SLOT_PID[$1]}"
+  local slot="$1" sig="$2" pgid pid
+  if [ -z "${SLOT_PGID[$1]}" ]; then
+    lookup_slot_pgid "$slot"
+  fi
+  pgid="${SLOT_PGID[$1]}"
+  pid="${SLOT_PID[$1]}"
   if [ -n "$pgid" ]; then
     kill "-$sig" -- "-$pgid" 2>/dev/null || true
   elif [ -n "$pid" ]; then
@@ -233,7 +248,7 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
 start_suite() { # SLOT PLAN_INDEX
-  local slot="$1" idx="$2" p label base name tmpdir logfile pid pgid
+  local slot="$1" idx="$2" p label base name tmpdir logfile pid
   p="${PLAN_PATHS[$idx]}"
   label="${PLAN_LABELS[$idx]}"
   base="${label#tests/}"
@@ -248,14 +263,12 @@ start_suite() { # SLOT PLAN_INDEX
   ( TMPDIR="$tmpdir"; export TMPDIR; exec bash "$p" ) </dev/null >"$logfile" 2>&1 &
   pid="$!"
   set +m
-  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || true
-  SLOT_PGID[$slot]=""
-  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
-    SLOT_PGID[$slot]="$pgid"
-  fi
+  # Record the slot before the ps lookup so a signal arriving while ps runs still stops the suite.
   SLOT_PID[$slot]="$pid"
+  SLOT_PGID[$slot]=""
   SLOT_PLAN[$slot]="$idx"
   SLOT_START[$slot]="$SECONDS"
+  lookup_slot_pgid "$slot"
   printf 'started %s\n' "$label"
 }
 
