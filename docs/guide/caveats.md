@@ -4,7 +4,7 @@
 
 - One checkout per ticket, but one machine: parallel worktrees share ports and one shared check limit.
   e2e suites that bind fixed ports must run through `bin/with-lock.sh e2e -- <command>`, one at a time.
-  Every local check (test suites, lint, typecheck, shellcheck, actionlint, unit tests, builds used as a check and the policy test commands) runs as `bin/with-check.sh -- <command>` (with `bash -c` for a compound command), each suite or shard on its own and never several suites in parallel inside one wrapper, and the queue shares `limits.maxConcurrentChecks` (default 4) across all workspaces with a waiting line that shows the queue position and limit.
+  Every local check (test suites, lint, typecheck, shellcheck, actionlint, unit tests, builds used as a check and the policy test commands) runs as `bin/with-check.sh -- <command>` (with `bash -c` for a compound command), each suite or shard on its own and never several suites in parallel inside one wrapper, and the queue shares `limits.maxConcurrentChecks` (default 4) across all workspaces with a waiting line that shows the queue position and limit; waiting e2e lock holders also keep arrival order and print their position and limit.
   A waiting for a free check slot line is a queue wait, not a hang, so use a long timeout or a background run and do not stop and restart it.
 - Squash merges only, never GitHub auto-merge, never bypass branch protection.
   The branch must be up to date before merging, so overlapping PRs are re-tested in turn.

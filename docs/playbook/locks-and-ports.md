@@ -8,7 +8,8 @@ A lock directory and a fresh claim directory are won by an exclusive token file 
 bin/lock.sh acquire including both stale takeover paths, bin/claimctl.sh claim and lock, bin/idea-claim.sh and the bin/install-fix.sh fallback all use this rule.
 A lock taken by bin/lock.sh with records the holder pid, start time and the command's own process group in owner.json, and is taken over at once when that pid is dead and its process group is gone; a live holder keeps it regardless of age, and a lock without holder fields keeps the 90 minute and ownerless rules.
 The command runs in its own process group, so killing lock.sh and its command while the caller is still alive still releases the lock.
-bin/lock.sh with prints a waiting line when it has to wait and on exit releases only a lock it still owns.
+When with-lock.sh e2e wraps with-check.sh, the e2e lock records the actual check command group instead of the wrapper process group and stays held until that group is gone, even if both lock.sh and with-check.sh are killed.
+bin/lock.sh with keeps waiting holders in arrival order using tickets under a hidden state/locks/.wait-<name> directory, prints a waiting line with its position and limit, repeats it about every 60 seconds, and on exit releases only a lock it still owns.
 bin/install-fix.sh refreshes the install lock while the install runs, including while its template suites wait for check queue slots, so a long wait does not make the install lock stale.
 Event and sweep chats must acquire pr-<N> before editing a PR title or body or pushing to its branch, and release it after.
 The merge queue registry at state/merge-queue/ is state, not a lock: one JSON file per waiting pull request plus the shared turns log (state/merge-queue/turns) and shared wake marker.
@@ -29,7 +30,7 @@ Workers get this rule in their spec.
 
 ## E2E ports
 Parallel worktrees collide when an e2e config uses fixed ports or a dev server allows only one instance per checkout.
-Rule: run e2e one at a time, always through bin/with-lock.sh e2e -- <command>, which waits for the e2e lock before taking the single exclusive e2e place in the shared check queue and running the command, so a run waiting for the install lock takes no check slot.
+Rule: run e2e one at a time, always through bin/with-lock.sh e2e -- <command>, which waits for the e2e lock in arrival order and prints its waiting position and limit before taking the single exclusive e2e place in the shared check queue and running the command, so a run waiting for the e2e or install lock takes no check slot, and the lock stays held until the actual e2e command group exits.
 
 ## Docker checks
 A hung Docker daemon makes `docker info` block forever: two QA workers waited on it during DEV-544 until the watchdog released the claim 49 minutes later.
