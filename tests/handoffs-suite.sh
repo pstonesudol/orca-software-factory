@@ -100,6 +100,10 @@ ok "a claim whose stage was started by a session is never listed" "[ $rc = 0 ] &
 write_claim disp-2 disp-1 ""
 run_list STUB_WSTATE=settled
 ok "a claim that moved on from the script-started dispatch is never listed" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
+write_claim disp-1 disp-1 ""
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" set-stage ENG-1 qa >/dev/null 2>&1
+run_list STUB_WSTATE=settled
+ok "a claim moved on without a new dispatch clears the handoff and is not listed again" "[ $rc = 0 ] && [ ! -s '$T/out' ] && jq -e '.stage==\"qa\" and (has(\"leadPending\")|not) and (has(\"leadTakenAt\")|not)' '$CF' >/dev/null"
 # terminal behavior through score-summary quiet sweep
 rm -rf "$SF/state/sweeps"
 : > "$STUB_LOG"

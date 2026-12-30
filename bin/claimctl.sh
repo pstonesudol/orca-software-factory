@@ -198,6 +198,7 @@ case $cmd in
                            elif $old != "" and $old != "done" and $old != "released" then $old
                            else "" end)
          | if .dispatchStage == "" then del(.dispatchStage) else . end
+         | del(.leadPending, .leadReadyAt, .leadTakenAt)
        else del(.dispatchStage) end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"

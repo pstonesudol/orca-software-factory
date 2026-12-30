@@ -1366,5 +1366,12 @@ state dev "$OLD" "" "$OLD"; set_dispatch disp-2; set_lead disp-1 "$READY10"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-moved" 2>&1; rc=$?
 ok "a leadPending that names an older dispatch gives no handoff wait" "[ $rc = 0 ] && ! grep -q 'session handoff' '$T/log/wd-lead-moved' && grep -q '^released ENG-1' '$T/log/wd-lead-moved'"
+state dev "$NOW" "" "$NOW"; set_dispatch disp-1; set_lead disp-1 "$READY60"
+"$SFT/bin/handoffs.sh" take ENG-1 disp-1 > "$T/log/wd-lead-take" 2>&1; rc=$?
+ok "a script-started handoff is taken under the claim lock" "[ $rc = 0 ] && jq -e '(.leadTakenAt // \"\") != \"\"' '$F' >/dev/null"
+env -u FACTORY_SCRIPT_START FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-1 qa >/dev/null 2>&1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-taken-moved" 2>&1; rc=$?
+ok "after take and a move, a handoff ready an hour ago no longer releases the claim" "[ $rc = 0 ] && ! grep -q 'session handoff' '$T/log/wd-lead-taken-moved' && ! grep -q 'worker-release\|needs-human' '$STUB_LOG' && jq -e '.stage==\"qa\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
