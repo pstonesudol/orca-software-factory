@@ -471,8 +471,8 @@ def q_raw_asks:
     | if ([ $asks[] | select(. == null) ] | length) > 0 then null else $asks end
   else
     (.question.gist as $g | .question.text as $t
-     | if ($g | q_nonblank) then {question: $g, choices: [], multiple: false}
-       elif ($t | q_nonblank) then {question: $t, choices: [], multiple: false}
+     | if ($g | q_nonblank) then [{question: $g, choices: [], multiple: false}]
+       elif ($t | q_nonblank) then [{question: $t, choices: [], multiple: false}]
        elif ((($g | type) == "string") or (($t | type) == "string")) then []
        else null end)
   end;
