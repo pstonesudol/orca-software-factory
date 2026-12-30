@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/with-check-suite.sh [REPO_DIR]
 # Stub tests for DEV-819: the shared local check queue in bin/with-check.sh, dead check tickets,
 # dead lock holders in bin/lock.sh with, the e2e wrapper in bin/with-lock.sh and pass-through
