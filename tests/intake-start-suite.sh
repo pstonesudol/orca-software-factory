@@ -126,5 +126,49 @@ ok "a worktree failure releases the claim with a comment and reset state" "[ $rc
 reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_STATUS_FAIL=1
 run
 ok "a failed Linear status write is a failure and never a second claim" "[ $rc = 1 ] && grep -q '^failure: ENG-1' '$T/out' && [ \$(grep -c '^orca linear comment add ENG-1 --body Claimed by Software Factory' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca linear status set ENG-1 --to In Progress' '$STUB_LOG') -ge 1 ] && ! grep -q '^run.sh ' '$STUB_LOG'"
+
+# DEV-816 safety, driven through bin/sweep.sh intake with the real gate, eligible.sh, claimctl.sh, approvals.sh,
+# release-holds.sh and intake-start.sh. Only run.sh and skip.sh are the recording stubs from above.
+SWR="$SF/state/sweeps/intake/report.json"
+sweep_intake() { rc=0; "$SF/bin/sweep.sh" intake > "$T/out" 2> "$T/err" </dev/null || rc=$?; }
+HELD_ISSUES='{"result":{"issues":['"$ISSUE1"',{"identifier":"ENG-2","priority":1,"createdAt":"2026-01-01T00:00:00Z","labels":[{"name":"needs-human"}],"title":"Needs a human"},{"identifier":"ENG-3","priority":1,"createdAt":"2026-01-01T00:00:00Z","labels":[{"name":"security"}],"title":"Security work"},{"identifier":"ENG-5","priority":1,"createdAt":"2026-01-01T00:00:00Z","labels":[],"title":"Parked on a hold"}]}}'
+hold_claim() {
+  mkdir -p "$SF/state/claims/test-app/ENG-5"
+  printf '%s\n' '{"issue":"ENG-5","repo":"acme/test-app","stage":"dev","onHold":true,"waitingForIssue":"ENG-99","attempts":0,"stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-5/state.json"
+  cp "$SF/state/claims/test-app/ENG-5/state.json" "$T/eng5.before"
+}
+ok "the test policy excludes needs-human and security tickets from intake" "jq -e '(.linear.excludedLabels|index(\"needs-human\") != null) and (.linear.excludedLabels|index(\"security\") != null)' '$P' >/dev/null"
+
+reset_case; issues "$HELD_ISSUES"; hold_claim
+sweep_intake
+ok "sweep: a clear, unblocked, released ticket is claimed and its first stage started with no session" "[ $rc = 1 ] && [ ! -s '$T/out' ] && grep -q '^run.sh ENG-1 triage stub/dev rc=0' '$STUB_LOG' && [ \$(grep -c '^run.sh ' '$STUB_LOG') = 1 ] && jq -e '.stage != \"released\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && jq -e '.outcome==\"quiet\" and .claimed==1 and .started==1' '$SWR' >/dev/null"
+ok "sweep: needs-human and security tickets get no claim and no worker" "[ ! -d '$SF/state/claims/test-app/ENG-2' ] && [ ! -d '$SF/state/claims/test-app/ENG-3' ] && ! grep -q '^run.sh ENG-[235] ' '$STUB_LOG'"
+ok "sweep: an onHold claim gets no worker and its state is unchanged" "cmp -s '$SF/state/claims/test-app/ENG-5/state.json' '$T/eng5.before'"
+ok "sweep: no label is added or removed anywhere and held tickets get no comment or status write" "! grep -qE '^orca linear label |--add-label|--remove-label' '$STUB_LOG' && ! grep -qE '^orca linear (comment add|status set) ENG-[235] ' '$STUB_LOG'"
+ok "sweep: the script start runs with the caller terminal handle" "grep -q '^orca terminal create .*--title Factory script runner --command exec tail -f /dev/null' '$STUB_LOG'"
+
+reset_case; issues '{"result":{"issues":[{"identifier":"ENG-2","priority":1,"createdAt":"2026-01-01T00:00:00Z","labels":[{"name":"needs-human"}],"title":"Needs a human"},{"identifier":"ENG-3","priority":1,"createdAt":"2026-01-01T00:00:00Z","labels":[{"name":"security"}],"title":"Security work"}]}}'; hold_claim
+sweep_intake
+ok "sweep: with only held tickets nothing is claimed, nothing is started and no session starts" "[ $rc = 1 ] && [ ! -s '$T/out' ] && ! grep -q '^run.sh ' '$STUB_LOG' && ! grep -qE '^orca linear (label|comment add|status set) ' '$STUB_LOG' && [ ! -d '$SF/state/claims/test-app/ENG-2' ] && [ ! -d '$SF/state/claims/test-app/ENG-3' ] && cmp -s '$SF/state/claims/test-app/ENG-5/state.json' '$T/eng5.before'"
+
+reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'
+"$SF/bin/lock.sh" acquire install other-owner >/dev/null 2>&1
+sweep_intake
+"$SF/bin/lock.sh" release install other-owner >/dev/null 2>&1
+ok "sweep: a held install lock claims nothing and starts no session" "[ $rc = 1 ] && [ ! -d '$SF/state/claims/test-app/ENG-1' ] && ! grep -q '^run.sh ' '$STUB_LOG'"
+
+reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'
+mkdir -p "$SF/state/claims/test-app/ENG-1"
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","attempts":1,"stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","releasedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+cp "$SF/state/claims/test-app/ENG-1/state.json" "$T/eng1.before"
+"$SF/bin/lock.sh" acquire claim-test-app-ENG-1 other-owner 600 >/dev/null 2>&1; lrc=$?
+sweep_intake
+"$SF/bin/lock.sh" release claim-test-app-ENG-1 other-owner >/dev/null 2>&1
+ok "sweep: a held claim lock blocks the re-claim and the worker start" "[ $lrc = 0 ] && ! grep -q '^run.sh ' '$STUB_LOG' && ! grep -q '^orca linear status set ENG-1 ' '$STUB_LOG' && cmp -s '$SF/state/claims/test-app/ENG-1/state.json' '$T/eng1.before'"
+
+reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_STATUS_FAIL=1
+sweep_intake
+ok "sweep: a failed script start is a failure report that starts a session, never silent" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/out' && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"intake-start.sh\")]|length)==1' '$SWR' >/dev/null"
+unset STUB_STATUS_FAIL
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
