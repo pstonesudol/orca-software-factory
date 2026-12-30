@@ -930,6 +930,16 @@ hand_fix_claim ENG-275 oldhead
 F257="$SFT/state/claims/test-app/ENG-275/state.json"
 rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_FAIL=1 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-275 fix stub/a > "$T/run257.out" 2>&1 || rc=$?
 ok "F12: a hand-started fix whose branch list cannot be read removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F257' >/dev/null"
+echo "--- DEV-757 F15: a hand-started fix folds journaled post-start updates before clearing the round record"
+new_claim ENG-276
+F276="$SFT/state/claims/test-app/ENG-276/state.json"
+jq '.stage="review" | .dispatchId="disp-clash-done" | .dispatchStage="fix" |
+    .clashRounds=1 | .reviewApproved=false | .clashCountedHead="oldhead"' "$F276" > "$F276.tmp" && mv "$F276.tmp" "$F276"
+mkdir -p "$(dirname "$F276")/pending-updates"
+printf '{"set":{"lastFixRoundKind":"clash","lastFixRoundDispatch":"disp-clash-review","staleReviewStartedHead":"oldhead"},"del":["clashCountedHead"]}\n' > "$(dirname "$F276")/pending-updates/update-clash-review.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-276 fix stub/a > "$T/run276.out" 2>&1 || rc=$?
+ok "F15: run.sh fix folds the journal, clears the folded clash record and leaves no journal to restore it" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! find '$(dirname "$F276")/pending-updates' -name '*.json' 2>/dev/null | grep -q . && jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and .clashRounds==1 and .staleReviewStartedHead==\"oldhead\" and (has(\"clashCountedHead\")|not) and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F276' >/dev/null"
 echo "--- DEV-759 F2: a hand-started fix records the review kind for an eligible extra round"
 cp "$SFT/intake-policy.json" "$T/pol.before-f2"
 jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
