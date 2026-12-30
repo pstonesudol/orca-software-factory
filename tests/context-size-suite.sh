@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034 # variables used inside the eval'd ok() assertions
 # tests/context-size-suite.sh
 # Stub suite for bin/context-size.sh and the limits.maxContextTokens validator rules.
 # Builds a fixture log, policy, bots folder, Claude folder and sqlite3 database in a temporary folder.
