@@ -801,6 +801,16 @@ STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-adopt-active)]")" STUB_WORK
 ok "marked recently active worker: dispatch adopted and claim kept active" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-adopt-active\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
 ok "marked recently active worker: no stop, no needs-human, reason names the dispatch" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-adopt-active is live and active [0-9]*m ago, not released' '$T/log/watchdog-mark-active' && grep -q 'adopted live dispatch disp-adopt-active' '$SFT/logs/factory.jsonl'"
 
+echo "--- DEV-818 F11: watchdog adopting a live root-cause start keeps factoryReleaseReason"
+state fix "$OLD" "$OLD" "$OLD"
+"$C" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"root-cause",worktree:$w,at:$at,by:"run-ENG-1-1",pr:5,cause:"failed_check",head:"def456"}')"
+"$C" set-field ENG-1 factoryReleaseReason "stage fix made no progress"
+jq --arg t "$OLD" '.updatedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-rc-adopt-f11)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-rc-adopt-f11" 2>&1
+ok "DEV-818 F11: a root-cause mark adopted by watchdog keeps factoryReleaseReason and records the root-cause try" "jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-adopt-f11\" and .factoryReleaseReason==\"stage fix made no progress\" and .rootCause.dispatch==\"disp-rc-adopt-f11\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && grep -q 'adopted live dispatch disp-rc-adopt-f11 for stage root-cause start in progress' '$SFT/logs/factory.jsonl'"
+
 mark_claim_mismatch() { # CLAIM_STAGE MARK_STAGE TIMESTAMP
   state "$1" "$3" "$3" "$3"
   "$C" set-json ENG-1 startInProgress "$(jq -nc --arg s "$2" --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{stage:$s,worktree:$w,at:$at,by:$by}')"
