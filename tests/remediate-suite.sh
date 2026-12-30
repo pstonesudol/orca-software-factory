@@ -3111,6 +3111,10 @@ hand_clash_claim '.lastFixRoundKind="real" | .lastFixRoundDispatch="disp-real" |
 rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "a hand-started looking fix with a recorded real round stays real and asks the owner" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
 
+hand_clash_claim '.dispatchId="disp-rc-hand" | .dispatchStage="root-cause" | .attempts=2 | .clashCountedHead="def456" | .fixRounds=[{pr:5,cause:"failed_check",head:"def456",dispatch:"d1",at:"2026-01-01T00:00:00Z"},{pr:5,cause:"failed_check",head:"def456",dispatch:"d2",at:"2026-01-02T00:00:00Z"}] | .rootCause={pr:5,tries:1,dispatch:"disp-rc-hand",startedAt:"2026-01-01T00:00:00Z"}'
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_COMPARE_OK=1 STUB_MERGE_BASE=def456 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a finished root-cause hand-on with clashCountedHead set is not a hand-started clash round and writes no clash kind" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"review\" and .attempts==2 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+
 hand_clash_claim '.reviewApproved=true | .reviewPostedHead="def456"'
 cp "$SFT/bin/merge.sh" "$T/merge.sh.real4"
 cat > "$SFT/bin/merge.sh" <<'EOS'
