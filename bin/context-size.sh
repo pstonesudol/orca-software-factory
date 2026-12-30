@@ -349,7 +349,7 @@ if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
   # Worker files that mention one of the target Claude dispatch ids.
   jq -r '.[] | select(.source == "claude") | .dispatch' "$WORK/workers_in.json" > "$WORK/claude_ids.txt" 2>/dev/null || : > "$WORK/claude_ids.txt"
   if [ -s "$WORK/claude_ids.txt" ]; then
-    pattern=$(tr '\n' '|' < "$WORK/claude_ids.txt" | sed 's/|$//')
+    sed 's/^/--dispatch-id /' "$WORK/claude_ids.txt" > "$WORK/claude_pat.txt" || { echo "context-size: cannot write a temporary file" >&2; exit 2; }
     : > "$WORK/cl_candidates.txt"
     : > "$WORK/cl_find.err"
     : > "$WORK/cl_grep.err"
@@ -357,7 +357,7 @@ if [ "$CL_STATUS" = ok ] || [ "$CL_STATUS" = partial ]; then
       find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -newer "$REF" -print0 2>"$WORK/cl_find.err"
     else
       find "$CLAUDE_DIR" -maxdepth 2 -type f -name '*.jsonl' -print0 2>"$WORK/cl_find.err"
-    fi | LC_ALL=C xargs -0 grep -E -l -- "--dispatch-id ($pattern)" 2>"$WORK/cl_grep.err" | grep -v '/subagents/' > "$WORK/cl_candidates.txt"
+    fi | LC_ALL=C xargs -0 grep -F -l -f "$WORK/claude_pat.txt" -- 2>"$WORK/cl_grep.err" | grep -v '/subagents/' > "$WORK/cl_candidates.txt"
     if [ -s "$WORK/cl_find.err" ] || [ -s "$WORK/cl_grep.err" ]; then
       CL_STATUS=partial; CL_MSG="some claude files could not be read"
     fi

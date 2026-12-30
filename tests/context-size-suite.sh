@@ -396,5 +396,19 @@ ok "an unreadable factory log exits 2 with an error" "[ $rc = 2 ] && grep -q 'fa
 rc=0; FACTORY_LOG="$T/no-such-log.jsonl" bash "$SCRIPT" --days 1 --json > "$T/missing-log.json" 2> "$T/missing-log.err" || rc=$?
 ok "a missing factory log exits 2 with an error" "[ $rc = 2 ] && grep -q 'factory log' '$T/missing-log.err'"
 
+# 18. Many Claude dispatch ids are matched from a pattern file, not one argument.
+MANY_LOG="$T/many-ids-log.jsonl"
+MANY_TS=$(utc_ago 10 M)
+{
+  printf '{"time":"%s","project":"P","issue":"DEV-900","stage":"dev","result":"worker started","event":"worker_start","model":"claude/claude-sonnet","dispatch":"ctx_main"}\n' "$MANY_TS"
+  i=0
+  while [ "$i" -lt 5000 ]; do
+    printf '{"time":"%s","project":"P","issue":"DEV-9%03d","stage":"dev","result":"worker started","event":"worker_start","model":"claude/claude-sonnet","dispatch":"ctx_many_%05d"}\n' "$MANY_TS" "$i" "$i"
+    i=$((i + 1))
+  done
+} > "$MANY_LOG"
+rc=0; FACTORY_LOG="$MANY_LOG" bash "$SCRIPT" --days 1 --json > "$T/many-ids.json" 2> "$T/many-ids.err" || rc=$?
+ok "many Claude dispatch ids are matched without a large grep argument" "[ $rc = 0 ] && jq -e '.complete == true and ([.sources[] | select(.name == \"claude\")][0].status == \"ok\") and ([.workers[] | select(.dispatch == \"ctx_main\")][0].tokens == 1000) and (.workers | length) == 5001' '$T/many-ids.json' >/dev/null"
+
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
