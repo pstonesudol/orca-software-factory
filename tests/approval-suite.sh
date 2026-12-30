@@ -138,6 +138,8 @@ cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_a","verdict":"live"}}}'; exit 0;;
+  "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_a"}}}'; exit 0;;
   "orchestration worker-list")
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
     if [ -n "${STUB_WORKER_LIST_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
@@ -546,6 +548,57 @@ ok "DEV-764: a plain title still reaches merge.sh unchanged and runs finish.sh" 
 BAD_C_OUT=$(grep -nE '(^|[^[:alnum:]_])(bash|sh)[[:space:]]+-c[[:space:]]*"' "$D"/bin/*.sh 2>/dev/null); BAD_C_RC=$?
 ok "DEV-764: no script in bin/ passes a double quoted command string to bash -c or sh -c" "[ $BAD_C_RC -eq 1 ]"
 [ $BAD_C_RC -eq 1 ] || printf '%s\n' "$BAD_C_OUT"
+
+echo "--- DEV-816: owner approval, a changed diff and locks behave the same when bin/sweep.sh runs the approval sweep"
+# The real precheck-approvals.sh gate, approvals.sh, approval.sh and clear-approval.sh run under bin/sweep.sh;
+# only merge.sh and finish.sh are the recording stubs from the DEV-764 block above.
+SWR="$SF/state/sweeps/approvals/report.json"
+sw_prep() { # HEAD_NOW
+  dev764_reset; rm -rf "$SF/state/sweeps"; : > "$SF/logs/factory.jsonl"
+  claim_subj abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE" "$PLAIN_TITLE"
+  echo "${1:-abc123}" > "$STUB_HEAD_FILE"
+}
+sw_run() { # ENV...
+  SW_RC=0
+  env GH_TRY_FAST=1 DEV764_MERGE_ARGV="$T/merge.argv" DEV764_FINISH_ARGV="$T/finish.argv" DEV764_MERGE_RC=0 "$@" \
+    "$SF/bin/sweep.sh" approvals > "$T/sw.out" 2> "$T/sw.err" </dev/null || SW_RC=$?
+}
+no_merge() { sleep 0.6; [ ! -e "$T/merge.argv" ] && [ ! -e "$T/merge.argv.done" ] && [ ! -e "$T/finish.argv" ]; }
+
+sw_prep; sw_run STUB_HAS_APPROVED=1 STUB_DIFF=same
+wait_for "[ -f '$T/merge.argv.done' ]"; w=$?
+ok "sweep: an owner approval on an unchanged diff starts exactly the merge approvals.sh starts today" "[ $w = 0 ] && [ \"\$(sed -n '1p' '$T/merge.argv')\" = ENG-1 ] && [ \"\$(sed -n '2p' '$T/merge.argv')\" = 5 ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
+ok "sweep: the approval it acted on is reported to one session" "[ $SW_RC = 0 ] && jq -e '.outcome==\"decision\" and ([.decisions[]|select(startswith(\"approved ENG-1 PR 5 via \"))]|length)==1 and (.failures|length)==0' '$SWR' >/dev/null"
+wait_for "[ -f '$T/finish.argv.done' ]"
+
+sw_prep; sw_run STUB_HAS_APPROVED=0 STUB_DIFF=same
+ok "sweep: no owner approval means no merge, no label change, no comment and no session" "[ $SW_RC = 1 ] && [ ! -s '$T/sw.out' ] && no_merge && ! grep -q '^gh pr edit\|^gh pr comment\|^gh pr merge' '$STUB_LOG' && jq -e '.outcome==\"quiet\"' '$SWR' >/dev/null"
+ok "sweep: a quiet approval gate never runs approvals.sh" "! jq -e '[.outputs[]|select(.script==\"approvals.sh\")]|length>0' '$SWR' >/dev/null"
+
+sw_prep def456; sw_run STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed
+ok "sweep: an approval on a changed diff is cancelled and nothing is merged" "no_merge && [ \$(grep -c -- 'pr edit 5 -R acme/test-app --add-label awaiting-merge-approval --remove-label merge-approved' '$STUB_LOG') = 1 ] && grep -q '^gh pr comment 5 ' '$STUB_LOG' && grep -q 'changed after approval' '$STUB_LOG' && grep -q 'approval cleared: PR diff changed' '$SF/logs/factory.jsonl' && ! grep -qx merge-approved '$STUB_LABELS_FILE'"
+ok "sweep: the cancelled approval leaves the claim awaiting approval and is reported" "[ $SW_RC = 0 ] && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null && jq -e '.outcome==\"decision\" and ([.decisions[]|select(test(\"cleared merge-approved\"))]|length)==1 and ([.decisions[]|select(startswith(\"approved \"))]|length)==0' '$SWR' >/dev/null"
+
+sw_prep
+"$SF/bin/lock.sh" acquire claim-test-app-ENG-1 other-owner 600 >/dev/null 2>&1; lrc=$?
+sw_run STUB_HAS_APPROVED=1 STUB_DIFF=same
+ok "sweep: a held claim lock blocks the merge and no label is changed" "[ $lrc = 0 ] && no_merge && ! grep -q '^gh pr edit\|^gh pr comment' '$STUB_LOG' && jq -e '[.outputs[]|select(.script==\"approvals.sh\")|.lines[]|select(test(\"skip ENG-1: claim busy\"))]|length==1' '$SWR' >/dev/null && [ -d '$SF/state/locks/claim-test-app-ENG-1' ]"
+"$SF/bin/lock.sh" release claim-test-app-ENG-1 other-owner >/dev/null 2>&1
+
+sw_prep
+"$SF/bin/lock.sh" acquire install other-owner >/dev/null 2>&1
+sw_run STUB_HAS_APPROVED=1 STUB_DIFF=same
+"$SF/bin/lock.sh" release install other-owner >/dev/null 2>&1
+ok "sweep: a held install lock starts no job, no session, no forge call and no merge" "[ $SW_RC = 1 ] && [ ! -s '$T/sw.out' ] && no_merge && ! grep -q '^gh ' '$STUB_LOG' && [ ! -d '$SF/state/sweeps/approvals' ]"
+
+sw_prep; set_policy '.repositories["Test App"].allowBotMerge=false'
+sw_run STUB_HAS_APPROVED=1 STUB_DIFF=same
+ok "sweep: allowBotMerge false for the repository still means no merge and no session" "[ $SW_RC = 1 ] && no_merge && ! grep -q '^gh pr edit' '$STUB_LOG'"
+set_policy 'del(.repositories["Test App"].allowBotMerge)'
+
+sw_prep; sw_run STUB_HAS_APPROVED=1 STUB_LABELS_FAIL=1
+ok "sweep: an unreadable approval signal is a failure report for a session, never a silent skip and never a merge" "[ $SW_RC = 0 ] && no_merge && grep -q 'Outcome: failure' '$T/sw.out' && jq -e '.outcome==\"failure\" and .failures[0].script==\"precheck-approvals.sh\" and .failures[0].exitCode==2' '$SWR' >/dev/null"
+rm -rf "$SF/state/sweeps"
 
 mv "$T/merge.real" "$SF/bin/merge.sh"; chmod +x "$SF/bin/merge.sh"
 mv "$T/finish.real" "$SF/bin/finish.sh"; chmod +x "$SF/bin/finish.sh"
