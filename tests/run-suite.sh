@@ -1359,6 +1359,6 @@ ok "review draft guard: the claim keeps its stage and records no dispatch" "jq -
 : > "$STUB_LOG"
 rc=0; STUB_IS_DRAFT=false "$SFT/bin/run.sh" ENG-425 review claude/claude-sonnet-5-6 > "$T/run425b.out" 2>&1 || rc=$?
 ok "review draft guard: a ready pull request starts the review worker as before" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ]"
-"$SFT/bin/claimctl.sh" set-stage ENG-425 done >/dev/null 2>&1 || true
+"$SFT/bin/claimctl.sh" set-stage ENG-425 "done" >/dev/null 2>&1 || true
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

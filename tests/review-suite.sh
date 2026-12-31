@@ -1065,4 +1065,4 @@ ok "draft PR: start exits 2 and reports the draft refusal" "[ $rc = 2 ] && grep 
 ok "draft PR: no review request is sent and the claim is unchanged" "! grep -q '^orca orchestration send ' '$STUB_LOG' && cmp -s '$SFT/state/claims/test-app/ENG-64/state.json' '$T/eng64.before'"
 ok "draft PR: the refusal is logged" "grep -q 'refused: PR 42 is still a draft' '$SFT/logs/factory.jsonl'"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

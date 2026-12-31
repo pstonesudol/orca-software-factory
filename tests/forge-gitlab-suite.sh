@@ -515,8 +515,8 @@ ok "FORGE_READONLY refuses cr_set_title_body on GitLab with exit 99" "[ $rc = 99
 echo "--- draft create flag is ignored and cr_mark_ready is unsupported"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.body"
 printf 'body\n' > "$T/body"
-OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_create $REPO main factory/ENG-1 'feat: draft' '$T/body' --draft" 2>"$T/err"); rc=$?
-ok "GitLab cr_create ignores --draft and creates a normal merge request" "[ $rc = 0 ] && echo \"\$OUT\" | grep -q 'merge_requests/5' && grep -q 'projects/acme%2Fstorefront/merge_requests -X POST' '$STUB_LOG' && ! grep -q 'draft' '$STUB_LOG.body'"
+OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_create $REPO main factory/ENG-1 'feat: normal' '$T/body' --draft" 2>"$T/err"); rc=$?
+ok "GitLab cr_create ignores --draft and creates a normal merge request" "[ $rc = 0 ] && echo \"\$OUT\" | grep -q 'merge_requests/5' && grep -q 'projects/acme%2Fstorefront/merge_requests -X POST' '$STUB_LOG' && ! grep -q '\"draft\"' '$STUB_LOG.body'"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
 rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_mark_ready $REPO 5" 2>"$T/err") || rc=$?
 ok "GitLab cr_mark_ready exits FG_UNSUPPORTED with a clear message and calls no glab" "[ $rc = 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab (cr_mark_ready)' '$T/err' && [ ! -s '$STUB_LOG' ]"

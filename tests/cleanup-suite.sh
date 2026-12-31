@@ -3096,4 +3096,4 @@ for pair in "DEV-870:Done" "DEV-871:Canceled"; do
 done
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

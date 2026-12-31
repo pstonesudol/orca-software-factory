@@ -1815,4 +1815,4 @@ ok "draft in QA: attempts stays 0 and the claim stays at stage qa" "jq -e '.stag
 STUB_IS_DRAFT=true "$SFT/bin/recover.sh" --dry > "$T/log/recover-draft-qa-dry" 2>&1; rc=$?
 ok "draft in QA dry run: skipped with no attempt count or change" "[ $rc = 0 ] && grep -q 'skip ENG-1: draft pull request PR 5 is still in QA' '$T/log/recover-draft-qa-dry' && jq -e '.stage==\"qa\" and .attempts==0' '$F' >/dev/null"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

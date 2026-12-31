@@ -386,6 +386,7 @@ ok "unknown: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
 ok "unknown: claim advances to ci-wait" "[ \"\$(state_field ENG-4 stage)\" = ci-wait ]"
 
 echo "--- draft-open: draftDuringQa opens a draft pull request, sets stage qa and draftOpen true"
+jq '.repositories["Test App"].baseBranch="main"' "$P" > "$T/pol" && mv "$T/pol" "$P"
 jq '.repositories["Test App"].draftDuringQa=false' "$P" > "$T/pol" && mv "$T/pol" "$P"
 W20=$(make_wt ENG-20 main)
 printf 'draft off\n' > "$W20/draftoff.txt"
@@ -427,7 +428,7 @@ rc=0; STUB_PR_HEAD="$H21_NEW" STUB_PR_EDIT_BODY="$T/log/ready-edit-body" "$B/pr.
 ok "ready: pr.sh --ready exits 0 when the local head equals the draft head" "[ $rc = 0 ]"
 ok "ready: applies the final title and body through gh pr edit" "grep -q '^gh pr edit 1 -R acme/test-app --title feat: final (ENG-21) --body-file ' '$STUB_LOG' && grep -q '^Summary' '$T/log/ready-edit-body'"
 ok "ready: marks the draft ready with gh pr ready" "grep -q '^gh pr ready 1 -R acme/test-app$' '$STUB_LOG'"
-ok "ready: clears draftOpen and hands the claim to review" "[ \"\$(state_field ENG-21 draftOpen)\" = false ] && [ \"\$(state_field ENG-21 stage)\" = review ]"
+ok "ready: clears draftOpen and hands the claim to review" "jq -e '.draftOpen==false' '$SFT/state/claims/test-app/ENG-21/state.json' >/dev/null && [ \"\$(state_field ENG-21 stage)\" = review ]"
 
 echo "--- draft-rework: a second --draft reuses the one open draft, keeps it a draft and pushes the new head"
 W22=$(make_wt ENG-22 main)

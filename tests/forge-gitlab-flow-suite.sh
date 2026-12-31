@@ -140,8 +140,9 @@ ok "pr.sh calls glab api ... merge_requests -X POST, never gh" "grep -q 'merge_r
 
 echo "--- draft create flag is ignored and mark ready is unsupported"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.body"
-rc=0; bash -c ". '$SF/bin/forge.sh'; cr_create $REPO main factory/ENG-9 'feat: draft' <(echo body) --draft" > "$T/pr-draft.out" 2>&1 || rc=$?
-ok "GitLab cr_create with --draft still posts a normal merge request" "[ $rc = 0 ] && grep -q 'merge_requests -X POST' '$STUB_LOG' && ! grep -q 'draft' '$STUB_LOG.body'"
+printf 'body\n' > "$T/pr-draft-body"
+rc=0; bash -c "FORGE=gitlab; . '$SF/bin/forge.sh'; cr_create $REPO main factory/ENG-9 'feat: normal' '$T/pr-draft-body' --draft" > "$T/pr-draft.out" 2>&1 || rc=$?
+ok "GitLab cr_create with --draft still posts a normal merge request" "[ $rc = 0 ] && grep -q 'merge_requests -X POST' '$STUB_LOG' && ! grep -q '\"draft\"' '$STUB_LOG.body'"
 rc=0; bash -c "FORGE=gitlab; . '$SF/bin/forge.sh'; cr_mark_ready $REPO 9" > "$T/mark-ready.out" 2>&1 || rc=$?
 ok "GitLab cr_mark_ready exits FG_UNSUPPORTED with a clear message" "[ $rc = 5 ] && grep -q 'not supported on GitLab (cr_mark_ready)' '$T/mark-ready.out'"
 

@@ -1360,4 +1360,4 @@ STUB_IS_DRAFT=true STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_
 ok "draft in QA past the QA worker hard cap: still WOULD release" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m; stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-draft-qa-cap'"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

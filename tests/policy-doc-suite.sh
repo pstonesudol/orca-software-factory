@@ -1179,7 +1179,7 @@ out="$(docs_link_problems "$D")"
 ok "README.md, docs/GUIDE.md and docs/INIT.md link to the page and README carries the required row wording" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
 
-ok "draftDuringQa is present in the example policy as false" 'jq -e '.["repositories"]["<Project Name>"].draftDuringQa == false' "$D/policy/intake-policy.example.json" >/dev/null'
+ok "draftDuringQa is present in the example policy as false" "jq -e '.repositories[\"<Project Name>\"].draftDuringQa == false' '$D/policy/intake-policy.example.json' >/dev/null"
 ok "docs/POLICY.md documents repositories.<project>.draftDuringQa" 'grep -Fq '\''| `repositories.<project>.draftDuringQa` | boolean | `false` |'\'' "$D/docs/POLICY.md"'
 "$D/bin/validate-policy.sh" --offline "$D/policy/intake-policy.example.json" > "$T/val-draft-ok" 2>&1 || true
 ok "validate-policy checks draftDuringQa on the example policy" "grep -q 'PASS  .*: optional draftDuringQa is true or false' '$T/val-draft-ok'"
