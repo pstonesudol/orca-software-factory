@@ -245,6 +245,18 @@ S
   show_req
   ok "tokens $mode failure keeps old data, real age and problem" "jq -e --arg old '$OLD_T' '.slowReports.tokens.state == \"ok\" and .slowReports.tokens.calculatedAt == \$old and .slowReports.tokens.ageSeconds >= 1700 and .slowReports.tokens.problem == \"report failed\" and .slowReports.tokens.data.totals.total == 100' '$T/show.out' >/dev/null 2>&1"
 done
+# An empty usage answer with no readable source is a failed report, not a good result with null totals.
+jq --arg ts "$(utc_ago 30 M)" '.reports.tokens.attemptAt = $ts | .reports.conversationSize.attemptAt = $ts' "$SF/state/reports/state.json" > "$SF/state/reports/state.json.tmp" && mv "$SF/state/reports/state.json.tmp" "$SF/state/reports/state.json"
+cat > "$T/bin/usage.sh" <<'S'
+#!/bin/bash
+echo "usage $*" >> "$STUB_LOG"
+printf '%s' '{"days":7,"cutoff":"2026-12-24T00:00:00Z","merged_prs":0,"complete":false,"totals":null,"per_merged_pr":null,"rows":[],"unmatched":[],"cost":{"estimate":true,"prices":{"checked":"2026-12-29"},"totals":null}}'
+S
+chmod +x "$T/bin/usage.sh"
+refresh_req --json; wait_done
+show_req
+TODAY_NOW=$(date -u +%Y-%m-%d)
+ok "an empty usage answer with null totals is a failed report and keeps the last good totals" "jq -e --arg old '$OLD_T' '.slowReports.tokens.state == \"ok\" and .slowReports.tokens.calculatedAt == \$old and .slowReports.tokens.problem == \"report failed\" and .slowReports.tokens.data.totals.total == 100' '$T/show.out' >/dev/null 2>&1 && jq -e --arg d '$TODAY_NOW' '([.factory[] | select(.day == \$d)][0].tokens.total) == 100' '$SF/state/reports/history.json' >/dev/null 2>&1"
 # One failed repository does not affect another.
 write_stubs
 jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"},"Acme Billing":{github:"acme/billing",slug:"billing"}}}' > "$SF/intake-policy.json"

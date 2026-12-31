@@ -525,6 +525,7 @@ def avg: tsum;
 | if ($u|type) != "object" then error("shape")
   elif ((($u.complete|type) == "boolean") | not) then error("shape")
   elif (($u.totals != null) and (($u.totals|tsum_ok)|not)) then error("shape")
+  elif (($u.complete == false) and ($u.totals == null)) then error("no data")
   elif (($u.per_merged_pr != null) and (((($u.per_merged_pr|type) != "object")
         or (($u.per_merged_pr.all|avg_ok)|not)
         or (($u.per_merged_pr.merged|avg_ok)|not)
