@@ -259,6 +259,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `docs/PLAYBOOK.md` | Index of the Factory Lead procedure topics under `docs/playbook/`. Installed as `PLAYBOOK.md` with `playbook/` |
 | `docs/playbook/` | The playbook topic files: repositories and claims, pipeline, overlap gate, events, idea lane, release and holds, stage routing, merge, locks and ports, installer, health sweep, conventions, models. Installed as `playbook/` with `PLAYBOOK.md` |
 | `docs/STATUS-JSON.md` | The read-only JSON contract for `bin/status.sh --json` and its eight invented example outputs |
+| `docs/REPORTS-JSON.md` | The read-only JSON contract for `bin/reports.sh show --json --days 7` and `--days 30`, with five invented example outputs under `docs/reports-examples/` |
 | `docs/TICKET-DETAIL-JSON.md` | The read-only JSON contract for `bin/ticket-detail.sh`, one ticket's sessions and review |
 | `docs/OWNER-APPROVE-JSON.md` | The JSON contract for `bin/owner-approve.sh`, the dashboard command that records the owner's approval |
 | `docs/OWNER-RELEASE-JSON.md` | The JSON contract for `bin/owner-release.sh`, the owner command that lists unreleased tickets and releases one |

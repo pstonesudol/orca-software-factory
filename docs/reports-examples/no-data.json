@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-21T10:00:02Z",
+  "days": 7,
+  "reports": {
+    "workers": {
+      "state": "no-data",
+      "message": "no data",
+      "calculatedAt": "2026-12-21T10:00:01Z",
+      "period": {
+        "days": 7,
+        "from": "2026-12-14T10:00:01Z",
+        "to": "2026-12-21T10:00:01Z"
+      },
+      "data": null
+    },
+    "mergedPullRequests": {
+      "state": "no-data",
+      "message": "no data",
+      "calculatedAt": "2026-12-21T10:00:01Z",
+      "period": {
+        "days": 7,
+        "from": "2026-12-14T10:00:01Z",
+        "to": "2026-12-21T10:00:01Z"
+      },
+      "data": null
+    },
+    "scores": {
+      "state": "no-data",
+      "message": "no data",
+      "calculatedAt": "2026-12-21T10:00:01Z",
+      "period": {
+        "days": 7,
+        "from": "2026-12-14T10:00:01Z",
+        "to": "2026-12-21T10:00:01Z"
+      },
+      "data": null
+    }
+  }
+}
