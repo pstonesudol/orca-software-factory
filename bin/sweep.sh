@@ -112,6 +112,33 @@ process_alive() { # PID
   case "$st" in *Z*) return 1;; esac
   return 0
 }
+process_start_identity() { # PID
+  LC_ALL=C TZ=UTC0 command -p ps -o lstart= -p "$1" 2>/dev/null | command -p sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+process_matches() { # PID START_IDENTITY: 0 only when PID is alive and still has that start identity
+  local pid=${1:-} want=${2:-} have
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  [ -n "$want" ] || return 1
+  process_alive "$pid" || return 1
+  have=$(process_start_identity "$pid")
+  [ -n "$have" ] && [ "$have" = "$want" ]
+}
+job_record_alive() { # DIR: 0 only when job.json names a live process with matching start identity
+  local jf="$1/job.json" pid start
+  [ -f "$jf" ] || return 1
+  pid=$(jq -r '.pid // empty' "$jf" 2>/dev/null)
+  start=$(jq -r '.procStart // empty' "$jf" 2>/dev/null)
+  process_matches "$pid" "$start"
+}
+remove_job_state_if_owned() { # DIR JOB_ID JOB_PID
+  local d=$1 jid=$2 jpid=$3
+  if [ -f "$d/job.json" ] && [ "$(jq -r '.id // empty' "$d/job.json" 2>/dev/null)" = "$jid" ]; then
+    rm -f "$d/job.json" 2>/dev/null || true
+  fi
+  if [ -d "$d/job.lock" ] && [ "$(cat "$d/job.lock/pid" 2>/dev/null || true)" = "$jpid" ]; then
+    rm -rf "$d/job.lock" 2>/dev/null || true
+  fi
+}
 
 # ---------------- job process ----------------
 # sweep.sh __job KIND DIR ID STARTED_AT
@@ -822,29 +849,29 @@ main() {
 
   # Inspect a running or dead job.
   if [ -f "$dir/job.json" ]; then
-    local jpid jstarted jage jep
+    local jpid jid jproc jstarted jage jep
     jpid=$(jq -r '.pid // empty' "$dir/job.json" 2>/dev/null)
+    jid=$(jq -r '.id // empty' "$dir/job.json" 2>/dev/null)
+    jproc=$(jq -r '.procStart // empty' "$dir/job.json" 2>/dev/null)
     jstarted=$(jq -r '.startedAt // empty' "$dir/job.json" 2>/dev/null)
     jep=$(iso_to_epoch "$jstarted" 2>/dev/null) || jep=""
     if [ -z "$jep" ]; then
       jep=$(stat -f '%m' "$dir/job.json" 2>/dev/null || stat -c '%Y' "$dir/job.json" 2>/dev/null) || jep="$now"
     fi
     jage=$(( now - jep )); [ "$jage" -ge 0 ] || jage=0
-    if process_alive "$jpid"; then
+    if process_matches "$jpid" "$jproc"; then
       if [ "$jage" -gt "$JOB_TIMEOUT" ]; then
         kill -TERM -- "-$jpid" 2>/dev/null || kill -TERM "$jpid" 2>/dev/null || true
         sleep 0.1 2>/dev/null || true
         kill -KILL -- "-$jpid" 2>/dev/null || kill -KILL "$jpid" 2>/dev/null || true
-        rm -f "$dir/job.json" 2>/dev/null || true
-        rm -rf "$dir/job.lock" 2>/dev/null || true
+        remove_job_state_if_owned "$dir" "$jid" "$jpid"
         write_failure_report "$dir" "$kind" "sweep-job" 124 "job ran longer than $(( JOB_TIMEOUT / 60 )) minutes without a report"
       fi
     else
       if [ ! -f "$report" ]; then
         write_failure_report "$dir" "$kind" "sweep-job" 1 "job ended without writing a report"
       fi
-      rm -f "$dir/job.json" 2>/dev/null || true
-      rm -rf "$dir/job.lock" 2>/dev/null || true
+      remove_job_state_if_owned "$dir" "$jid" "$jpid"
     fi
   fi
 
@@ -858,19 +885,23 @@ main() {
       rm -f "$report" "$dir/report.md" 2>/dev/null || true
     else
       # kept unacknowledged (for example offered recently or repeat suppressed already returned)
-      if [ -f "$dir/job.json" ] && process_alive "$(jq -r '.pid // empty' "$dir/job.json" 2>/dev/null)"; then exit 1; fi
+      if job_record_alive "$dir"; then exit 1; fi
       exit 1
     fi
   fi
 
   # Step 3: live job means quiet; otherwise take the per-kind job lock and start it.
-  if [ -f "$dir/job.json" ] && process_alive "$(jq -r '.pid // empty' "$dir/job.json" 2>/dev/null)"; then
+  if job_record_alive "$dir"; then
     exit 1
   fi
   if ! mkdir "$dir/job.lock" 2>/dev/null; then
-    local lpid lmt lnow
+    local lpid lproc lmt lnow
     lpid=$(cat "$dir/job.lock/pid" 2>/dev/null || true)
-    if process_alive "$lpid"; then exit 1; fi
+    lproc=$(cat "$dir/job.lock/proc" 2>/dev/null || true)
+    if [ -z "$lproc" ] && [ -f "$dir/job.json" ] && [ "$(jq -r '.pid // empty' "$dir/job.json" 2>/dev/null)" = "$lpid" ]; then
+      lproc=$(jq -r '.procStart // empty' "$dir/job.json" 2>/dev/null || true)
+    fi
+    if process_matches "$lpid" "$lproc"; then exit 1; fi
     if [ -z "$lpid" ]; then
       lmt=$(stat -f '%m' "$dir/job.lock" 2>/dev/null) || lmt=""
       case "$lmt" in
@@ -883,7 +914,7 @@ main() {
     rm -rf "$dir/job.lock" 2>/dev/null || true
     mkdir "$dir/job.lock" 2>/dev/null || exit 1
   fi
-  local id started_at logf pid old_m waited steps
+  local id started_at logf pid old_m waited steps pstart
   id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
   started_at=$(iso_now)
   logf="$dir/job.log"
@@ -894,9 +925,11 @@ main() {
   ( exec env ORCA_TERMINAL_HANDLE="${ORCA_TERMINAL_HANDLE:-}" FACTORY_SCRIPT_START=1 "$0" __job "$kind" "$dir" "$id" "$started_at" ) >> "$logf" 2>&1 < /dev/null &
   pid=$!
   case "$old_m" in *m*) ;; *) set +m 2>/dev/null || true;; esac
+  pstart=$(process_start_identity "$pid" 2>/dev/null || true)
   printf '%s\n' "$pid" > "$dir/job.lock/pid" 2>/dev/null || true
-  jq -n --argjson pid "$pid" --arg id "$id" --arg startedAt "$started_at" \
-    '{pid:$pid,id:$id,startedAt:$startedAt}' > "$dir/job.json.tmp.$$" 2>/dev/null && mv -f "$dir/job.json.tmp.$$" "$dir/job.json"
+  printf '%s\n' "$pstart" > "$dir/job.lock/proc" 2>/dev/null || true
+  jq -n --argjson pid "$pid" --arg id "$id" --arg startedAt "$started_at" --arg procStart "$pstart" \
+    '{pid:$pid,id:$id,startedAt:$startedAt,procStart:$procStart}' > "$dir/job.json.tmp.$$" 2>/dev/null && mv -f "$dir/job.json.tmp.$$" "$dir/job.json"
 
   steps=$(( WAIT_SEC * 5 ))
   waited=0
@@ -914,9 +947,19 @@ main() {
     # Give a just-finished job a moment, then record the missing report as a failure.
     sleep 0.1 2>/dev/null || true
   fi
-  rm -f "$dir/job.json" 2>/dev/null || true
-  rm -rf "$dir/job.lock" 2>/dev/null || true
-  if [ ! -f "$report" ]; then
+  # Only clean up and fail when the saved state still belongs to this invocation. A finished job
+  # can remove its own state and leave a quiet report that another invocation consumes before it
+  # starts a replacement; never delete that replacement's state or replace its report.
+  local json_ours=0 lock_ours=0 had_job_json=0
+  if [ -f "$dir/job.json" ]; then
+    if [ "$(jq -r '.id // empty' "$dir/job.json" 2>/dev/null)" = "$id" ]; then json_ours=1; had_job_json=1; else exit 1; fi
+  fi
+  if [ -d "$dir/job.lock" ]; then
+    if [ "$(cat "$dir/job.lock/pid" 2>/dev/null || true)" = "$pid" ]; then lock_ours=1; else exit 1; fi
+  fi
+  [ "$json_ours" = 1 ] && rm -f "$dir/job.json" 2>/dev/null || true
+  [ "$lock_ours" = 1 ] && rm -rf "$dir/job.lock" 2>/dev/null || true
+  if [ "$had_job_json" = 1 ] && [ ! -f "$report" ]; then
     write_failure_report "$dir" "$kind" "sweep-job" 1 "job ended without writing a report"
   fi
   if offer_existing "$dir" "$kind"; then exit 0; fi

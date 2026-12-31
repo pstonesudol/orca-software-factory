@@ -293,10 +293,20 @@ wait "$ZPARENT" 2>/dev/null || true
 ok "a zombie job with no report becomes a failure report" "[[ \"$ZSTAT\" = *Z* ]] && [ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/approvals/report.json' >/dev/null"
 reset_status; mkdir -p "$SF/state/sweeps/approvals"
 sleep 30 & SP=$!
-jq -n --argjson p "$SP" --arg t "$(date -u -j -v-40M +%FT%TZ 2>/dev/null || date -u -d '40 minutes ago' +%FT%TZ)" '{pid:$p,id:"stuck",startedAt:$t}' > "$SF/state/sweeps/approvals/job.json"
+SPSTART=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$SP" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+jq -n --argjson p "$SP" --arg t "$(date -u -j -v-40M +%FT%TZ 2>/dev/null || date -u -d '40 minutes ago' +%FT%TZ)" --arg ps "$SPSTART" '{pid:$p,id:"stuck",startedAt:$t,procStart:$ps}' > "$SF/state/sweeps/approvals/job.json"
 run approvals
+sleep 0.2
+sp_alive=0; kill -0 "$SP" 2>/dev/null && sp_alive=1
 kill "$SP" 2>/dev/null || true
-ok "a job over 30 minutes becomes a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/approvals/report.json' >/dev/null"
+ok "a job over 30 minutes becomes a failure report and its process is stopped" "[ $rc = 0 ] && [ $sp_alive = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/approvals/report.json' >/dev/null"
+reset_status; mkdir -p "$SF/state/sweeps/approvals"
+sleep 30 & SP2=$!
+jq -n --argjson p "$SP2" --arg t "$(date -u -j -v-40M +%FT%TZ 2>/dev/null || date -u -d '40 minutes ago' +%FT%TZ)" --arg ps "Thu Jan  1 00:00:00 1970" '{pid:$p,id:"reused-pid",startedAt:$t,procStart:$ps}' > "$SF/state/sweeps/approvals/job.json"
+run approvals
+sp2_alive=0; kill -0 "$SP2" 2>/dev/null && sp2_alive=1
+kill "$SP2" 2>/dev/null || true
+ok "a stale job record whose PID was reused does not signal the unrelated process" "[ $rc = 0 ] && [ $sp2_alive = 1 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/approvals/report.json' >/dev/null"
 
 # caller failure
 reset_status; cat > "$T/stub/orca" <<'EOS'
@@ -382,6 +392,28 @@ i=0; while [ $i -lt 100 ] && [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; do s
 run score-summary
 ok "a job that dies without a report after the wait becomes a failure report and is not restarted silently" "[ $w1 = 1 ] && [ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/score-summary/report.json' >/dev/null && [ \$(wc -l < '$T/score.runs' | tr -d ' ') = 1 ]"
 unset STUB_SCORE_LOG STUB_SCORE_RELEASE
+# an older waiter must not delete a replacement job's state or replace its report
+reset_status
+export STUB_REPLACEMENT_PID_FILE="$T/replacement.pid"; rm -f "$STUB_REPLACEMENT_PID_FILE"
+cat > "$SF/bin/score-summary.sh" <<'EOS'
+#!/bin/bash
+d="$HOME/.orca/software-factory/state/sweeps/score-summary"
+rm -f "$d/job.json" "$d/report.json" "$d/report.md"; rm -rf "$d/job.lock"
+sleep 20 & rp=$!
+echo "$rp" > "$STUB_REPLACEMENT_PID_FILE"
+ps_start=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$rp" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+jq -n --argjson p "$rp" --arg ps "$ps_start" '{pid:$p,id:"replacement-id",startedAt:"2026-01-01T00:00:00Z",procStart:$ps}' > "$d/job.json"
+mkdir -p "$d/job.lock"; printf '%s\n' "$rp" > "$d/job.lock/pid"; printf '%s\n' "$ps_start" > "$d/job.lock/proc"
+( while [ ! -f "$d/report.json" ]; do sleep 0.01 2>/dev/null || sleep 1; done; rm -f "$d/report.json" "$d/report.md" ) &
+exit 0
+EOS
+chmod +x "$SF/bin/score-summary.sh"
+run score-summary
+RPID2=$(cat "$STUB_REPLACEMENT_PID_FILE" 2>/dev/null || true)
+rp_alive=0; [ -n "$RPID2" ] && kill -0 "$RPID2" 2>/dev/null && rp_alive=1
+ok "an older waiter preserves a replacement job state and writes no missing-report failure" "[ $rc = 1 ] && [ ! -s '$T/out' ] && [ $rp_alive = 1 ] && jq -e '.id==\"replacement-id\"' '$SF/state/sweeps/score-summary/job.json' >/dev/null && [ \"\$(cat '$SF/state/sweeps/score-summary/job.lock/pid' 2>/dev/null)\" = '$RPID2' ] && [ ! -f '$SF/state/sweeps/score-summary/report.json' ]"
+kill "$RPID2" 2>/dev/null || true
+unset STUB_REPLACEMENT_PID_FILE
 
 # ---------------- wider cases: every kind, every script, repeats and prompts ----------------
 RJ() { printf '%s\n' "$SF/state/sweeps/$1/report.json"; }
