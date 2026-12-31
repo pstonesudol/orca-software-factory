@@ -401,6 +401,27 @@ jq --arg d "$H_TODAY" '.factory = [.factory[] | select(.day != $d)] | .repositor
 : > "$STUB_LOG"
 refresh_req --json --daily; wait_done
 ok "a daily refresh just after midnight fills today from a fresh stored result" "jq -e --arg d '$H_TODAY' '([.factory[] | select(.day == \$d)] | length) == 1 and ([.repositories[] | select(.day == \$d)] | length) == 1' '$SF/state/reports/history.json' >/dev/null 2>&1 && [ \"$(calls usage)\" = 0 ] && [ \"$(calls merge)\" = 0 ]"
+# A recent failed attempt does not make a stale good result fresh for today's history.
+reset_env
+refresh_req --json; wait_done
+OLD3=$(utc_ago 3 d)
+FAIL_LOCAL=$(utc_ago 5 M)
+FAIL_REPO=$(utc_ago 20 M)
+jq --arg old "$OLD3" --arg fail_local "$FAIL_LOCAL" --arg fail_repo "$FAIL_REPO" '
+  .reports.tokens.good.calculatedAt = $old | .reports.tokens.attemptAt = $fail_local
+  | .reports.tokens.outcome = "failed" | .reports.tokens.problem = "report failed"
+  | .reports.conversationSize.good.calculatedAt = $old | .reports.conversationSize.attemptAt = $fail_local
+  | .reports.conversationSize.outcome = "failed" | .reports.conversationSize.problem = "report failed"
+  | .reports.mergeTimes.repositories |= map(
+      .good.calculatedAt = $old | .attemptAt = $fail_repo
+      | .outcome = "failed" | .problem = "report failed")
+' "$SF/state/reports/state.json" > "$SF/state/reports/state.json.tmp" && mv "$SF/state/reports/state.json.tmp" "$SF/state/reports/state.json"
+jq --arg d "$H_TODAY" '.factory = [.factory[] | select(.day != $d)] | .repositories = [.repositories[] | select(.day != $d)]' "$SF/state/reports/history.json" > "$SF/state/reports/history.json.tmp" && mv "$SF/state/reports/history.json.tmp" "$SF/state/reports/history.json"
+: > "$STUB_LOG"
+refresh_req --json --daily; wait_done
+ok "a failed attempt with a stale good result does not fill today's history" "jq -e --arg d '$H_TODAY' '([.factory[] | select(.day == \$d)] | length) == 0 and ([.repositories[] | select(.day == \$d)] | length) == 0' '$SF/state/reports/history.json' >/dev/null 2>&1 && [ \"$(calls usage)\" = 0 ] && [ \"$(calls merge)\" = 0 ]"
+show_req
+ok "days without data after a failed attempt are marked missing" "jq -e --arg d '$H_TODAY' '([.history.factory[] | select(.day == \$d)][0] | .missing == true and .tokens == null and .conversationSize == null) and ([.history.repositories[] | select(.day == \$d)][0] | .missing == true and .mergeTimes == null)' '$T/show.out' >/dev/null 2>&1"
 # 401 days are cut to 400.
 reset_env
 mkdir -p "$SF/state/reports"

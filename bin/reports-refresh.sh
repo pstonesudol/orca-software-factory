@@ -466,6 +466,11 @@ handle_stop() {
 }
 
 HISTORY_DEFS='
+def fresh_ts($t; $secs; $now):
+  if ($t|type) != "string" then false
+  else (try ($t | fromdateiso8601) catch null) as $e
+    | ($e != null) and ($e <= $now) and (($now - $e) < $secs)
+  end;
 def prune_base($cutoff):
   .factory = ([.factory[]? | select((.day|type) == "string" and .day >= $cutoff)] | unique_by(.day) | sort_by(.day))
   | .repositories = ([.repositories[]? | select((.day|type) == "string" and .day >= $cutoff)]
@@ -810,13 +815,14 @@ done <<EOF
 $REPO_ROWS
 EOF
 
-# Fill today's history from stored results that are still fresh (not due) and not already recorded.
+# Fill today's history from stored results whose good calculatedAt is still fresh (not due) and not already recorded.
+FILL_NOW=$(date -u +%s)
 if [ "$DUE_TOKENS" != "true" ]; then
   HAS_TOK=$(jq -r --arg day "$TODAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.tokens // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_TOK=yes
   if [ "$HAS_TOK" = "no" ]; then
-    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
+    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
       ($st[0].reports.tokens.good) as $good
-      | if ($good|type) == "object" and ($good.data|type) == "object" then
+      | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
           upsert_factory($day; {
             tokens: ($good.data.totals // null),
             cost: {totalUsd: ($good.data.cost.totalUsd // null),
@@ -830,9 +836,9 @@ fi
 if [ "$DUE_CONTEXT" != "true" ]; then
   HAS_CONV=$(jq -r --arg day "$TODAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.conversationSize // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_CONV=yes
   if [ "$HAS_CONV" = "no" ]; then
-    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
+    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
       ($st[0].reports.conversationSize.good) as $good
-      | if ($good|type) == "object" and ($good.data|type) == "object" then
+      | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
           upsert_factory($day; {conversationSize: $good.data}) | prune_history($cutoff)
         else . end
     ' || true
@@ -850,9 +856,9 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
     ([.repositories[]? | select(.day == $day and .repository == $slug)] | last // {}) | if (.mergeTimes // null) == null then "no" else "yes" end
   ' "$HISTORY_FILE" 2>/dev/null) || HAS_REPO=yes
   if [ "$HAS_REPO" = "no" ]; then
-    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --arg project "$r_project" --arg repository "$r_slug" --slurpfile st "$STATE_FILE" --arg slug "$r_slug" "$HISTORY_DEFS"'
+    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --argjson now "$FILL_NOW" --arg project "$r_project" --arg repository "$r_slug" --slurpfile st "$STATE_FILE" --arg slug "$r_slug" "$HISTORY_DEFS"'
       ([$st[0].reports.mergeTimes.repositories[]? | select(.repository == $slug)] | first // null) as $row
-      | if $row != null and ($row.good|type) == "object" and ($row.good.data|type) == "object" then
+      | if $row != null and ($row.good|type) == "object" and ($row.good.data|type) == "object" and fresh_ts($row.good.calculatedAt; 3600; $now) then
           upsert_repo($day; $project; $repository; $row.good.data) | prune_history($cutoff)
         else . end
     ' || true
