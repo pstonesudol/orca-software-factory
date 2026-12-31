@@ -474,8 +474,8 @@ cat > "$T/bin/sepg-cmd" <<'EOF'
 pidfile=$1
 trap '' TERM INT HUP
 set -m
-bash -c 'trap "" TERM INT HUP; printf "%s\n" "$$" > "$1"; while :; do sleep 0.05; done' _ "$pidfile" &
-sleep 0.3
+bash -c 'trap "" TERM INT HUP; while :; do sleep 0.05; done' &
+printf '%s\n' "$!" > "$pidfile"
 exit 0
 EOF
 chmod +x "$T/bin/sepg-cmd"
@@ -498,6 +498,69 @@ ok "separate group background: the leftover child is stopped before the next che
 ok "separate group background: the next check starts after the slot is freed" "wait_for 5 test -f '$T/second-sepg-ran'"
 wait "$LAST_BG" 2>/dev/null || true
 ok "separate group background: no check tickets are left" "wait_for 5 no_tickets"
+
+echo "--- a tracked group keeps its first start time and a reused group number is never signalled"
+write_policy 1
+fresh_events reusedgroup
+set -m
+sleep 30 &
+unrel=$!
+set +m
+printf '%s\n' "$unrel" >> "$T/bgpids"
+unrel_pgid=$(LC_ALL=C ps -o pgid= -p "$unrel" 2>/dev/null | tr -d '[:space:]')
+ok "reused group: the unrelated background process is its own group leader" "[ -n '$unrel_pgid' ] && [ '$unrel_pgid' = '$unrel' ]"
+REAL_PS=$(command -v ps)
+cat > "$T/bin/ps" <<EOF
+#!/bin/bash
+is_tree=0 is_lstart=0 target="" prev=""
+for a in "\$@"; do
+  [ "\$a" = "pid=,ppid=,pgid=" ] && is_tree=1
+  [ "\$a" = "lstart=" ] && is_lstart=1
+  [ "\$prev" = "-p" ] && target=\$a
+  prev=\$a
+done
+if [ "\$is_lstart" = 1 ] && [ "\$target" = "$unrel" ]; then
+  if [ ! -e "\$FAKE_REUSE_SWITCH" ]; then
+    printf 'Thu Jan  1 00:00:00 1970\n'
+  else
+    exec "$REAL_PS" "\$@"
+  fi
+  exit 0
+fi
+if [ "\$is_tree" = 1 ]; then
+  "$REAL_PS" "\$@"
+  childpgid=\$(jq -r 'select(.childPgid|type=="number") | .childPgid' "$SF/state/checks"/*.json 2>/dev/null | head -1)
+  if [ -n "\$childpgid" ] && [ -n "\$FAKE_REUSE_PGID" ]; then
+    printf '%s %s %s\n' "$unrel" "\$childpgid" "\$FAKE_REUSE_PGID"
+  fi
+  exit 0
+fi
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/bin/ps"
+(
+  FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=1 \
+    FAKE_REUSE_SWITCH="$EVENTS/reuse.switch" FAKE_REUSE_PGID="$unrel_pgid" \
+    "$D/bin/with-check.sh" -- "$T/bin/hold-cmd" R >/dev/null 2>"$EVENTS/reuse.err"
+) &
+reusecheck=$!
+printf '%s\n' "$reusecheck" >> "$T/bgpids"
+ok "reused group: the check started" "wait_for 5 test -f '$EVENTS/started-R'"
+ticket_has_reused_start() {
+  local f
+  f=$(ls "$SF/state/checks"/*.json 2>/dev/null | head -1)
+  [ -n "$f" ] && jq -e --argjson pg "$unrel_pgid" \
+    '(.extraGroups // []) | any(.[]; .pgid == $pg and .start == "Thu Jan  1 00:00:00 1970")' "$f" >/dev/null 2>&1
+}
+ok "reused group: the tracked group is recorded with its first start time" "wait_for 5 ticket_has_reused_start"
+: > "$EVENTS/reuse.switch"
+: > "$EVENTS/release-R"
+wait "$reusecheck" 2>/dev/null || true
+ok "reused group: the check ends and leaves no ticket" "wait_for 5 test -f '$EVENTS/ended-R' && wait_for 5 no_tickets"
+ok "reused group: the unrelated process group with the reused number was not signalled" "kill -0 '$unrel' 2>/dev/null"
+kill -KILL -- -"$unrel" 2>/dev/null || kill -KILL "$unrel" 2>/dev/null || true
+wait "$unrel" 2>/dev/null || true
+rm -f "$T/bin/ps"
 
 echo "--- a signal during the leftover grace period kills the leftover group before freeing the slot"
 write_policy 1
