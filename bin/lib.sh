@@ -581,6 +581,25 @@ bot_wait_state() { # KEY FILE
     *) BOT_WAIT=unreadable;;
   esac
 }
+# Prompt cache time for ROLE: prints the chosen policy value, 5m only when ROLE is one of the
+# seven promptCache.ttl keys and its value is exactly 5m, otherwise 1h (missing key, invalid
+# value, wrong object type, unknown role, no argument or unreadable policy). This is the policy
+# choice, not the cache time in use: no launcher calls it yet, because orca orchestration
+# worker-start has no per-worker environment option and a computer-wide setting is not allowed.
+# Always prints one line and returns 0.
+prompt_cache_ttl() { # ROLE
+  local role=${1:-} out
+  out=$(jq -r --arg role "$role" '
+    if (.promptCache|type) != "object" then "1h"
+    elif (.promptCache|has("ttl")|not) or (.promptCache.ttl|type) != "object" then "1h"
+    elif ($role == "architect" or $role == "idea-design" or $role == "spec-validator"
+      or $role == "idea-criteria" or $role == "scoring-judge"
+      or $role == "code-reviewer-bot" or $role == "architect-bot")
+      and (.promptCache.ttl[$role] == "5m") then "5m"
+    else "1h" end' "$POL" 2>/dev/null) || out=""
+  case "$out" in 5m) printf '5m\n';; *) printf '1h\n';; esac
+  return 0
+}
 # Real-problem fix round limit: limits.maxRemediationAttempts when it is a whole number of at least 1,
 # otherwise 3 (missing, non-numeric, fractional or below 1).
 max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 3 end'; }

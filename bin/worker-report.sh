@@ -32,13 +32,23 @@ done
 case "$DAYS" in
   ''|*[!0-9]*|0) echo "worker-report: --days must be a positive integer" >&2; exit 2;;
 esac
+NOW=$(date -u +%FT%TZ)
 CUTOFF=$(date -u -v-"${DAYS}"d +%FT%TZ 2>/dev/null || date -u -d "$DAYS days ago" +%FT%TZ)
+POLICY="${FACTORY_POLICY:-$SF/intake-policy.json}"
+POLICY_FILE=/dev/null
+POLICY_READ=false
+if [ -f "$POLICY" ] && [ -r "$POLICY" ]; then
+  if jq -s -e 'length == 1 and (.[0] | type) == "object"' "$POLICY" >/dev/null 2>&1; then
+    POLICY_FILE=$POLICY
+    POLICY_READ=true
+  fi
+fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/ofs-worker-report.XXXXXX") || { echo "worker-report: mktemp failed" >&2; exit 2; }
-trap 'rm -rf "$TMP"' EXIT
-USAGE_FILE="$TMP/usage.json"
 USAGE_STATUS=skipped
 if [ "$NO_USAGE" = 0 ]; then
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/ofs-worker-report.XXXXXX") || { echo "worker-report: mktemp failed" >&2; exit 2; }
+  trap 'rm -rf "$TMP"' EXIT
+  USAGE_FILE="$TMP/usage.json"
   if [ -t 2 ]; then echo "reading token records, this can take a minute or two" >&2; fi
   usage_out=$("$DIR/usage.sh" --days "$DAYS" 2>/dev/null)
   usage_rc=$?
@@ -50,14 +60,30 @@ if [ "$NO_USAGE" = 0 ]; then
     USAGE_STATUS=failed
   fi
 else
-  printf 'null\n' > "$USAGE_FILE"
+  USAGE_FILE=/dev/null
 fi
 
-DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOFF" --argjson days "$DAYS" --slurpfile usagefile "$USAGE_FILE" '
+DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOFF" --arg now "$NOW" --argjson days "$DAYS" --argjson policy_read "$POLICY_READ" --slurpfile policyfile "$POLICY_FILE" --slurpfile usagefile "$USAGE_FILE" '
   def norm_cause: if . == "failed_check" or . == "review_finding" or . == "conflict" or . == "restart" or . == "unknown" then . else "unknown" end;
   def disp_key: (.dispatch // "") | if type == "string" then . else "" end;
-  [inputs | (fromjson? // empty) | select(type == "object")
-   | select((.time | type) == "string" and .time >= $cutoff)] as $all
+  def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+  def ts_ok: ((type == "string") and test(TS)) and ((try (fromdateiso8601 | todateiso8601) catch null) != null);
+  def day_of: try (fromdateiso8601 | strftime("%Y-%m-%d")) catch null;
+  def proj_name: if (type == "string") and length > 0 then . else null end;
+  def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+  def repo_slug($v):
+    ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
+      | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
+    | if (type == "string") and length > 0 and test(SLUG) then . else null end;
+  def policy_doc:
+    if (($policyfile | length) == 1) and (($policyfile[0] | type) == "object") then $policyfile[0] else null end;
+  def policy_repo($p):
+    if ($p != null) and (((policy_doc.repositories) // {}) | type) == "object" and (((policy_doc.repositories) // {}) | has($p))
+    then (((policy_doc.repositories[$p]) | if type == "object" then . else {} end) | repo_slug(.))
+    else null end;
+  [ inputs | (fromjson? // empty) | select(type == "object") | select(.time | ts_ok) ] as $valid_objs
+  | ([ $valid_objs[] | .time ] | min) as $log_first
+  | ($valid_objs | map(select(.time >= $cutoff))) as $all
   | ($all | map(select(.event == "worker_start" and .issue != null))) as $w
   | ($all | map(select(.event == "merged" and .issue != null))) as $m
   | ($m | map(.issue) | unique) as $merged
@@ -73,10 +99,37 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   | ({failed_check:0, review_finding:0, conflict:0, restart:0, unknown:0} + $bc_raw) as $by_cause
   | ($w | map(select(.stage == "fix"))) as $wf
   | ($wf | map(select((disp_key as $d | ($fr_dispatch | index($d)) == null)) | disp_key) | unique | length) as $not_recorded
-  | ($merged | map(. as $k | {issue:$k, workers:($w | map(select(.issue == $k)) | length),
-       prs:($m | map(select(.issue == $k) | .pr) | unique)})) as $per
+  | ($w | group_by(.issue) | map({key:(.[0].issue | tojson), value:length}) | from_entries) as $w_by_issue
+  | ($m | group_by(.issue) | map({key:(.[0].issue | tojson), value:(map(.pr) | unique)}) | from_entries) as $mprs_by_issue
+  | ($merged | map(. as $k | {issue:$k, workers:($w_by_issue[($k | tojson)] // 0),
+       prs:($mprs_by_issue[($k | tojson)] // [])})) as $per
   | ($per | map(.workers) | add // 0) as $mw
   | ($per | map(.prs | length) | add // 0) as $mp
+  | (reduce $m[] as $e ({seen:{}, list:[]};
+       ([$e.issue, $e.pr] | @json) as $k
+       | if .seen[$k] then . else .seen[$k] = true | .list += [$e] end) | .list) as $mpairs
+  | ($mpairs | map(.time) | unique | map({key: ., value: day_of}) | from_entries) as $time_days
+  | ($mpairs | map(.time as $t | $time_days[$t])) as $pair_days
+  | (if $days > 366 then null else
+       (($cutoff | fromdateiso8601) - (($cutoff | fromdateiso8601) % 86400)) as $base
+       | (if ($log_first | type) == "string" then ($log_first | day_of) else null end) as $first_day
+       | ([ range(0; $days + 1) as $i
+            | ($base + $i * 86400) as $e
+            | ($e | strftime("%Y-%m-%d")) as $d
+            | { day: $d,
+                merged: (if $first_day == null or $d < $first_day then null
+                         else ([ $pair_days[] | select(. == $d) ] | length) end),
+                partial: (($i == 0) or ($i == $days) or ($d == $first_day))
+              } ]) as $day_rows
+       | ($day_rows | map(.day)) as $day_names
+       | ([ $pair_days[] as $pd | select($pd == null or ($day_names | index($pd)) == null) ] | length) as $extra_day
+       | ($day_rows + (if $extra_day > 0 then [{day:null, merged:$extra_day, partial:false}] else [] end))
+     end) as $merged_by_day
+  | ([ $mpairs[] | {project: (.project | proj_name)} ]) as $pair_projects
+  | ($pair_projects
+     | map(.project as $p | {project: $p, repository: (if $policy_read then policy_repo($p) else null end)})
+     | group_by(.project)
+     | map({project: .[0].project, repository: .[0].repository, merged: length})) as $merged_by_repository
   | {days:$days, cutoff:$cutoff, workers_total:($w | length),
      merged_prs:$mp,
      merged_tickets:($merged | length), workers_on_merged:$mw,
@@ -86,7 +139,12 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
      by_stage:($w | group_by(.stage) | map({stage:.[0].stage, workers:length})),
      fix_rounds:{total:($fr | length), by_cause:$by_cause, not_recorded:$not_recorded},
      cost:{reported_lines:($c | length), total:(if ($c | length) == 0 then null else ($c | map(.cost) | add) end)},
-     usage:($usagefile[0] // null)}') || { echo "worker-report: jq failed" >&2; exit 2; }
+     usage:($usagefile[0] // null),
+     log_first_time:$log_first,
+     log_lines:($all | length),
+     merged_by_day:$merged_by_day,
+     merged_by_repository:$merged_by_repository,
+     policy_read:$policy_read}') || { echo "worker-report: jq failed" >&2; exit 2; }
 if [ "$JSON" = 1 ]; then echo "$DATA"; exit 0; fi
 echo "$DATA" | jq -r --arg usage_status "$USAGE_STATUS" '
   def tok: "\(.fresh_input) fresh input, \(.cache_write) cache write, \(.cache_read) cache read, \(.output) output, \(.total) total";
