@@ -3545,7 +3545,7 @@ ok "A1 setup: the clash repair starts a review and keeps the clash record" "[ $r
 post_review_verdict worker
 reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 DRY_MERGE=1 "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/direct-merge-a1" 2>&1 || true
-ok "A1 a direct merge run counts the clash round and spends the clash record at start" "jq -e '.attempts==0 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+ok "A1 a direct first merge run after review approval spends the clash record without charging another clash round" "jq -e '.attempts==0 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 cp "$SFT/bin/merge.sh" "$T/merge.sh.real-a1"
 cat > "$SFT/bin/merge.sh" <<'EOS'
 #!/bin/bash
@@ -3557,7 +3557,7 @@ reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-a1" 2>&1; rrc=$?
 for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
 cp "$T/merge.sh.real-a1" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
-ok "A1 the later rerun after the direct merge counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-a1' && ! grep -q 'released ENG-1' '$T/log/recover-a1' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==2' '$F' >/dev/null"
+ok "A1 the later rerun after the direct merge counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-a1' && ! grep -q 'released ENG-1' '$T/log/recover-a1' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==1' '$F' >/dev/null"
 
 echo "--- DEV-757 review fix F14: a direct merge run folds a journaled clash record before spending it"
 hand_clash_claim
@@ -3580,7 +3580,7 @@ post_review_verdict worker
 ok "F14 setup: the real verdict approves the head while the journal still waits" "jq -e '.reviewApproved==true and .reviewPostedHead==\"def456\"' '$F' >/dev/null"
 reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 DRY_MERGE=1 "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/direct-merge-f14" 2>&1 || true
-ok "F14 direct merge folds the journal, counts the clash round once and spends the record" "jq -e '.attempts==2 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null && ! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+ok "F14 direct merge folds the journal, spends the clash record without charging another clash round" "jq -e '.attempts==2 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null && ! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
 cp "$SFT/bin/merge.sh" "$T/merge.sh.real-f14"
 cat > "$SFT/bin/merge.sh" <<'EOS'
 #!/bin/bash
@@ -3592,7 +3592,15 @@ reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-f14" 2>&1; rrc=$?
 for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
 cp "$T/merge.sh.real-f14" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
-ok "F14 after the direct merge the next rerun counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-f14' && ! grep -q 'released ENG-1' '$T/log/recover-f14' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+ok "F14 after the direct merge the next rerun counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-f14' && ! grep -q 'released ENG-1' '$T/log/recover-f14' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-757 F17: a direct merge rerun at a merge stage still charges one clash round and spends the record"
+claim merging 0
+jq '.clashRounds=1 | .prNumber=5 | .reviewApproved=true | .reviewPostedHead="def456" | .dispatchId="disp-clash-done" | .dispatchStage="fix" | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LABELS_FILE"
+reset_env
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 DRY_MERGE=1 "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/direct-merge-rerun" 2>&1 || true
+ok "F17 a direct merge rerun at stage merging charges one clash round and spends the clash record" "jq -e '.attempts==0 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 
 echo "--- DEV-757 round 3 F10: a new owner approval after a busy start is accepted; an old approval is not"
 cp "$SFT/bin/run.sh" "$T/run.sh.real-f10"

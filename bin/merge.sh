@@ -104,13 +104,18 @@ if ! fold_pending_updates "$(dirname "$MERGE_F")/pending-updates" "$MERGE_F"; th
   exit 6
 fi
 # A merge run started directly (not by recover.sh or remediate.sh, which already counted and spent the
-# record before launching this script) still continues a finished clash repair while the claim carries
-# lastFixRoundKind clash: charge that clash round and spend the fix round record here, in one write
-# under the claim lock already held. A later rerun then reads no record and counts a real-problem round.
+# record before launching this script) still sees lastFixRoundKind clash on the claim. The normal first
+# merge after the repair's review approved (stage review or awaiting-approval) only spends the fix round
+# record: that clash round was already charged when the repair started. A merge-stage rerun (stage
+# ci-wait, pr-maintenance, merge-queue or merging) is the continuing clash round and charges it in one
+# write under the claim lock already held. Either way a later rerun reads no record and counts a
+# real-problem round.
 if [ -f "$MERGE_F" ] && [ "$(last_fix_round_kind "$MERGE_F")" = clash ]; then
   case "$(jq -r '.stage // empty' "$MERGE_F" 2>/dev/null)" in
-    review|ci-wait|pr-maintenance|merge-queue|merging|awaiting-approval)
+    ci-wait|pr-maintenance|merge-queue|merging)
       count_round "$MERGE_F" clash 0 "" 1 "" || true;;
+    review|awaiting-approval)
+      jq 'del(.lastFixRoundKind, .lastFixRoundDispatch)' "$MERGE_F" > "$MERGE_F.tmp.$$" && mv "$MERGE_F.tmp.$$" "$MERGE_F" || true;;
   esac
 fi
 # CI_ERR_FILE: cr_checks's own stderr for the most recent req() call, as a real file, never a variable req() sets:
