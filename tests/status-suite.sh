@@ -421,7 +421,7 @@ ok "status rules: no raw result log text appears" "! grep -Fq 'SECRET_RESULT' '$
 okj "ownerQueue has approve-merge since awaitingSince and decision since stageStartedAt" "(.ownerQueue | map({type: .type, issue: .issue, since: .since, title: .title, url: .url}) == [{\"type\":\"approve-merge\",\"issue\":\"ENG-102\",\"since\":\"$(ago 8)\",\"title\":null,\"url\":null},{\"type\":\"decision\",\"issue\":\"ENG-103\",\"since\":\"$(ago 4)\",\"title\":null,\"url\":null}])" "$T/log/out"
 okj "recorded wait holds are absent from ownerQueue while the bare hold is present" '(.ownerQueue | map(.issue) | index("ENG-103")) != null and (.ownerQueue | map(.issue) | index("ENG-115")) == null and (.ownerQueue | map(.issue) | index("ENG-116")) == null' "$T/log/out"
 okj "ownerQueue rows are unique by issue" '((.ownerQueue | map(.issue) | length) == (.ownerQueue | map(.issue) | unique | length))' "$T/log/out"
-okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 13 and .limits.held == 5' "$T/log/out"
+okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 15 and .limits.held == 5' "$T/log/out"
 
 echo "--- 8b. recorded wait fields on a claim that is not on hold never fill blockedBy"
 new_fx

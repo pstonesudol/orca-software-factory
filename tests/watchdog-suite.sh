@@ -1349,7 +1349,7 @@ bot_wd_claim() { # SENT ROUTE REPLY
   jq --arg t "$1" --arg rt "$2" --arg r "$3" '
     del(.reviewRoute, .botSentAt, .botReplyAt)
     | .reviewRoute=$rt | .botSentAt=$t
-    + (if $r != "" then {botReplyAt:$r} else {} end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    | if $r != "" then .botReplyAt=$r else . end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 }
 for mins in 60 185; do
   bot_wd_claim "$(utc_ago "$mins" M)" bot ""
