@@ -17,7 +17,7 @@ export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEFAULT_WEIGHT=60
-SHARDS=5
+SHARDS=8
 SHARDS_SET=0
 WORKFLOW=linux
 DIR="$ROOT/tests"
