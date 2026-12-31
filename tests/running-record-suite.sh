@@ -245,6 +245,22 @@ write_strict_claim ENG-S6 '{"issue":"ENG-S6","repo":"acme/test-app","stage":"spe
 scan "$SFT"
 ok "strict mode skips a parked claim with a settled worker" "! printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S6'"
 rm -rf "$SFT/state/claims/test-app/ENG-S6"
+write_strict_claim ENG-S7 '{"issue":"ENG-S7","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchIds":["disp-unreadable-s7"]}'
+scan "$SFT"
+ok "strict mode names a parked claim with an unreadable staleDispatchIds worker" "[ '$SCAN_MODE' = strict ] && printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S7'"
+rm -rf "$SFT/state/claims/test-app/ENG-S7"
+write_strict_claim ENG-S8 '{"issue":"ENG-S8","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchIds":["disp-unknown-s8"]}'
+scan "$SFT"
+ok "strict mode names a parked claim with an unknown staleDispatchIds worker" "[ '$SCAN_MODE' = strict ] && printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S8'"
+rm -rf "$SFT/state/claims/test-app/ENG-S8"
+write_strict_claim ENG-S9 '{"issue":"ENG-S9","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchId":"disp-unreadable-s9"}'
+scan "$SFT"
+ok "strict mode names a parked claim with an unreadable singular staleDispatchId worker" "[ '$SCAN_MODE' = strict ] && printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S9'"
+rm -rf "$SFT/state/claims/test-app/ENG-S9"
+write_strict_claim ENG-S10 '{"issue":"ENG-S10","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchId":"disp-unknown-s10"}'
+scan "$SFT"
+ok "strict mode names a parked claim with an unknown singular staleDispatchId worker" "[ '$SCAN_MODE' = strict ] && printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qx 'ENG-S10'"
+rm -rf "$SFT/state/claims/test-app/ENG-S10"
 
 echo "--- scripts mode still blocks on every lock"
 for lock in merge-queue merge-queue-test-app pr-12 e2e settings claim-test-app-ENG-1 start-test-app-ENG-1 capacity; do

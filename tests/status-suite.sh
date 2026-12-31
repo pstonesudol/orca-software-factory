@@ -153,7 +153,7 @@ check_shape() { # LABEL FILE
   okj "$L: worker keys match documented set" '(.claims == null) or (.claims | all(.[]; (.worker | type == "object" and keys == ["live","model","role"])))' "$F"
   okj "$L: workspace keys match documented set" '(.claims == null) or (.claims | all(.[]; (.workspace | type == "object" and keys == ["branch","name"])))' "$F"
   okj "$L: ownerQueue rows match documented keys" '(.ownerQueue == null) or (.ownerQueue | type == "array" and all(.[]; type == "object" and keys == ["issue","since","title","type","url"]))' "$F"
-  okj "$L: questions rows match documented keys" '(.questions == null) or (.questions | type == "array" and all(.[]; type == "object" and keys == ["askCount","botId","issue","number","since","text","title"]))' "$F"
+  okj "$L: questions rows match documented keys" '(.questions == null) or (.questions | type == "array" and all(.[]; type == "object" and keys == ["askCount","asks","botId","issue","number","since","text","title"]))' "$F"
   okj "$L: sweeps rows match documented keys" '(.sweeps == null) or (.sweeps | type == "array" and length == 5 and all(.[]; type == "object" and keys == ["enabled","lastRunAt","lastStatus","name"]))' "$F"
   okj "$L: recent rows match documented keys" '(.recent == null) or (.recent | type == "array" and all(.[]; type == "object" and keys == ["issue","stage","time","type"]))' "$F"
   okj "$L: sources rows match documented keys" '(.sources | type == "array" and all(.[]; type == "object" and keys == ["message","name","readAt","state"]))' "$F"

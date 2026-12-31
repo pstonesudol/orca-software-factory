@@ -97,11 +97,19 @@ case "$*" in
 esac
 exit 0
 EOF
-chmod +x "$T/stub/orca"
+cat > "$T/stub/shasum" <<'EOF'
+#!/bin/bash
+if [ "${STUB_SHASUM_FAIL:-0}" = "1" ]; then exit 1; fi
+for p in /usr/bin/shasum /opt/homebrew/bin/shasum /usr/local/bin/shasum; do
+  [ -x "$p" ] && exec "$p" "$@"
+done
+exit 127
+EOF
+chmod +x "$T/stub/orca" "$T/stub/shasum"
 export STUB_LOG="$T/log/calls"
 export STUB_Q_DIR="$T/qresp"
 export STUB_PAIR_DIR="$T/pair"
-unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID STUB_Q_WORKER_SLEEP STUB_Q_RUNS_SLEEP STUB_Q_NEEDS_SLEEP STUB_Q_SHOW_PAIR STUB_Q_NEEDS_PAIR STUB_Q_RUNS_PAIR STUB_Q_WORKER_PAIR STUB_Q_LIST_PAIR STUB_PAIR_GUARD
+unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID STUB_Q_WORKER_SLEEP STUB_Q_RUNS_SLEEP STUB_Q_NEEDS_SLEEP STUB_Q_SHOW_PAIR STUB_Q_NEEDS_PAIR STUB_Q_RUNS_PAIR STUB_Q_WORKER_PAIR STUB_Q_LIST_PAIR STUB_PAIR_GUARD STUB_SHASUM_FAIL
 
 NOW_EPOCH=$(date -u +%s)
 iso_ago() { epoch_to_iso $((NOW_EPOCH - $1 * 60)); }
@@ -202,17 +210,21 @@ ok "no cards: bot item list called once for page 1" "grep -q '^orca bot item lis
 echo "--- 2. one card exact fields"
 new_fx
 BOT_ID="bot-test-1"
-Q1=$(jq -nc --arg q "Should we ship the beta on Friday?" '{eventId:"evt-77", gist:"fallback gist", text:"not the text", decisions:[{question:$q, options:["OPTION_SECRET"]}]}')
+Q1_TEXT="Should we ship the beta on Friday?"
+Q1=$(jq -nc --arg q "$Q1_TEXT" '{eventId:"evt-77", gist:"fallback gist", text:"not the text", decisions:[{question:$q, replies:[{label:"Ship it", detail:"Release today", recommended:true},{label:"Hold it"}], multi:false}]}')
+CANON1=$(jq -cn --arg q "$Q1_TEXT" '["item-100","evt-77",0,$q,[{label:"Ship it",detail:"Release today",recommended:true},{label:"Hold it",detail:null,recommended:false}],false]')
+ID1=$(printf '%s' "$CANON1" | shasum -a 256 | cut -c1-32)
 LINKS1=$(jq -nc --argjson l "$(linear_link ENG-321)" '[ $l, {kind:"automation", ref:"AUTO_SECRET"}, {kind:"file", ref:"FILE_SECRET"} ]')
-CARD1=$(card_json item-100 7 "Should we ship the beta on Friday?" "$Q1" "$LINKS1")
+CARD1=$(card_json item-100 7 "$Q1_TEXT" "$Q1" "$LINKS1")
 put_page1 "$(page_json "$BOT_ID" "[$CARD1]")"
 EXTRA_EVENTS=$(jq -nc --argjson t "$(ms_ago 10)" '[{id:"evt-other",kind:"commented",at:$t}]')
 put_show item-100 "$(show_json evt-77 "$(ms_ago 30)" "$EXTRA_EVENTS")"
 run_sf "$FX"
 ok "one card: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
-okj "one card: every field is exact" ".questions == [{botId:\"$BOT_ID\",number:7,title:\"Should we ship the beta on Friday?\",text:\"Should we ship the beta on Friday?\",askCount:1,issue:\"ENG-321\",since:\"$(iso_ago 30)\"}]" "$T/log/out"
+okj "one card: every field is exact" ".questions == [{botId:\"$BOT_ID\",number:7,title:\"$Q1_TEXT\",text:\"$Q1_TEXT\",askCount:1,issue:\"ENG-321\",since:\"$(iso_ago 30)\",asks:[{id:\"$ID1\",text:\"$Q1_TEXT\",shortened:false,choices:[{label:\"Ship it\",detail:\"Release today\",recommended:true,shortened:false},{label:\"Hold it\",detail:null,recommended:false,shortened:false}],multiple:false,freeText:true}]}]" "$T/log/out"
 ok "one card: show uses the card uid and event lookup is one call" "grep -q '^orca bot item show item-100 --json$' '$STUB_LOG' && [ \$(grep -c '^orca bot item show ' '$STUB_LOG') = 1 ]"
-ok "one card: no answer option, comment, attachment, chat id, description or link ref is emitted" "! grep -Eq 'OPTION_SECRET|COMMENT_SECRET|ATTACH_SECRET|CHAT_SECRET|DESC_SECRET|AUTO_SECRET|FILE_SECRET|linear.app' '$T/log/out'"
+jq 'del(.questions[].asks)' "$T/log/out" > "$T/log/no-asks.json" 2>/dev/null
+ok "one card: choices appear only inside asks and no comment, attachment, chat id, description or link ref is emitted" "! grep -Eq 'Ship it|Hold it' '$T/log/no-asks.json' && jq -e '.questions[0].asks[0].choices | map(.label) == [\"Ship it\",\"Hold it\"]' '$T/log/out' >/dev/null && ! grep -Eq 'COMMENT_SECRET|ATTACH_SECRET|CHAT_SECRET|DESC_SECRET|AUTO_SECRET|FILE_SECRET|linear.app' '$T/log/out'"
 
 echo "--- 3. several cards on one ticket, oldest first"
 new_fx
@@ -742,6 +754,213 @@ ok "remote overlap: Linear list-issues and card show were both called" "grep -q 
 ok "remote overlap: the remote Linear read and the card show each recorded the other in flight" "paired needs show-ov2 && no_wait_out needs show-ov2"
 ok "remote overlap: the command finishes under the 45 second hang guard" "[ $elapsed -lt 45 ]"
 okj "remote overlap: the card is kept with null since and orca-questions stays ok" '(.questions | length == 1 and .[0].number == 1 and .[0].since == null) and ((.sources | map(select(.name == "orca-questions")) | .[0].state) == "ok")' "$T/log/out"
+
+echo "--- 16. asks: one question with choices"
+new_fx
+Q16=$(jq -nc '{eventId:"e16", gist:"g", text:"plain", decisions:[{question:"Which color?", replies:[{label:"Red", detail:"Warm", recommended:true},{label:"Blue", detail:null, recommended:false},{label:"Green"}], multi:false}]}')
+C16=$(card_json c16 1 "Color card" "$Q16" '[]')
+put_page1 "$(page_json qtest-bot "[$C16]")"
+put_show c16 "$(show_json e16 "$(ms_ago 10)")"
+run_sf "$FX"
+ok "one question asks: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "one question asks: text, choices in order, details, one recommended, multiple false, freeText true and id 32 hex" '
+  .questions[0].asks | length == 1 and
+  (.[0].id | type == "string" and test("^[0-9a-f]{32}$")) and
+  .[0].text == "Which color?" and .[0].shortened == false and
+  (.[0].choices | map(.label) == ["Red","Blue","Green"]) and
+  .[0].choices[0].detail == "Warm" and .[0].choices[1].detail == null and .[0].choices[2].detail == null and
+  .[0].choices[0].recommended == true and .[0].choices[1].recommended == false and .[0].choices[2].recommended == false and
+  ([.[0].choices[] | select(.recommended == true)] | length) == 1 and
+  .[0].multiple == false and .[0].freeText == true
+' "$T/log/out"
+okj "one question asks: row text and askCount are unchanged" '.questions[0] | .text == "Which color?" and .askCount == 1' "$T/log/out"
+
+echo "--- 17. asks: several questions"
+new_fx
+Q17=$(jq -nc '{eventId:"e17", gist:"g", decisions:[
+  {question:"First question?", replies:[{label:"A"},{label:"B", recommended:true}]},
+  {question:"Second question?", replies:[{label:"C"}], multi:true},
+  {question:"Third question?", replies:[]}
+]}')
+C17=$(card_json c17 3 "Several questions" "$Q17" '[]')
+put_page1 "$(page_json qtest-bot "[$C17]")"
+put_show c17 "$(show_json e17 "$(ms_ago 10)")"
+run_sf "$FX"
+okj "several questions asks: all present in order with their own choices" '.questions[0].asks | map(.text) == ["First question?","Second question?","Third question?"] and map(.choices | map(.label)) == [["A","B"],["C"],[]]' "$T/log/out"
+okj "several questions asks: one multi is true and the others are false" '.questions[0].asks | map(.multiple) == [false,true,false]' "$T/log/out"
+okj "several questions asks: all ids are different 32 hex values" '.questions[0].asks as $a | ($a | length) == 3 and all($a[]; (.id | type) == "string" and (.id | test("^[0-9a-f]{32}$"))) and (($a | map(.id) | unique | length) == 3)' "$T/log/out"
+okj "several questions asks: row text and askCount are as today" '.questions[0] | .text == "First question?" and .askCount == 3' "$T/log/out"
+
+echo "--- 18. asks: questions without choices"
+new_fx
+Q18A=$(jq -nc '{eventId:"e18a", gist:"Gist only question?"}')
+Q18B=$(jq -nc '{eventId:"e18b", gist:"ignored", decisions:[{question:"Decision without choices?", replies:[]}]}')
+Q18C=$(jq -nc '{eventId:"e18c", text:"Fallback text question?"}')
+C18A=$(card_json c18a 1 "Gist only" "$Q18A" '[]')
+C18B=$(card_json c18b 2 "Empty replies" "$Q18B" '[]')
+C18C=$(card_json c18c 3 "Text fallback" "$Q18C" '[]')
+put_page1 "$(page_json qtest-bot "[$C18A,$C18B,$C18C]")"
+put_show c18a "$(show_json e18a "$(ms_ago 30)")"
+put_show c18b "$(show_json e18b "$(ms_ago 20)")"
+put_show c18c "$(show_json e18c "$(ms_ago 10)")"
+run_sf "$FX"
+okj "no choices asks: gist only card gives one ask with empty choices" '.questions | map(select(.number == 1))[0].asks | length == 1 and .[0].text == "Gist only question?" and .[0].choices == [] and .[0].multiple == false and .[0].freeText == true' "$T/log/out"
+okj "no choices asks: decision with replies [] gives one ask with empty choices" '.questions | map(select(.number == 2))[0].asks | length == 1 and .[0].text == "Decision without choices?" and .[0].choices == [] and .[0].freeText == true' "$T/log/out"
+okj "no choices asks: plain text fallback gives one ask with empty choices" '.questions | map(select(.number == 3))[0].asks | length == 1 and .[0].text == "Fallback text question?" and .[0].choices == []' "$T/log/out"
+
+echo "--- 19. asks: stable ids and id changes"
+id_status_for() { # QUESTION_JSON [PRE_CARD_JSON]
+  local q=$1 pre=${2:-} items card
+  new_fx
+  card=$(card_json idcard 1 "ID card" "$q" '[]')
+  if [ -n "$pre" ]; then items="[$pre,$card]"; else items="[$card]"; fi
+  put_page1 "$(page_json qtest-bot "$items")"
+  run_sf "$FX"
+  jq -r '.questions | map(select(.number == 1))[0].asks[0].id // ""' "$T/log/out" 2>/dev/null
+}
+check_id_diff() { # NAME QUESTION_JSON
+  local name=$1 q=$2 got
+  got=$(id_status_for "$q")
+  if [ -n "$got" ] && [ -n "$BASE_ID" ] && [ "$got" != "$BASE_ID" ]; then
+    echo "PASS  ids: changing $name changes the id"; pass=$((pass+1))
+  else
+    echo "FAIL  ids: changing $name changes the id"; fail=$((fail+1))
+  fi
+}
+ID_BASE_Q=$(jq -nc --arg q "Which option?" '{eventId:"eid-1", decisions:[{question:$q, replies:[{label:"Alpha", detail:"first detail", recommended:true},{label:"Beta", detail:"second detail", recommended:false}], multi:false}]}')
+BASE_ID=$(id_status_for "$ID_BASE_Q")
+SAME_ID=$(id_status_for "$ID_BASE_Q")
+ok "ids: the same card twice gives the same 32 hex id" "[ -n '$BASE_ID' ] && [ \$(printf '%s' '$BASE_ID' | grep -Ec '^[0-9a-f]{32}\$') = 1 ] && [ '$SAME_ID' = '$BASE_ID' ]"
+OTHER_Q=$(jq -nc '{eventId:"eother", gist:"Another card"}')
+PRE_CARD=$(card_json othercard 2 "Other card" "$OTHER_Q" '[]')
+PRE_ID=$(id_status_for "$ID_BASE_Q" "$PRE_CARD")
+ok "ids: another card listed before it keeps the same id" "[ -n '$PRE_ID' ] && [ '$PRE_ID' = '$BASE_ID' ]"
+check_id_diff "question text" "$(printf '%s' "$ID_BASE_Q" | jq -c '.decisions[0].question = "Which other option?"')"
+check_id_diff "a choice label" "$(printf '%s' "$ID_BASE_Q" | jq -c '.decisions[0].replies[0].label = "Alpha changed"')"
+check_id_diff "a choice detail" "$(printf '%s' "$ID_BASE_Q" | jq -c '.decisions[0].replies[0].detail = "first detail changed"')"
+check_id_diff "choice order" "$(printf '%s' "$ID_BASE_Q" | jq -c '.decisions[0].replies = [.decisions[0].replies[1], .decisions[0].replies[0]]')"
+check_id_diff "the recommended choice" "$(printf '%s' "$ID_BASE_Q" | jq -c '.decisions[0].replies[0].recommended = false | .decisions[0].replies[1].recommended = true')"
+check_id_diff "multiple" "$(printf '%s' "$ID_BASE_Q" | jq -c '.decisions[0].multi = true')"
+check_id_diff "the event id" "$(printf '%s' "$ID_BASE_Q" | jq -c '.eventId = "eid-2"')"
+QCAP_BASE=$(printf 'C%.0s' $(seq 1 500))
+QCAP_OVER="${QCAP_BASE}D"
+CAP_Q=$(jq -nc --arg q "$QCAP_BASE" '{eventId:"ecap", decisions:[{question:$q, replies:[{label:"Yes"}]}]}')
+CAP_OVER_Q=$(jq -nc --arg q "$QCAP_OVER" '{eventId:"ecap", decisions:[{question:$q, replies:[{label:"Yes"}]}]}')
+CAP_ID=$(id_status_for "$CAP_Q")
+CAP_OVER_ID=$(id_status_for "$CAP_OVER_Q")
+ok "ids: a change past the 500 character cap changes the id" "[ -n '$CAP_ID' ] && [ -n '$CAP_OVER_ID' ] && [ '$CAP_ID' != '$CAP_OVER_ID' ]"
+
+echo "--- 20. asks: untrusted plain text, caps and shortening"
+new_fx
+TEXT20=$(printf 'Question\twith\ncontrol /Users/alice/secret/file still here')
+LABEL20=$(printf 'Choice\rlabel /tmp/cache keeps going')
+DETAIL20=$(printf 'Detail\tvalue /Users/bob/private/key ends')
+Q20A=$(jq -nc --arg t "$TEXT20" --arg l "$LABEL20" --arg d "$DETAIL20" '{eventId:"e20a", decisions:[{question:$t, replies:[{label:$l, detail:$d}]}]}')
+S500=$(printf 'A%.0s' $(seq 1 500)); S501="${S500}B"
+L200=$(printf 'L%.0s' $(seq 1 200)); L201="${L200}M"
+D500=$(printf 'D%.0s' $(seq 1 500)); D501="${D500}E"
+Q20B=$(jq -nc --arg t "$S500" --arg l "$L200" --arg d "$D500" '{eventId:"e20b", decisions:[{question:$t, replies:[{label:$l, detail:$d}]}]}')
+Q20C=$(jq -nc --arg t "$S501" --arg l "$L201" --arg d "$D501" '{eventId:"e20c", decisions:[{question:$t, replies:[{label:$l, detail:$d}]}]}')
+LONGPATH='/Users/alice/very/long/secret/path/that/is/definitely/over/ninety/characters/long/file.txt'
+RAWPATH=$(printf 'P%.0s' $(seq 1 350))" $LONGPATH "$(printf 'Q%.0s' $(seq 1 100))
+RAWPATH_LABEL=$(printf 'L%.0s' $(seq 1 100))" $LONGPATH "$(printf 'M%.0s' $(seq 1 50))
+Q20D=$(jq -nc --arg t "$RAWPATH" --arg l "$RAWPATH_LABEL" '{eventId:"e20d", decisions:[{question:$t, replies:[{label:$l}]}]}')
+C20A=$(card_json c20a 1 "Untrusted" "$Q20A" '[]')
+C20B=$(card_json c20b 2 "At cap" "$Q20B" '[]')
+C20C=$(card_json c20c 3 "Over cap" "$Q20C" '[]')
+C20D=$(card_json c20d 4 "Path over cap" "$Q20D" '[]')
+put_page1 "$(page_json qtest-bot "[$C20A,$C20B,$C20C,$C20D]")"
+for spec in c20a:e20a c20b:e20b c20c:e20c c20d:e20d; do uid=${spec%%:*}; eid=${spec#*:}; put_show "$uid" "$(show_json "$eid" "$(ms_ago 20)")"; done
+run_sf "$FX"
+okj "untrusted asks text: control characters and paths are removed from text, label and detail" '
+  .questions | map(select(.number == 1))[0].asks[0] as $a |
+  ($a.text | test("[[:cntrl:]]") | not) and ($a.text | contains("/Users/") | not) and ($a.text | contains("Question")) and ($a.text | contains("still here")) and
+  ($a.choices[0].label | test("[[:cntrl:]]") | not) and ($a.choices[0].label | contains("/tmp/") | not) and ($a.choices[0].label | contains("Choice")) and ($a.choices[0].label | contains("keeps going")) and
+  ($a.choices[0].detail | test("[[:cntrl:]]") | not) and ($a.choices[0].detail | contains("/Users/") | not) and ($a.choices[0].detail | contains("Detail")) and ($a.choices[0].detail | contains("ends"))
+' "$T/log/out"
+okj "untrusted asks shortening: path removal does not mark shortened" '.questions | map(select(.number == 1))[0].asks[0] | .shortened == false and .choices[0].shortened == false' "$T/log/out"
+if jq -e --arg s500 "$S500" --arg l200 "$L200" --arg d500 "$D500" '
+  .questions | map(select(.number == 2))[0].asks[0] as $a |
+  ($a.text | length) == 500 and ($a.text == $s500) and $a.shortened == false and
+  ($a.choices[0].label | length) == 200 and ($a.choices[0].label == $l200) and
+  ($a.choices[0].detail | length) == 500 and ($a.choices[0].detail == $d500) and
+  $a.choices[0].shortened == false
+' "$T/log/out" >/dev/null 2>&1; then
+  echo "PASS  untrusted asks caps: values exactly at 500, 200 and 500 are kept and not shortened"; pass=$((pass+1))
+else
+  echo "FAIL  untrusted asks caps: values exactly at 500, 200 and 500 are kept and not shortened"; fail=$((fail+1))
+fi
+okj "untrusted asks caps: values one character over are cut and marked shortened" '
+  .questions | map(select(.number == 3))[0].asks[0] as $a |
+  ($a.text | length) == 500 and $a.shortened == true and
+  ($a.choices[0].label | length) == 200 and
+  ($a.choices[0].detail | length) == 500 and
+  $a.choices[0].shortened == true
+' "$T/log/out"
+okj "untrusted asks shortening: a removed path does not count as shortened even when the raw value was over the cap" '
+  .questions | map(select(.number == 4))[0].asks[0] as $a |
+  ($a.text | length) < 500 and ($a.text | contains("/Users/") | not) and $a.shortened == false and $a.choices[0].shortened == false
+' "$T/log/out"
+rm -f "$PWD/dev810_marker"
+new_fx
+SHELL_TEXT='Ask $(touch dev810_marker) and <b>bold</b>'
+SHELL_LABEL='<i>Pick</i>'
+SHELL_DETAIL='Run $(touch dev810_marker) now'
+Q20S=$(jq -nc --arg t "$SHELL_TEXT" --arg l "$SHELL_LABEL" --arg d "$SHELL_DETAIL" '{eventId:"e20s", decisions:[{question:$t, replies:[{label:$l, detail:$d}]}]}')
+C20S=$(card_json c20s 1 "Shell and HTML" "$Q20S" '[]')
+put_page1 "$(page_json qtest-bot "[$C20S]")"
+run_sf "$FX"
+if jq -e --arg t "$SHELL_TEXT" --arg l "$SHELL_LABEL" --arg d "$SHELL_DETAIL" '.questions[0].asks[0] | .text == $t and .choices[0].label == $l and .choices[0].detail == $d' "$T/log/out" >/dev/null 2>&1; then
+  echo "PASS  untrusted asks: shell and HTML text comes out as plain text"; pass=$((pass+1))
+else
+  echo "FAIL  untrusted asks: shell and HTML text comes out as plain text"; fail=$((fail+1))
+fi
+ok "untrusted asks: shell text in question, label and detail runs nothing" "[ ! -e '$PWD/dev810_marker' ]"
+
+echo "--- 21. asks: unreadable cards, null question and failed id step"
+new_fx
+BAD1=$(card_json bad1 1 "Missing question key" null '[]' | jq -c 'del(.question)')
+BAD2=$(card_json bad2 2 "Missing replies" "$(jq -nc '{eventId:"be2", decisions:[{question:"Missing replies question"}]}')" '[]')
+BAD3=$(card_json bad3 3 "Non-string label" "$(jq -nc '{eventId:"be3", decisions:[{question:"Bad label question", replies:[{label:42}]}]}')" '[]')
+BAD4=$(card_json bad4 4 "Non-boolean multi" "$(jq -nc '{eventId:"be4", decisions:[{question:"Bad multi question", replies:[{label:"A"}], multi:"yes"}]}')" '[]')
+BAD5=$(card_json bad5 5 "Two recommended" "$(jq -nc '{eventId:"be5", decisions:[{question:"Two recommended question", replies:[{label:"A", recommended:true},{label:"B", recommended:true}]}]}')" '[]')
+BAD6=$(card_json bad6 6 "Missing event id" "$(jq -nc '{gist:"No event id question"}')" '[]')
+BAD7=$(card_json bad7 7 "Partly answered" "$(jq -nc '{eventId:"be7", gist:"Partly answered question", partiallyAnswered:true}')" '[]')
+BAD8=$(card_json bad8 8 "Different waiting ask" "$(jq -nc '{eventId:"be8", gist:"Waiting on another ask"}')" '[]' | jq -c '. + {waitingAsk:"other-event"}')
+GOOD9=$(card_json good9 9 "Good card" "$(jq -nc '{eventId:"be9", gist:"ignored", decisions:[{question:"Good question?", replies:[{label:"Yes", recommended:true}]}]}')" '[]')
+ITEMS21="$BAD1"
+for c in "$BAD2" "$BAD3" "$BAD4" "$BAD5" "$BAD6" "$BAD7" "$BAD8" "$GOOD9"; do ITEMS21="$ITEMS21,$c"; done
+put_page1 "$(page_json qtest-bot "[$ITEMS21]")"
+run_sf "$FX"
+ok "unreadable cards: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+for spec in "1:missing question key" "2:missing replies" "3:non-string label" "4:non-boolean multi" "5:two recommended replies" "6:missing eventId" "7:partiallyAnswered" "8:different waitingAsk"; do
+  num=${spec%%:*}; label=${spec#*:}
+  okj "unreadable card: $label gives asks null and never []" ".questions | map(select(.number == $num))[0] | (.asks == null)" "$T/log/out"
+done
+okj "unreadable card: the other card in the same report keeps its asks" '.questions | map(select(.number == 9))[0].asks | type == "array" and length == 1 and .[0].text == "Good question?" and (.[0].choices | map(.label) == ["Yes"])' "$T/log/out"
+okj "unreadable card: orca-questions stays ok" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
+
+new_fx
+C21N=$(card_json c21n 1 "Null question" null '[]')
+put_page1 "$(page_json qtest-bot "[$C21N]")"
+run_sf "$FX"
+okj "question null gives asks []" '.questions[0].asks == []' "$T/log/out"
+
+export STUB_SHASUM_FAIL=1
+new_fx
+QSH=$(jq -nc '{eventId:"esh", gist:"Shasum fail question"}')
+CSH=$(card_json sh1 1 "Shasum fail card" "$QSH" '[]')
+put_page1 "$(page_json qtest-bot "[$CSH]")"
+run_sf "$FX"
+unset STUB_SHASUM_FAIL
+ok "failing shasum: exits 0 with empty stderr and prints no raw text" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "failing shasum: asks is null and never []" '.questions[0] | .asks == null' "$T/log/out"
+okj "failing shasum: orca-questions stays ok" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
+
+new_fx
+mark_fail page1
+run_sf "$FX"
+okj "failed card list: questions stays null and orca-questions stays failed" '.questions == null and ((.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "failed" and .message == "orca questions read failed"))' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
