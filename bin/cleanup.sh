@@ -949,6 +949,7 @@ claim_worker_not_at_stage() { # KEY [FIN_STATE]
   STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || return 1
   case "$STAGE" in done|released) return 0;; esac
   DSTAGE=$(jq -r '.dispatchStage // empty' "$F" 2>/dev/null)
+  if [ "$DSTAGE" = root-cause ] && [ "$STAGE" = fix ]; then return 1; fi
   [ -n "$DSTAGE" ] && [ "$DSTAGE" != "$STAGE" ]
 }
 
