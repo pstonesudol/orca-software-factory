@@ -417,6 +417,30 @@ ok "names are capped at 100 characters" "jq -e '([.reports.workers.data.byStage[
 ok "reasons are capped at 200 characters and shortened is set" "jq -e '([.reports.scores.data.lowScoreReasons[].reason | select(. != null) | length] | max) == 200 and ([.reports.scores.data.lowScoreReasons[] | select(.shortened == true)] | length) >= 2' '$T/clean-out.json' >/dev/null 2>&1"
 ok "a reason that is empty after cleaning becomes null and keeps its count" "jq -e '(.reports.scores.data.lowScoreReasons | map(select(.reason == null and .count == 1)) | length) >= 1' '$T/clean-out.json' >/dev/null 2>&1"
 
+echo "--- 6b. review round one cleaning cases"
+REG_SCORES="$CLEAN/logs/reg-scores.jsonl"
+reg_score() {
+  local pr=$1 evidence=$2
+  jq -cn --arg t "$NOW" --arg e "$evidence" --argjson p "$pr" \
+    '{ts:$t,repo:"acme/storefront",pr:$p,scorer:"scope-adherence",judge_model:"acme/judge-clean",builder_model:"acme/dev-a",label:"weak",score:2,evidence:$e}' >> "$REG_SCORES"
+}
+reg_score 20 'password=abc,defGHI123 end; next'
+reg_score 21 '{"password": "a\"bTAILSECRET"}'
+reg_score 22 'password="unterminated SECRETTAIL'
+reg_score 23 '{\"token\":\"ESCAPEDSECRET1\"}'
+reg_score 24 'db https://user:pa@ssw0rd@host/x'
+reg_score 25 'API-KEY: zzzz9999 apikey=qqqq8888 Authorization: ApiKey HEADERSECRET'
+reg_score 26 'x./Users/bob/d and //Users/bob/e'
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$REG_SCORES"
+check_states "review cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/reg-out.json"
+ok "keyed values consume commas, semicolons, escaped quotes, escaped JSON and unterminated quotes" "! grep -Eq 'defGHI123|bTAILSECRET|SECRETTAIL|ESCAPEDSECRET1' '$T/reg-out.json'"
+ok "URL userinfo is removed up to the last at sign before the host" "jq -e '[.reports.scores.data.lowScoreReasons[].reason] | index(\"db https://[removed]@host/x\") != null' '$T/reg-out.json' >/dev/null 2>&1"
+ok "key spellings and ApiKey authorization headers are removed" "! grep -Eq 'zzzz9999|qqqq8888|HEADERSECRET' '$T/reg-out.json'"
+ok "paths after ./ and // are removed" "! grep -Eq 'bob/d|bob/e' '$T/reg-out.json'"
+ok "escaped JSON keyed secrets keep the closing brace and remove only the value" "jq -e '[.reports.scores.data.lowScoreReasons[].reason | select(. != null and contains(\"token\") and endswith(\"[removed]}\"))] | length == 1' '$T/reg-out.json' >/dev/null 2>&1"
+ok "cleaned review reasons have no planted secret or path" "! grep -Eq 'defGHI123|bTAILSECRET|SECRETTAIL|ESCAPEDSECRET1|ssw0rd|zzzz9999|qqqq8888|HEADERSECRET|/Users/' '$T/reg-out.json'"
+
 echo "--- 7. path functions copied from bin/status.sh are identical"
 extract_path_defs() {
   awk '/^def q_regex_escape:/{on=1} on{print} on && /then split\(\$home\) \| join\(""\) else \. end\);/{exit}' "$1"
@@ -469,6 +493,9 @@ awk -v now="$BIG_NOW" 'BEGIN {
     printf "{\"ts\":\"%s\",\"repo\":\"acme/storefront\",\"pr\":%d,\"scorer\":\"scope-adherence\",\"judge_model\":\"acme/judge-%d\",\"builder_model\":\"acme/dev-%d\",\"label\":\"%s\",\"score\":%d,\"evidence\":\"Reason number %d\"}\n", now, i, i % 5, i % 4, labels[i % 4], (i % 4) + 1, i % 20
   }
 }' > "$BIG_SCORES"
+LONG_UNBROKEN=$(REP 60000 z)
+jq -cn --arg t "$BIG_NOW" --arg e "reason $LONG_UNBROKEN" \
+  '{ts:$t,repo:"acme/storefront",pr:9999,scorer:"scope-adherence",judge_model:"acme/judge-0",builder_model:"acme/dev-0",label:"weak",score:2,evidence:$e}' >> "$BIG_SCORES"
 start_ms=$(_now_ms)
 run_dir "$REPORTS" "$BIG" "$BIG_LOG" "$BIG_SCORES" 30
 elapsed_ms=$(( $(_now_ms) - start_ms ))

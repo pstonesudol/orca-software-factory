@@ -145,6 +145,14 @@ def strip_question_paths($home):
   | (if ($home | test("^/[^\\s/]")) then "|" + ($home | sub("/+$"; "") | q_regex_escape) else "" end) as $home_root
   | gsub("(?<p>(?:file://(?:localhost)?|(?<![A-Za-z0-9./])(?<![A-Za-z0-9./]_))(?:/\($roots)\($home_root))/\($rest))"; .p | q_path_giveback)
   | (if ($home | length) > 0 then split($home) | join("") else . end);
+def strip_prefixed_paths($home):
+  "(?:\\\\[ ]|[^\\s\"\u0027`<>/])" as $ch
+  | "[\\p{Lu}0-9]\($ch)*(?<![.,;:!?)\\]}])" as $word
+  | "(?:\($ch)*/|\($word)(?:[ ]\($word)){1,2}/)*\($ch)*" as $rest
+  | "(?:Users|home|var|private|tmp|opt|etc|root|Volumes|Applications|usr|mnt|srv|Library|workspace)" as $roots
+  | (if ($home | test("^/[^\\s/]")) then "|" + ($home | sub("/+$"; "") | q_regex_escape) else "" end) as $home_root
+  | gsub("(?<p>(?:\\./|//)(?:\($roots)\($home_root))/\($rest))"; .p | q_path_giveback)
+  | (if ($home | length) > 0 then split($home) | join("") else . end);
 def is_int: (type == "number") and (. == floor) and (. >= 0);
 def TS_RE: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
 def DAY_RE: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
@@ -154,15 +162,17 @@ def strip_secrets:
   gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"; "[removed]")
   | gsub("(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|lin_(?:api|oauth)_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,})"; "[removed]")
   | gsub("[Bb]earer [A-Za-z0-9._~+/=-]{16,}"; "[removed]")
-  | gsub("(?i)(?<k>\\bAuthorization\\s*:\\s*(?:Basic|Bearer|Token))\\s+(?<v>[^\\s,;]+)"; .k + " [removed]")
-  | gsub("(?i)(?<k>--(?:token|password|secret|api_key)[A-Za-z0-9_.-]*)(?:\\s+|=)(?<v>[^\\s,;]+)"; .k + " [removed]")
-  | gsub("(?<=://)[^/\\s:@]+:[^/\\s@]+@"; "[removed]@")
-  | gsub("(?i)(?<k>[A-Za-z0-9_.-]*(?:token|password|secret|api_key)[A-Za-z0-9_.-]*)(?<q>[\"\u0027]?)\\s*(?<sep>[=:])\\s*(?<v>\"[^\"]*\"|\u0027[^\u0027]*\u0027|[^\\s,;]+)"; .k + .q + .sep + "[removed]");
+  | gsub("(?i)(?<k>\\bAuthorization\\s*:\\s*(?:Basic|Bearer|Token|Api-?Key))\\s+(?<v>[^\\s]+)"; .k + " [removed]")
+  | gsub("(?i)(?<k>--(?:token|password|secret|api[-_]?key)[A-Za-z0-9_.-]*)(?:\\s+|=)(?<v>[^\\s]+)"; .k + " [removed]")
+  | gsub("(?<=://)[^/\\s:@]+:[^/\\s]*@"; "[removed]@")
+  | gsub("(?i)(?<k>[A-Za-z0-9_.-]*(?:token|password|secret|api[-_]?key)[A-Za-z0-9_.-]*)(?<b>\\\\*)(?<q>[\"\u0027]?)\\s*(?<sep>[=:])\\s*(?<v>\\\\+\"(?:[^\"\\\\]|\\\\.)*?\\\\+\"|\\\\*\"(?:[^\"\\\\]|\\\\.)*\\\\?(?:\"|\\z)|\\\\*\u0027(?:[^\u0027\\\\]|\\\\.)*\\\\?(?:\u0027|\\z)|[^\\s]+)"; .k + .b + .q + .sep + "[removed]");
 def clean_text($home; $max):
   if type == "string" then
-    (gsub("[[:cntrl:]]+"; " ")
+    (.[0:4096]
+     | gsub("[[:cntrl:]]+"; " ")
      | strip_secrets
      | strip_question_paths($home)
+     | strip_prefixed_paths($home)
      | gsub("(?<p>(?<![A-Za-z0-9./])/data/[^\\s\"\u0027`<>)]*)"; .p | q_path_giveback)
      | gsub("(?<p>(?<![A-Za-z0-9])[A-Za-z]:\\\\[^\\s\"\u0027)]*)"; .p | q_path_giveback)
      | gsub("(?<p>(?:\\.\\./)+[^\\s\"\u0027)]*)"; .p | q_path_giveback)
