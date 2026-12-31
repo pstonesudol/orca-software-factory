@@ -443,7 +443,7 @@ EOS
 done
 chmod +x "$SF/bin/score-summary.sh"
 clear_stubs() {
-  unset STUB_approvals_RC STUB_approvals_OUT STUB_release_holds_RC STUB_watchdog_RC STUB_recover_RC STUB_remediate_RC \
+  unset STUB_approvals_RC STUB_approvals_OUT STUB_release_holds_RC STUB_watchdog_RC STUB_recover_RC STUB_remediate_RC STUB_remediate_OUT \
     STUB_cleanup_RC STUB_cleanup_OUT STUB_score_failures_RC STUB_score_failures_OUT STUB_intake_start_RC STUB_intake_start_OUT \
     STUB_idea_list_RC STUB_idea_list_OUT STUB_idea_split_RC STUB_idea_split_OUT STUB_SCORE_RC
 }
@@ -514,6 +514,22 @@ reset_status; clear_stubs; run health
 ok "health: memory-size exit 2 is a failure report that starts a session" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"memory-size.sh\" and .failures[0].exitCode==2' '$(RJ health)' >/dev/null"
 cp "$T/memory-size.real" "$SF/bin/memory-size.sh"
 chmod +x "$SF/bin/memory-size.sh"
+
+# The bot route of a finished fix is not requested from the sweep job: the bot reply would go to
+# the idle script runner terminal, so remediate emits a bot-review decision line for a session.
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+n=0; [ -f "$STUB_HGATE" ] && n=$(cat "$STUB_HGATE")
+n=$((n+1)); echo "$n" > "$STUB_HGATE"
+[ "$n" = 1 ] && exit 0
+exit 1
+EOS
+chmod +x "$SF/precheck-health.sh"
+BR_LINE='bot-review ENG-1 PR 5 project=Test App: stage fix finished with no blocker and no current approval; run bin/review-stage.sh start ENG-1 5 from this session'
+reset_status; clear_stubs; export STUB_remediate_OUT="$BR_LINE"; run health
+ok "health bot route: a script-started bot review request reaches a session as a decision line" "[ $rc = 0 ] && jq -e --arg l \"\$BR_LINE\" '.outcome==\"decision\" and (.decisions|index(\$l) != null)' '$(RJ health)' >/dev/null && grep -q 'bot-review ENG-1 PR 5' '$T/out'"
+unset STUB_remediate_OUT
+quiet_gates
 
 # 3. Intake: a clear ticket is claimed and started by script with no session.
 igate() { # SECOND_LINE (empty = second gate quiet)
@@ -694,6 +710,7 @@ done
 ok "the health prompts say the sweep runs memory-size.sh before its gate" "grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/automations/health-sweep.txt' && grep -qF 'health sweep runs ~/.orca/software-factory/bin/memory-size.sh before its gate' '$D/ofs/automations/health-sweep/automation.md'"
 for pf in "$D/automations/health-sweep.txt" "$D/ofs/automations/health-sweep/automation.md"; do
   ok "$pf health prompt continues the pipeline after a handoff" "grep -qF 'then continue the pipeline per playbook/pipeline.md' '$pf'"
+  ok "$pf health prompt starts a bot review from the session for a bot-review line" "grep -qF 'for a bot-review line set FACTORY_PROJECT to the project it names and run bin/review-stage.sh start <KEY> <PR> from this session' '$pf'"
 done
 ok "create-automations.sh gives every scheduled sweep its sweep.sh precheck and the 600 second timeout" "[ \$(grep -c -- '--precheck \"\$SF/bin/sweep.sh [a-z-]*\" --precheck-timeout 600' '$D/automations/create-automations.sh') = 5 ]"
 ok "automations README rollback commands work from the install folder without a git checkout" "! grep -qF 'git show <last-release-tag>' '$D/automations/README.md' && [ \$(grep -c 'curl -fsSL https://raw.githubusercontent.com/pstonesudol/orca-software-factory/<last-release-tag>/automations/' '$D/automations/README.md') = 5 ]"

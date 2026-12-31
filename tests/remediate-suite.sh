@@ -2137,6 +2137,12 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
 ok "F14 bot route exit 1 (clear failure): charges one attempt, the same as a failed worker review start" "[ $rc = 0 ] && grep -q 'failed to request a bot review for ENG-1 PR 5' '$T/log/out' && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+rs_stub 0
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(FACTORY_SCRIPT_START=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "bot route script start: leaves the bot review request to a session instead of starting it from the health sweep" "[ $rc = 0 ] && ! grep -q 'review-stage.sh args' '$STUB_LOG' && grep -q '^bot-review ENG-1 PR 5 project=Test App: ' '$T/log/out' && grep -q 'bot review left to a session because a script-started request would lose its reply' '$SFT/logs/factory.jsonl' && jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
 cp "$T/review-stage.sh.real" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
 jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1

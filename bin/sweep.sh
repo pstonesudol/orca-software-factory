@@ -395,6 +395,14 @@ job_main() {
           for cmd in approvals.sh release-holds.sh watchdog.sh recover.sh remediate.sh; do
             run_script "$cmd" "$SF/bin/$cmd"
             step_failure "$cmd" "$LAST_RC" "$LAST_OUT"
+            if [ "$cmd" = remediate.sh ] && [ "$LAST_RC" = 0 ]; then
+              local rline
+              while IFS= read -r rline || [ -n "$rline" ]; do
+                case "$rline" in
+                  bot-review\ *) add_decision "$rline";;
+                esac
+              done < "$LAST_OUT"
+            fi
           done
           run_script cleanup.sh "$SF/bin/cleanup.sh"
           cp "$LAST_OUT" "$work/cleanup.keep" 2>/dev/null || true

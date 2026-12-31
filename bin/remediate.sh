@@ -1207,6 +1207,14 @@ while [ "$i" -lt "$COUNT" ]; do
         log "$K" remediate "could not remove factory-added needs-human label before requesting a bot review for PR $PR, retrying next sweep"
         unlock_claim; continue
       fi
+      if [ "${FACTORY_SCRIPT_START:-}" = 1 ]; then
+        # The health sweep job has no calling chat: a bot question sent from here would deliver its
+        # reply to the idle script runner terminal and lose it. Hand the start to a session instead.
+        log "$K" remediate "stage fix finished with no blocker and no current approval; bot review left to a session because a script-started request would lose its reply for PR $PR"
+        unlock_claim
+        echo "bot-review $K PR $PR project=${REPOSITORY_KEY:-${FACTORY_PROJECT:-}}: stage fix finished with no blocker and no current approval; run bin/review-stage.sh start $K $PR from this session"
+        continue
+      fi
       unlock_claim
       "$SF/bin/review-stage.sh" start "$K" "$PR"; RSC=$?
       case "$RSC" in
