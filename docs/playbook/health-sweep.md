@@ -180,7 +180,66 @@ Use these commands:
 ## Script-first health sweep (DEV-816)
 The scheduled health sweep runs `bin/sweep.sh health` as its precheck: on a quiet factory it exits 1 and starts no session.
 When the health gate wakes it, the job runs `bin/approvals.sh`, `bin/release-holds.sh`, `bin/watchdog.sh`, `bin/recover.sh`, `bin/remediate.sh`, `bin/cleanup.sh` and `bin/score-failures.sh` in order, continuing after a failure and running the gate again.
-Every line a second gate still reports is collected as a decision line, except an `eligible` reason that the next tick handles, and new scoring failures and held or failed cleanups are decision lines too.
+Every line a second gate still reports is classified by the table below: work the scripts already handle is quiet, and the rest is a decision line, except an `eligible` reason that the next tick handles, and new scoring failures and held or failed cleanups are decision lines too.
 A script failure, a gate that exits 2 twice, a dead job or a job over 30 minutes becomes a failure report, which always starts a session and is never silent.
 The session reads the report and acknowledges it once, and for a failure it sends the owner one short plain note in chat naming the script, what failed and what is affected.
+
+Second gate line table (`quiet` = bin/sweep.sh drops it, `decision` = bin/sweep.sh sends it to the session; `bin/sweep.sh`'s `health_second_gate_quiet` follows this table):
+
+| Second gate line | Class | Why |
+| --- | --- | --- |
+| `dry-run approvals WOULD ensure the watch label <label> on <repo>` | quiet | Dropped already in the gate; the watch label is routine setup. |
+| `dry-run approvals WOULD merge <KEY> PR <PR>: approved via <how>` | quiet | Approvals runs before the second gate and launches this merge; a racing approval is handled on the next sweep. |
+| `dry-run approvals WOULD batch merge <n> candidates via <path>: <names>` | quiet | Approvals launches the batch merge itself; a racing batch is handled on the next sweep. |
+| `dry-run approvals WOULD finish <KEY>: PR <PR> already merged` | quiet | Approvals finishes a merged pull request itself; a race is handled on the next sweep. |
+| `dry-run approvals WOULD release <KEY>: PR <PR> closed` | quiet | Approvals releases a closed pull request itself; a race is handled on the next sweep. |
+| `dry-run release-holds WOULD release <KEY>: <label> settled (resume stage <stage>)` | quiet | Release-holds releases a settled hold itself; a blocked or racing release is retried by the scripts. |
+| `dry-run release-holds WOULD release <KEY>: <label> settled (stage fix handed to bin/remediate.sh)` | quiet | Release-holds hands a settled stage fix hold to remediate itself. |
+| `dry-run release-holds WOULD release <KEY>: <label> settled, rerun overlap gate` | quiet | Release-holds reruns the overlap gate and releases the hold itself. |
+| `dry-run watchdog WOULD adopt <KEY>: live dispatch <dispatch> for stage <stage> start in progress` | quiet | Watchdog adopts a live start mark itself. |
+| `dry-run watchdog WOULD clear stale worker probe failure for <KEY>: worker <dispatch> is live and active on backgroundWait` | quiet | Watchdog clears a stale probe failure itself. |
+| `dry-run watchdog WOULD clear stale worker probe failure for <KEY>: worker <dispatch> is live and active <n>m ago` | quiet | Watchdog clears a stale probe failure itself. |
+| `dry-run watchdog WOULD clear stale worker probe failure for <KEY>: worker probe skipped by this sweep` | quiet | Watchdog clears a stale probe failure itself. |
+| `dry-run watchdog WOULD keep <KEY>: <reason> (retrying next sweep)` | quiet | Watchdog keeps the claim and retries the probe on the next sweep. |
+| `dry-run watchdog WOULD release <KEY>: script-started worker <dispatch> waited <n>m for a session handoff (limit <limit>m)` | quiet | Watchdog releases a timed-out handoff with needs-human itself. |
+| `dry-run watchdog WOULD rerun merge for <KEY>: rechecking automated reviews before <deadline>` | quiet | Watchdog reruns merge.sh for every future review wait on each sweep, whichever script launched the previous merge and whatever watchdog exited with. |
+| `dry-run watchdog WOULD rerun merge for <KEY>: review wait window passed (park on timeout, no release)` | quiet | Watchdog reruns merge.sh to park a passed review wait itself. |
+| `dry-run watchdog WOULD start CI wait timer for <KEY>: PR <PR> pending checks need a recorded fallback start` | quiet | Watchdog records the CI wait timer itself. |
+| `dry-run watchdog WOULD release <KEY>: stage <stage> idle <n>m (limit <limit>m)` | quiet | Watchdog releases an idle claim with needs-human itself. |
+| `dry-run watchdog WOULD release <KEY>: stage <stage> idle <n>m (limit <limit>m; <reason>)` | quiet | Watchdog releases an idle claim with needs-human itself. |
+| `dry-run recover WOULD clear <KEY>: stage <stage> start in progress found no worker; bin/remediate.sh decides the next step` | quiet | Recover clears a dead start mark and leaves stage fix to remediate itself. |
+| `dry-run recover WOULD resume <KEY>: relaunch stage <stage> with <model> (worktree <path>)` | quiet | Recover relaunches the stage worker itself. |
+| `dry-run recover WOULD adopt <KEY> at <stage>: live dispatch <dispatch> found for a start in progress` | quiet | Recover adopts a live start mark itself. |
+| `dry-run recover WOULD keep <KEY> at <stage>: start in progress and Orca could not be read` | quiet | Recover keeps the claim and retries the read on the next sweep. |
+| `dry-run recover WOULD hand <KEY> at stage fix to bin/remediate.sh (PR <PR>)` | quiet | Recover hands stage fix to remediate itself. |
+| `dry-run recover WOULD release <KEY> with needs-human: <used> of <max> base branch repair rounds used (<key>)` | quiet | Recover releases after the base branch repair round limit with needs-human itself. |
+| `dry-run recover WOULD release <KEY> with needs-human: <used> of <max> extra review round retries used (<key>)` | quiet | Recover releases after the extra review retry limit with needs-human itself. |
+| `dry-run recover WOULD release <KEY> with needs-human: <used> of <max> repair rounds for real problems used (<key>)` | quiet | Recover releases after the repair round limit with needs-human itself. |
+| `dry-run recover WOULD advance <KEY> past skipped stage <old> to <next>` | quiet | Recover advances past a skipped stage itself. |
+| `dry-run recover WOULD fall back <KEY>: no bot reply in <n> minutes (limit <limit>)` | quiet | Recover falls back from the bot route itself. |
+| `dry-run recover WOULD reset <KEY>: stage <stage> but no PR exists` | quiet | Recover resets a claim with no pull request itself. |
+| `dry-run recover WOULD finish <KEY>: PR <PR> already merged` | quiet | Recover finishes an already merged pull request itself. |
+| `dry-run recover WOULD skip <KEY>: could not read the title of PR <PR>, not continuing the merge queue` | quiet | Recover skips the claim and retries the read next sweep. |
+| `dry-run recover WOULD rerun merge queue for <KEY> PR <PR>` | quiet | Recover reruns merge.sh itself; a racing or blocked rerun is retried next sweep. |
+| `dry-run recover WOULD reset <KEY>: PR <PR> is <state>` | quiet | Recover resets a closed pull request itself. |
+| `dry-run recover unknown stage <stage> for <KEY>` | decision | An unrecognized claim stage needs review; no script handles it. |
+| `pr-list-cap <repo>` | decision | The pull request list hit its cap and may hide work, so the session judges it. |
+| `orphan-pr <num> <repo> project=<project>` | decision | A factory pull request has no claim; the session decides what to do with it. |
+| `pr-conflict <num> <repo> project=<project>` | decision | A conflict still reported after remediate needs judgement. |
+| `pr-mergeable-unknown <num> <repo> project=<project>` | decision | An unknown merge state still reported never becomes a blocker by itself and needs judgement. |
+| `pr-checks-fatal <num> <repo> project=<project>` | decision | A permanent CI failure still reported needs judgement. |
+| `pr-ci-fail <num> <repo> project=<project>` | decision | A failing check still reported after remediation needs judgement. |
+| `pr-threads <num> <repo> project=<project>` | decision | Unresolved review threads still reported after remediation need judgement. |
+| `pending-label-removal <num> <repo> project=<project>` | decision | A pending factory label removal still reported needs judgement. |
+| `stale-review <KEY>` | decision | A stale review or approval still reported after remediation needs judgement. |
+| `changes-requested <KEY>` | decision | A changes-requested review still reported after remediation needs judgement. |
+| `fix-finished <KEY>` | quiet | Remediate continues the merge queue, starts a review, or asks the owner for a finished fix itself. |
+| `handback <KEY>` | decision | A handed-back claim still reported needs judgement. |
+| `owner-notify <KEY>` | decision | An owner notification still pending needs judgement. |
+| `cleanup pending` | decision | A held or failed cleanup needs judgement. |
+| `score-failures pending` | decision | A new scoring failure needs judgement. |
+| `head-unknown <KEY>` | decision | A head activity read is unknown and needs judgement. |
+| `old-head <KEY>` | decision | An old head on a factory pull request needs judgement. |
+
 When a decision line starts `bot-review <KEY> PR <PR>`, the health sweep found a finished fix with no blocker and no current approval on the bot review route and left the bot review request to the session, because a bot question sent from the script runner would deliver its reply to the idle Factory script runner terminal and lose it; set FACTORY_PROJECT to the project the line names, run `bin/review-stage.sh start <KEY> <PR>` from that session so the reply comes back to it, and then follow [stage-routing.md](stage-routing.md).
+The script-started branch of `bin/remediate.sh` records a `roundStartPending` marker with the head, the pull request and the clash round details on the claim, and `bin/review-stage.sh start` applies it under the claim lock when its request succeeds, spending `clashCountedHead` and recording `staleReviewStartedHead`, or drops it without spending the proof when the head moved, so a session-run bot review leaves the same round start record as a review started inside the sweep.

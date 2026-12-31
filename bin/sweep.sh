@@ -165,7 +165,7 @@ remove_job_state_if_owned() { # DIR JOB_ID JOB_PID
 job_main() {
   local kind=$1 dir=$2 id=$3 started_at=$4
   local work="$dir/work.$$" outs fails decs seq=0 claimed_count=0 started_count=0
-  local LAST_OUT="" LAST_GATE_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg WATCHDOG_LAUNCHED=""
+  local LAST_OUT="" LAST_GATE_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg
   unset FACTORY_PROJECT
   # Keep the __job arguments so a replacement restart stays in the job process.
   set -- __job "$kind" "$dir" "$id" "$started_at"
@@ -303,9 +303,25 @@ job_main() {
       *) record_failure "$name" "$LAST_RC" "$LAST_OUT";;
     esac
   }
+  # health_second_gate_quiet LINE: 0 when a second health gate line describes routine work
+  # the sweep's own scripts already handle, so it is quiet instead of a decision. The table in
+  # docs/playbook/health-sweep.md owns this list; keep the two in step. These lines are the dry
+  # runs of scripts the job ran before the second gate (approvals, release-holds, watchdog and
+  # recover) whose actions are routine and retried on the next sweep, including the merge.sh
+  # launches the job itself made and any script error is already a failure report.
+  health_second_gate_quiet() { # LINE
+    case "$1" in
+      "dry-run approvals WOULD "*) return 0;;
+      "dry-run release-holds WOULD "*) return 0;;
+      "dry-run watchdog WOULD "*) return 0;;
+      "dry-run recover WOULD "*) return 0;;
+      "fix-finished "*) return 0;;
+    esac
+    return 1
+  }
   add_decision() { jq -Rn --arg l "$1" '$l' >> "$decs"; }
   add_decisions_gate() { # FILE [RC]: wake lines from the last gate attempt, eligible and diagnostics suppressed, deduplicated
-    local file=$1 rc=${2:-0} line k skip seen="$work/gate.seen.$$"
+    local file=$1 rc=${2:-0} line seen="$work/gate.seen.$$"
     : > "$seen"
     while IFS= read -r line || [ -n "$line" ]; do
       [ -n "$line" ] || continue
@@ -322,16 +338,8 @@ job_main() {
           *) continue;;
         esac
       fi
-      # Work the job just launched needs no decision: drop the watchdog rerun line for a review
-      # wait whose merge.sh this sweep already started.
-      case "$line" in
-        "dry-run watchdog WOULD rerun merge for "*)
-          skip=0
-          for k in $WATCHDOG_LAUNCHED; do
-            case "$line" in "dry-run watchdog WOULD rerun merge for $k:"*) skip=1;; esac
-          done
-          [ "$skip" = 1 ] && continue;;
-      esac
+      # Work the scripts already handle needs no decision, per the table in the playbook.
+      if health_second_gate_quiet "$line"; then continue; fi
       grep -qxF -- "$line" "$seen" 2>/dev/null && continue
       printf '%s\n' "$line" >> "$seen"
       add_decision "$line"
@@ -451,22 +459,6 @@ job_main() {
               while IFS= read -r rline || [ -n "$rline" ]; do
                 case "$rline" in
                   bot-review\ *) add_decision "$rline";;
-                esac
-              done < "$LAST_OUT"
-            fi
-            if [ "$cmd" = watchdog.sh ] && [ "$LAST_RC" = 0 ]; then
-              # Remember the claims whose merge.sh this sweep just launched in the background,
-              # so the second gate's dry rerun line for them is not treated as a decision.
-              local wl wkey
-              while IFS= read -r wl || [ -n "$wl" ]; do
-                case "$wl" in
-                  "rerun merge for "*)
-                    wkey=${wl#rerun merge for }; wkey=${wkey%% *}
-                    case " $WATCHDOG_LAUNCHED " in
-                      *" $wkey "*) ;;
-                      *) [ -n "$wkey" ] && WATCHDOG_LAUNCHED="$WATCHDOG_LAUNCHED $wkey";;
-                    esac
-                    ;;
                 esac
               done < "$LAST_OUT"
             fi

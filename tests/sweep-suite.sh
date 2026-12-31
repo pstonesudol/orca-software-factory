@@ -182,11 +182,11 @@ cat > "$SF/precheck-health.sh" <<'EOS'
 n=0; [ -f "$STUB_HGATE" ] && n=$(cat "$STUB_HGATE")
 n=$((n+1)); echo "$n" > "$STUB_HGATE"
 if [ $((n % 2)) = 1 ]; then echo "dry-run approvals WOULD merge ENG-1 PR 1"; exit 0
-else echo "dry-run recover WOULD resume ENG-1 stage dev"; exit 0; fi
+else echo "dry-run recover unknown stage weird for ENG-1"; exit 0; fi
 EOS
 chmod +x "$SF/precheck-health.sh"
 reset_status; run health
-ok "a second gate decision exits 0 and prints the report with decision lines" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and (.decisions|index(\"dry-run recover WOULD resume ENG-1 stage dev\") != null)' '$SF/state/sweeps/health/report.json' >/dev/null && grep -q 'dry-run recover WOULD resume ENG-1 stage dev' '$T/out' && [ -n \"\$(jq -r '.offeredAt // empty' '$SF/state/sweeps/health/report.json')\" ]"
+ok "a second gate decision exits 0 and prints the report with decision lines" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and (.decisions|index(\"dry-run recover unknown stage weird for ENG-1\") != null)' '$SF/state/sweeps/health/report.json' >/dev/null && grep -q 'dry-run recover unknown stage weird for ENG-1' '$T/out' && [ -n \"\$(jq -r '.offeredAt // empty' '$SF/state/sweeps/health/report.json')\" ]"
 run health
 ok "a report offered less than 10 minutes ago is not offered a second time" "[ $rc = 1 ] && [ ! -s '$T/out' ] && grep -q '\"reason\":\"offered-recent\"' '$SF/logs/factory.jsonl'"
 ID=$(jq -r .id "$SF/state/sweeps/health/report.json")
@@ -814,5 +814,140 @@ export STUB_MERGE_LOG="$T/merge.runs"; : > "$STUB_MERGE_LOG"
 run health
 i=0; while [ $i -lt 100 ] && [ ! -s "$STUB_MERGE_LOG" ]; do sleep 0.05 2>/dev/null || sleep 1; i=$((i+1)); done
 ok "F34: a review wait whose merge.sh this sweep launched starts no session with the real health gate" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$(RJ health)' >/dev/null && grep -q '^merge ENG-1 5 Test (#5)' '$STUB_MERGE_LOG'"
+
+# 11. F34: real health gate and real health scripts for a review wait launched by each script.
+for s in approvals release-holds watchdog recover remediate; do
+  cp "$D/bin/$s.sh" "$SF/bin/$s.sh"; chmod +x "$SF/bin/$s.sh"
+done
+cp "$D/prechecks/precheck-health.sh" "$SF/precheck-health.sh"; chmod +x "$SF/precheck-health.sh"
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+emit_pr() {
+  local labels="[]"
+  [ -s "${STUB_F34_LABELS:-/dev/null}" ] && labels=$(jq -Rn '[inputs]' < "$STUB_F34_LABELS")
+  printf '{"number":5,"state":"open","title":"Test","headBranch":"factory/ENG-1","headSha":"def456","mergeable":"clean","labels":%s,"url":"https://example/5","baseBranch":"main","body":"","mergedAt":null,"createdAt":"2026-01-01T00:00:00Z","mergeCommitSha":null,"files":[],"isFork":false,"canPush":true,"isDraft":false}\n' "$labels"
+}
+emit_pr6() {
+  printf '{"number":6,"state":"open","title":"Test 6","headBranch":"factory/ENG-2","headSha":"def456","mergeable":"clean","labels":[],"url":"https://example/6","baseBranch":"main","body":"","mergedAt":null,"createdAt":"2026-01-01T00:00:00Z","mergeCommitSha":null,"files":[],"isFork":false,"canPush":true,"isDraft":false}\n'
+}
+case "$*" in
+  "auth status") exit 0;;
+  "api user"*) echo factory-bot; exit 0;;
+  "api graphql"*) echo 0; exit 0;;
+  "api repos/"*"/issues/5/comments"*)
+    echo '{"id":1,"author":"factory-bot","authorIsBot":true,"body":"<!-- factory-review:v1 head=def456 diff=0000000000000000 verdict=APPROVED -->","createdAt":"2026-01-01T00:00:00Z"}'
+    exit 0;;
+  "api repos/"*"/pulls/5/reviews"*) exit 0;;
+  "api repos/"*"/activity"*) date -u +%FT%TZ; exit 0;;
+  "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*) echo abcdef123456; exit 0;;
+  "api repos/"*"/compare/"*) printf 'diff --git a b\n'; exit 0;;
+  "api repos/"*"/branches/"*) echo abcdef123456; exit 0;;
+  "pr view 6 "*"statusCheckRollup"*)
+    if [ "${STUB_F34_PR6_FAIL:-0}" = 1 ]; then
+      n=$(cat "${STUB_F34_PR6_COUNT:-/dev/null}" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "${STUB_F34_PR6_COUNT}"
+      if [ "$n" -ge 2 ] && [ "$n" -le 6 ]; then echo "gh: simulated checks failure" >&2; exit 1; fi
+    fi
+    echo '[{"name":"build","state":"pass","queued":false,"at":null}]'; exit 0;;
+  "pr view 6 "*) emit_pr6; exit 0;;
+  "pr view 5 "*"statusCheckRollup"*)
+    echo '[{"name":"build","state":"pass","queued":false,"at":null}]'; exit 0;;
+  "pr view 5 "*) emit_pr; exit 0;;
+  "pr view "*)
+    case "$*" in *"statusCheckRollup"*) echo '[{"name":"build","state":"pass","queued":false,"at":null}]';; *) emit_pr;; esac
+    exit 0;;
+  "pr list "*)
+    case "$*" in
+      *"--head factory/ENG-2"*) printf '['; emit_pr6; printf ']\n'; exit 0;;
+      *"--head factory/ENG-1"*) printf '['; emit_pr; printf ']\n'; exit 0;;
+      *"--state open"*) printf '['; emit_pr; printf ']\n'; exit 0;;
+      *) echo '[]'; exit 0;;
+    esac;;
+  "pr diff "*) printf 'diff --git a b\n'; exit 0;;
+  "pr edit "*|"pr comment "*) exit 0;;
+  "label "*) exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_s"}}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_s","connected":true,"writable":true}}}'; exit 0;;
+  "orchestration worker-list") echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}'; exit 0;;
+  "orchestration worker-show") echo '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"}}}'; exit 0;;
+  "orchestration inbox") echo '{"ok":true,"result":{"messages":[]}}'; exit 0;;
+  "orchestration send") echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}'; exit 0;;
+  "linear issue") echo '{"ok":true,"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"In Progress"}}}}'; exit 0;;
+  "linear label"|"linear comment"|"linear status") exit 0;;
+esac
+exit 0
+EOS
+chmod +x "$T/stub/gh" "$T/stub/orca"
+cat > "$SF/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "merge $*" >> "$STUB_MERGE_LOG"
+f="$HOME/.orca/software-factory/state/claims/test-app/$1/state.json"
+if [ -f "$f" ]; then
+  tmp="$f.merge.$$"
+  rwu=$(( $(date -u +%s) + 3600 ))
+  if jq --argjson rwu "$rwu" '.reviewWaitUntil=$rwu' "$f" > "$tmp" 2>/dev/null; then mv "$tmp" "$f"; else rm -f "$tmp"; fi
+fi
+[ -n "${STUB_MERGE_DONE:-}" ] && : > "$STUB_MERGE_DONE"
+exit 7
+EOS
+cat > "$SF/bin/cleanup.sh" <<'EOS'
+#!/bin/bash
+echo "cleanup $*" >> "$STUB_LOG"
+[ "$1" = "--pending" ] && exit 1
+i=0
+while [ -n "${STUB_MERGE_DONE:-}" ] && [ ! -f "$STUB_MERGE_DONE" ] && [ $i -lt 150 ]; do sleep 0.02 2>/dev/null || sleep 1; i=$((i+1)); done
+exit 0
+EOS
+cat > "$SF/bin/score-failures.sh" <<'EOS'
+#!/bin/bash
+echo "score-failures $*" >> "$STUB_LOG"
+[ "$1" = "--pending" ] && exit 1
+exit 0
+EOS
+chmod +x "$SF/bin/merge.sh" "$SF/bin/cleanup.sh" "$SF/bin/score-failures.sh"
+export STUB_MERGE_LOG="$T/f34.merge.runs" STUB_MERGE_DONE="$T/f34.merge.done" STUB_F34_LABELS="$T/f34.labels" STUB_F34_PR6_COUNT="$T/f34.pr6.count"
+F34_CLAIMS="$SF/state/claims/test-app"
+f34_reset() {
+  rm -rf "$SF/state/claims" "$SF/state/locks" "$SF/state/sweeps" "$SF/state/running" "$T/hgate"
+  mkdir -p "$F34_CLAIMS/ENG-1" "$SF/logs"
+  : > "$SF/logs/factory.jsonl"; : > "$T/calls"; : > "$T/f34.merge.runs"; : > "$T/f34.pr6.count"
+  rm -f "$T/f34.merge.done" "$T/f34.labels"
+  jq '.enabled=true | .merge.allowBotMerge=true | .repositories["Test App"].requiredCheckCount=1 | .repositories["Test App"].checksRe="^(build|test)" | .limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 | del(.stageRouting.codeReviewer)' "$P" > "$T/p" && mv "$T/p" "$P"
+}
+f34_now() { date -u +%FT%TZ; }
+
+f34_reset; printf 'merge-approved\n' > "$T/f34.labels"
+NOW=$(f34_now)
+jq -n --arg t "$NOW" '{issue:"ENG-1",repo:"acme/test-app",stage:"awaiting-approval",prNumber:5,mergeSubject:"Test (#5)",awaitingSince:$t,stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0,reviewApproved:false}' > "$F34_CLAIMS/ENG-1/state.json"
+run health
+ok "F34 approvals launcher: a review wait whose merge.sh approvals launched stays quiet with the real gate and scripts" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$(RJ health)' >/dev/null && grep -q '^merge ENG-1 5 Test (#5)' '$T/f34.merge.runs'"
+
+f34_reset
+NOW=$(f34_now)
+jq -n --arg t "$NOW" '{issue:"ENG-1",repo:"acme/test-app",stage:"merge-queue",prNumber:5,mergeSubject:"Test (#5)",stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$F34_CLAIMS/ENG-1/state.json"
+run health
+ok "F34 recover launcher: a review wait whose merge.sh recover launched stays quiet with the real gate and scripts" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$(RJ health)' >/dev/null && grep -q '^merge ENG-1 5 Test (#5)' '$T/f34.merge.runs'"
+
+f34_reset
+NOW=$(f34_now)
+jq -n --arg t "$NOW" '{issue:"ENG-1",repo:"acme/test-app",stage:"fix",prNumber:5,mergeSubject:"Test (#5)",reviewApproved:true,reviewPostedHead:"def456",stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$F34_CLAIMS/ENG-1/state.json"
+run health
+ok "F34 remediate launcher: a review wait whose merge.sh remediate launched stays quiet with the real gate and scripts" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$(RJ health)' >/dev/null && grep -q '^merge ENG-1 5 Test (#5)' '$T/f34.merge.runs'"
+
+f34_reset
+NOW=$(f34_now); OLD=$(old_iso 120); RWU_EP=$(( $(date -u +%s) + 3600 ))
+jq -n --argjson rwu "$RWU_EP" --arg t "$NOW" '{issue:"ENG-1",repo:"acme/test-app",stage:"merge-queue",prNumber:5,mergeSubject:"Test (#5)",reviewWaitUntil:$rwu,stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$F34_CLAIMS/ENG-1/state.json"
+mkdir -p "$F34_CLAIMS/ENG-2"
+jq -n --arg t "$OLD" '{issue:"ENG-2",repo:"acme/test-app",stage:"merge-queue",prNumber:6,mergeSubject:"Test 6 (#6)",stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$F34_CLAIMS/ENG-2/state.json"
+STUB_F34_PR6_FAIL=1 run health
+ok "F34 watchdog failure on another claim: a failure report with no rerun decision" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"watchdog.sh\" and .exitCode==2)]|length)==1 and ([.decisions[]|select(test(\"WOULD rerun merge\"))]|length)==0' '$(RJ health)' >/dev/null"
+unset STUB_MERGE_LOG STUB_MERGE_DONE STUB_F34_LABELS STUB_F34_PR6_COUNT
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
