@@ -374,10 +374,10 @@ ok "blocked and non needs-human tickets are releasable" "printf '%s' \"\$out\" |
 
 reset_env
 add_issue ENG-1 "Test App" Todo unstarted '[]'
-add_issue ENG-3 "Test App" Finished completed '[]'
-write_rel ENG-1 '[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-3","state":null}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-2","state":{"name":"Cancelled"}}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-4","state":{"name":"Duplicate"}}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-5","state":{"name":"Closed","type":"completed"}}}]'
+add_issue ENG-3 "Test App" Done completed '[]'
+write_rel ENG-1 '[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-3","state":null}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-2","state":{"name":"Canceled"}}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-6","state":{"name":"Cancelled"}}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-4","state":{"name":"Duplicate"}}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-5","state":{"name":"Closed","type":"completed"}}}]'
 run_cmd list --json
-ok "cancelled, duplicate and completed-type blockers are dropped like finished tickets" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '(.tickets[] | select(.key==\"ENG-1\") | .blockers == [])' >/dev/null"
+ok "only Done and Canceled blockers are dropped; cancelled, duplicate and completed-type blockers are kept" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '(.tickets[] | select(.key==\"ENG-1\") | .blockers == [{\"key\":\"ENG-6\",\"state\":\"Cancelled\"},{\"key\":\"ENG-4\",\"state\":\"Duplicate\"},{\"key\":\"ENG-5\",\"state\":\"Closed\"}])' >/dev/null"
 
 reset_env
 add_issue ENG-1 "Test App" Todo unstarted '[]'
@@ -407,6 +407,16 @@ export STUB_TICKET_READ_FAIL_KEY=BLK-9
 run_cmd list --json
 unset STUB_TICKET_READ_FAIL_KEY
 ok "a failed blocker state lookup gives blockers null and blockersComplete false" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.blockersComplete == false and (.tickets[] | select(.key==\"ENG-1\") | .blockers == null)' >/dev/null"
+
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '[]'
+add_issue ENG-6 "Test App" Todo unstarted '[]'
+write_rel ENG-1 '[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"BLK-9","state":null}}]'
+write_rel ENG-6 '[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"BLK-9","state":null}}]'
+export STUB_TICKET_READ_FAIL_KEY=BLK-9
+run_cmd list --json
+unset STUB_TICKET_READ_FAIL_KEY
+ok "a failed blocker state lookup is cached and looked up once for every ticket sharing it" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.blockersComplete == false and (([.tickets[] | select(.key==\"ENG-1\" or .key==\"ENG-6\") | .blockers == null] | all) and ([.tickets[] | select(.key==\"ENG-1\" or .key==\"ENG-6\")] | length == 2))' >/dev/null && [ \"\$(grep -c '^orca linear issue BLK-9 --json$' '$STUB_LOG')\" = 1 ]"
 
 reset_env
 add_issue ENG-1 "Test App" Todo unstarted '[]'
@@ -530,6 +540,7 @@ ok "release from Backlog exits 0 released with one JSON" "[ $rc = 0 ] && one_jso
 ok "release makes exactly three writes in order state, plan remove, agent add" "[ \"\$(write_calls | tr '\n' '|')\" = 'orca linear status set ENG-1 --to Todo|orca linear label remove ENG-1 --label plan-approval-required|orca linear label add ENG-1 --label agent-ready|' ]"
 ok "release leaves state Todo and adds agent-ready while keeping other labels" "[ \"\$(issue_state ENG-1)\" = Todo ] && [ \"\$(issue_labels ENG-1)\" = 'agent-ready,keep-me,security' ]"
 ok "release reports security in remainingExcludedLabels and in the message" "printf '%s' \"\$out\" | jq -e '.remainingExcludedLabels == [\"security\"] and (.message | contains(\"security\"))' >/dev/null"
+ok "release message says the factory waits for any blockers" "printf '%s' \"\$out\" | jq -e '.message | contains(\"The factory waits for any blockers before it takes the ticket.\")' >/dev/null"
 ok "release leaves title, url and project unchanged" "jq -e 'map(select(.identifier==\"ENG-1\"))[0] | .title==\"Keep title\" and .url==\"https://linear.app/acme/issue/ENG-1\" and .project.name==\"Test App\"' '$STUB_ISSUES_FILE' >/dev/null"
 ok "release writes one owner-release log line" "[ \"\$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ')\" = 1 ] && tail -n 1 '$SFT/logs/factory.jsonl' | jq -e '.stage==\"owner-release\" and .issue==\"ENG-1\" and .code==\"released\"' >/dev/null"
 ok "release does not check blockers" "! grep -q -- '--relations' '$STUB_LOG'"
@@ -685,7 +696,7 @@ reset_env
 add_issue ENG-1 "Test App" Todo unstarted '["plan-approval-required"]'
 export STUB_WRITE_FAIL_STEP=agent
 run_cmd release ENG-1 --json
-ok "a failed agent-ready add after plan removal answers partly-released with done and left names" "[ $rc = 7 ] && printf '%s' \"\$out\" | jq -e '.code==\"partly-released\" and .ok==false and .changed==true and .steps=={\"state\":\"already\",\"planApproval\":\"done\",\"agentReady\":\"failed\"} and (.message | contains(\"Done\") and contains(\"Left\") and contains(\"safe\"))' >/dev/null && [ \"\$(issue_labels ENG-1)\" = '' ]"
+ok "a failed agent-ready add after plan removal answers partly-released with done and left names" "[ $rc = 7 ] && printf '%s' \"\$out\" | jq -e '.code==\"partly-released\" and .ok==false and .changed==true and .steps=={\"state\":\"already\",\"planApproval\":\"done\",\"agentReady\":\"failed\"} and (.message | contains(\"Done\") and contains(\"Left\") and contains(\"safe\") and contains(\"The factory waits for any blockers\"))' >/dev/null && [ \"\$(issue_labels ENG-1)\" = '' ]"
 unset STUB_WRITE_FAIL_STEP
 : > "$STUB_LOG"
 run_cmd release ENG-1 --json

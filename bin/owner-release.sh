@@ -544,7 +544,7 @@ run_list() {
   local p team tmp key line failed_json failed_names tickets_json blockers_json
   local blockers_complete=1 deadline total idx now remaining call_timeout
   local rc rel_status rel_state rel_output bkey bstate btype ticket_ok rows bjson qjson proj needs
-  local rel_rows lookup state_line cache_line bstate_lc btype_lc
+  local rel_rows lookup state_line cache_line
   local -a batch_keys pids
   : > "$WORK/raw.ndjson"
   : > "$WORK/failed.txt"
@@ -673,7 +673,10 @@ run_list() {
           if [ -n "$cache_line" ]; then
             IFS=$'\t' read -r bstate btype <<< "$cache_line" || true
           fi
-          if [ "$bstate" = "!ERR" ]; then bstate=""; btype=""; fi
+          if [ "$bstate" = "!ERR" ]; then
+            ticket_ok=0
+            break
+          fi
           if [ -z "$bstate" ]; then
             now=$(date +%s)
             if [ "$now" -ge "$deadline" ]; then
@@ -713,13 +716,9 @@ run_list() {
             fi
           fi
         fi
-        bstate_lc=$(printf '%s' "$bstate" | tr 'A-Z' 'a-z')
-        btype_lc=$(printf '%s' "$btype" | tr 'A-Z' 'a-z')
-        case "$bstate_lc" in
-          done|canceled|cancelled|duplicate) continue;;
-        esac
-        case "$btype_lc" in
-          completed|canceled|cancelled|duplicate) continue;;
+        # Match check_blockers in bin/blockers.sh: only Done and Canceled blockers are resolved.
+        case "$bstate" in
+          Done|Canceled) continue;;
         esac
         if ! jq -nc --arg k "$bkey" --arg s "$bstate" '{key:$k,state:$s}' >> "$WORK/blk_$key.ndjson" 2>/dev/null; then
           blockers_complete=0
@@ -986,7 +985,7 @@ run_release() {
   if [ "$fin_state_eligible" = 1 ] && [ "$fin_plan_absent" = 1 ] && [ "$fin_agent" = 1 ]; then all_hold=1; fi
 
   if [ "$all_hold" = 1 ]; then
-    msg="The ticket $KEY was released."
+    msg="The ticket $KEY was released. The factory waits for any blockers before it takes the ticket."
     if [ "$remaining_json" != "[]" ]; then
       msg="$msg Still excluded by intake: $(printf '%s' "$remaining_json" | jq -r 'join(", ")')."
     fi
@@ -1004,7 +1003,7 @@ run_release() {
     left_names=$(printf '%s' "$left_names" | sed 's/^ //')
     [ -n "$done_names" ] || done_names="none"
     [ -n "$left_names" ] || left_names="none"
-    msg="The ticket $KEY was partly released. Done: $done_names. Left: $left_names. Running the command again is safe."
+    msg="The ticket $KEY was partly released. Done: $done_names. Left: $left_names. Running the command again is safe. The factory waits for any blockers before it takes the ticket."
     if [ "$remaining_json" != "[]" ]; then
       msg="$msg Still excluded by intake: $(printf '%s' "$remaining_json" | jq -r 'join(", ")')."
     fi

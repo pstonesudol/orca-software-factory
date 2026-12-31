@@ -61,14 +61,15 @@ Each ticket row carries:
 | `url` | string or null | Linear URL when it starts with `https://linear.app/`, otherwise `null` |
 | `project` | string | Configured project name |
 | `state` | string | Linear state name |
-| `blockers` | array of objects or null | Open blockers as `{key, state}`, `[]` when there are none, or `null` when the blockers could not be read |
+| `blockers` | array of objects or null | Blockers not in state `Done` or `Canceled` as `{key, state}`, `[]` when there are none, or `null` when the blockers could not be read |
 | `needsHuman` | boolean | True when the ticket has the `needs-human` label |
 | `questions` | array of strings | Recorded open `heldQuestions` for a `needs-human` ticket, otherwise `[]` |
 | `questionsNote` | string or null | `Read the ticket in Linear.` when questions are not available, otherwise `null` |
 | `releasable` | boolean | False only for a `needs-human` ticket, true otherwise |
 
 `blockers: null` means unknown, never none.
-A finished blocker (type `completed`, `canceled` or `duplicate`, or name `Done`, `Canceled`, `Cancelled` or `Duplicate`, case-insensitive) is left out, matching the finished rule for tickets.
+A blocker whose state is `Done` or `Canceled` is left out, matching `check_blockers` in `bin/blockers.sh`.
+Every other blocker state, including `Cancelled`, `Duplicate` and a custom completed-type state, is kept so `list` never hides a blocker that intake still enforces.
 `list` drops tickets that have `agent-ready`, the idea label, the spec-ready label, or a finished state (type `completed`, `canceled` or `duplicate`, or name `Done`, `Canceled`, `Cancelled` or `Duplicate`).
 An unknown project name in Linear is confirmed against one shared `orca linear project list --json` read and fails the list when absent.
 A failed or incomplete read for any project answers `linear-unreadable` with `tickets: null` and names every failed project in `failedProjects`; it never prints a partial ticket list.
@@ -103,7 +104,7 @@ Example success answer:
   "ok": true,
   "changed": true,
   "code": "released",
-  "message": "The ticket DEV-712 was released.",
+  "message": "The ticket DEV-712 was released. The factory waits for any blockers before it takes the ticket.",
   "ticket": "DEV-712",
   "project": "Acme Storefront",
   "steps": {"state": "done", "planApproval": "done", "agentReady": "done"},
@@ -127,12 +128,12 @@ Example success answer:
 12. Write only what is needed, stopping at the first failure: move the state to `linear.eligibleStates[0]` when the state is not eligible, remove the plan approval label (`ideas.labels.childPlanLabel`, default `plan-approval-required`), then add `agent-ready` last.
 13. Read the ticket again and report from what Linear shows, not from the write exit codes, because a failed or timed out write may still have applied.
 
-A blocked ticket is not refused by `release`; the answer does not check blockers and the message says the factory waits for any blockers.
+A blocked ticket is not refused by `release`; the answer does not check blockers and the released and partly-released messages say the factory waits for any blockers before it takes the ticket.
 
 Final codes:
 
 - `released`: all three conditions hold after the fresh read.
-- `partly-released`: some work remains and the ticket changed. The message names what is done, what is left and that running the command again is safe.
+- `partly-released`: some work remains and the ticket changed. The message names what is done, what is left and that running the command again is safe, and says the factory waits for any blockers.
 - `release-failed`: some work remains and nothing changed.
 - `unconfirmed`: the second read failed; `changed` is `null` and all steps are `unknown`.
 - `already-released`: the ticket already had `agent-ready`, no plan label and an eligible or started state; nothing was written.
