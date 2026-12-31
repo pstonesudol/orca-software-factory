@@ -77,7 +77,7 @@ if [ -n "$FILES" ] && command -v jq >/dev/null 2>&1; then
     [ -n "$f" ] || continue
     jq -Rr '
       (fromjson? // empty)
-      | select(type == "object" and ((.message.usage? // null) | type) == "object")
+      | select(type == "object" and ((.message.usage? // null) | type) == "object" and ((.entrypoint // "") | tostring) != "opencode")
       | [
           ((.timestamp // .message.timestamp // "") | tostring),
           ((.sessionId // "") | tostring),

@@ -10,6 +10,7 @@ mkdir -p "$H/.claude/projects/-x--orca-bots-factory-lead" "$H/.local/share/openc
 cat > "$H/.claude/projects/-x--orca-bots-factory-lead/a.jsonl" <<'JSON'
 {"type":"assistant","timestamp":"2026-12-22T00:00:00.000Z","sessionId":"s1","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":1}}}
 {"type":"assistant","timestamp":"2026-12-22T00:00:01.000Z","sessionId":"s1","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":1}}}
+{"type":"assistant","timestamp":"2026-12-22T00:00:02.000Z","sessionId":"s3","entrypoint":"opencode","message":{"id":"m4","usage":{"input_tokens":1000,"output_tokens":200,"cache_read_input_tokens":50,"cache_creation_input_tokens":10}}}
 {"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","sessionId":"s2","message":{"id":"m2","usage":{"input_tokens":20,"output_tokens":3,"cache_read_input_tokens":7,"cache_creation_input_tokens":2}}}
 {"type":"assistant","timestamp":"2026-12-23T23:59:59.000Z","sessionId":"s2","message":{"id":"m3","usage":{"input_tokens":30,"output_tokens":4,"cache_read_input_tokens":8,"cache_creation_input_tokens":3}}}
 JSON
@@ -25,6 +26,7 @@ run() { rc=0; HOME="$H" FACTORY_SF="$SF" bash "$D/bin/sweep-report.sh" "$@" > "$
 run --since 2026-12-22 --until 2026-12-23 --json
 ok "JSON has three day rows in range" "[ $rc = 0 ] && jq -e '.days|length==2' '$T/out' >/dev/null"
 ok "duplicate Claude message ids count once and sessions are distinct per day" "jq -e '.days[0].claude.sessions==1 and .days[0].claude.tokens.input==10 and .days[0].claude.tokens.output==2 and .days[0].claude.tokens.cacheRead==5 and .days[0].claude.tokens.cacheWrite==1' '$T/out' >/dev/null"
+ok "OpenCode-origin Claude records are excluded from the Claude totals" "jq -e '.days[0].claude.sessions==1 and .days[0].claude.tokens.input==10 and .days[0].claude.tokens.output==2' '$T/out' >/dev/null"
 if command -v sqlite3 >/dev/null 2>&1; then
   ok "OpenCode Factory Lead session is counted and other directories ignored" "jq -e '.days[0].opencode.sessions==1 and .days[0].opencode.tokens.input==100' '$T/out' >/dev/null"
 else
