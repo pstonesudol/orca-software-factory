@@ -451,6 +451,66 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# Hard limit in minutes for waiting on a bot review that is still working: limits.workerHardCapMinutes when it
+# is a whole number of at least 1, otherwise 180.
+worker_hard_cap() { policy '(.limits.workerHardCapMinutes // 180) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 180 end'; }
+# True (0) when FILE is a claim waiting on the bot review route: stage review, reviewRoute bot, no botReplyAt.
+bot_review_waiting() { # FILE
+  local file=$1 stage route reply
+  [ -f "$file" ] || return 1
+  stage=$(jq -r '.stage // empty' "$file" 2>/dev/null) || return 1
+  route=$(jq -r '.reviewRoute // empty' "$file" 2>/dev/null) || return 1
+  reply=$(jq -r '.botReplyAt // empty' "$file" 2>/dev/null) || return 1
+  [ "$stage" = review ] && [ "$route" = bot ] && [ -z "$reply" ]
+}
+# Decide whether a waiting bot review is still inside its reply window, still working, unreadable or due for the
+# worker fallback. KEY is the ticket key and FILE the claim state. Writes nothing. Sets BOTTO (reply timeout),
+# BOTCAP (hard limit), BOTAGE (minutes since botSentAt, or BOTTO when missing), BOT_WAIT (window, working,
+# unreadable or due) and BOT_WAIT_REASON (hard limit, chat stopped or chat silent when due). Calls Orca only when
+# the age is at or above the reply timeout and below the hard limit.
+bot_wait_state() { # KEY FILE
+  local key=$1 file=$2 sent bot out rc cid head state
+  BOT_WAIT=""; BOT_WAIT_REASON=""; BOTAGE=0
+  BOTTO=$(bot_reply_timeout)
+  BOTCAP=$(worker_hard_cap)
+  sent=$(jq -r '.botSentAt // empty' "$file" 2>/dev/null) || sent=""
+  if [ -z "$sent" ]; then
+    BOTAGE=$BOTTO; BOT_WAIT=due; return 0
+  fi
+  BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$sent") ) / 60 ))
+  if [ "$BOTAGE" -lt "$BOTTO" ]; then BOT_WAIT=window; return 0; fi
+  if [ "$BOTAGE" -ge "$BOTCAP" ]; then BOT_WAIT=due; BOT_WAIT_REASON="hard limit"; return 0; fi
+  bot=$(policy '.stageRouting.codeReviewerBot // "Code Reviewer"' 2>/dev/null) || bot="Code Reviewer"
+  [ -n "$bot" ] || bot="Code Reviewer"
+  rc=0
+  out=$(orca bot chats --bot "$bot" --json 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$out" ] || ! printf '%s' "$out" | jq -e '.ok != false and (.result | type) == "object" and (.result.chats | type) == "array"' >/dev/null 2>&1; then
+    BOT_WAIT=unreadable; return 0
+  fi
+  cid=$(jq -r '.botChatId // empty' "$file" 2>/dev/null) || cid=""
+  head=$(jq -r '.botHead // empty' "$file" 2>/dev/null) || head=""
+  state=$(printf '%s' "$out" | jq -r --arg cid "$cid" --arg key "$key" --arg head7 "${head:0:7}" '
+    (.result.chats // []) as $chats
+    | (if ($cid != "" and $cid != "unknown") then
+         ([$chats[] | select(type == "object" and (.id // "") == $cid)] | first // null)
+       else
+         ([$chats[] | select(type == "object" and .closed != true
+              and ((.title // "") | contains("Code review for " + $key + " PR "))
+              and ((.title // "") | endswith(" head " + $head7)))]
+          | sort_by(.lastActivityAt) | if length > 0 then last else null end)
+       end) as $chat
+    | if $chat == null then "none"
+      elif $chat.closed == true then "closed"
+      elif (($chat.lastTurn | type) == "object" and ($chat.lastTurn.state // "") == "running") then "running"
+      else "silent" end
+  ' 2>/dev/null) || state=""
+  case "$state" in
+    running) BOT_WAIT=working;;
+    silent) BOT_WAIT=due; BOT_WAIT_REASON="chat silent";;
+    none|closed) BOT_WAIT=due; BOT_WAIT_REASON="chat stopped";;
+    *) BOT_WAIT=unreadable;;
+  esac
+}
 # Real-problem fix round limit: limits.maxRemediationAttempts when it is a whole number of at least 1,
 # otherwise 3 (missing, non-numeric, fractional or below 1).
 max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 3 end'; }

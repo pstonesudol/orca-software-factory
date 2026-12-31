@@ -23,6 +23,9 @@
 # except the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
 # checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on CI cannot
 # hold a slot forever.
+# A waiting bot review (stage review, reviewRoute bot, no botReplyAt) with no startInProgress mark and a readable
+# botSentAt age of at most limits.workerHardCapMinutes plus limits.stageTimeoutMinutes is kept with an ok line and no
+# Orca call, so recover.sh decides the fallback; a missing or unreadable botSentAt gets no exemption.
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
 # failures release regardless of the worker, so the DEV-547 guarantees stay intact.
 # A Done or Canceled ticket is left alone: the watchdog prints and logs one skip line and changes nothing, and an
@@ -433,6 +436,15 @@ for K in $("$SF/bin/claimctl.sh" active all); do
         # by a killed start is just as real on this path and the release below must not drop it blind.
         resolve_start_mark "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; MRC=$?
         [ "$MRC" = 1 ] && { unlock_claim; continue; }
+      elif bot_review_waiting "$F" \
+        && ! jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 \
+        && BOT_SENT=$(jq -r '.botSentAt // empty' "$F" 2>/dev/null) && [ -n "$BOT_SENT" ] \
+        && BOT_SENT_EP=$(iso_to_epoch "$BOT_SENT" 2>/dev/null) \
+        && [[ "$BOT_SENT_EP" =~ ^[0-9]+$ ]] \
+        && [ $(( ( $(now_epoch) - BOT_SENT_EP ) / 60 )) -le $(( WORKER_HARD_CAP + LIMIT )) ]; then
+        echo "ok $K: bot review waiting, recover.sh decides the fallback"
+        log "$K" watchdog "bot review waiting, recover.sh decides the fallback"
+        unlock_claim; continue
       elif ! worker_gate "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; then
         unlock_claim; continue
       fi

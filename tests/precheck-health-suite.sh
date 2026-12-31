@@ -80,6 +80,9 @@ case "$1 $2" in
     fi
     [ -n "${STUB_WORKER_RC:-}" ] && exit "$STUB_WORKER_RC"
     exit 0;;
+  "bot chats")
+    if [ -n "${STUB_BOT_CHATS_JSON:-}" ]; then printf '%s\n' "$STUB_BOT_CHATS_JSON"; else printf '{"ok":true,"result":{"chats":[]}}\n'; fi
+    exit 0;;
   "linear issue")
     if [ "${STUB_LINEAR_FAIL:-0}" = 1 ]; then echo "orca: simulated linear issue failure" >&2; exit 1; fi
     if [ -n "${STUB_LINEAR_RAW:-}" ]; then printf '%s\n' "$STUB_LINEAR_RAW"; exit 0; fi
@@ -1187,6 +1190,21 @@ open_prs '[{"number":27,"headBranch":"factory/ENG-27","labels":[],"mergeable":"c
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-27.json"
 run STUB_THREADS=1
 ok "past the bot reply timeout the health precheck wakes again" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+echo "--- DEV-864: a fresh botWorkingAt keeps a waiting bot review quiet until the hard limit"
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago 20)"'","botWorkingAt":"'"$(now)"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastTurn":{"state":"running"}}]}}'
+ok "fresh botWorkingAt at 20 minutes stays quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago 200)"'","botWorkingAt":"'"$(now)"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastTurn":{"state":"running"}}]}}'
+ok "past the hard limit a fresh botWorkingAt wakes on an unresolved thread" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 echo "--- DEV-659: stranded idle workers on a finished ticket wake the health precheck"
 FINISHED_LINEAR='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Canceled"}}}}'

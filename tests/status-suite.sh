@@ -358,6 +358,9 @@ mk ENG-106; jq -nc --arg t "$(ago 6)" --argjson rw "$RWU" '{issue:"ENG-106",repo
 BOT_SENT=$((NOW_EPOCH - 5 * 60))
 mk ENG-107; jq -nc --arg t "$(ago 5)" '{issue:"ENG-107",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-107/state.json"
 mk ENG-108; jq -nc --arg t "$(ago 20)" '{issue:"ENG-108",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-108/state.json"
+BOT20_SENT=$((NOW_EPOCH - 20 * 60))
+mk ENG-121; jq -nc --arg t "$(ago 20)" --arg w "$(ago 19)" '{issue:"ENG-121",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botWorkingAt:$w,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-121/state.json"
+mk ENG-122; jq -nc --arg t "$(ago 20)" --arg w "$(ago 25)" '{issue:"ENG-122",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botWorkingAt:$w,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-122/state.json"
 mk ENG-109; jq -nc --arg t "$(ago 5)" '{issue:"ENG-109",repo:"acme/test-app",stage:"merge-queue",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-109/state.json"
 mk ENG-110; jq -nc --arg t "$(ago 120)" '{issue:"ENG-110",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-110/state.json"
 mk ENG-111; jq -nc --arg t "$(ago 38)" '{issue:"ENG-111",repo:"acme/test-app",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-111/state.json"
@@ -397,6 +400,9 @@ ok "future reviewWaitUntil: raw epoch never appears in output" "! grep -Fq '$RWU
 BOT_EXPECT=$(iso_at $((BOT_SENT + 600)))
 okj "bot review inside reply window gives waiting-reviews and bot timeoutAt" "(.claims | any(.[]; .issue == \"ENG-107\" and .status == \"waiting-reviews\" and .statusReason == \"bot review requested, no reply yet\" and .timeoutAt == \"$BOT_EXPECT\" and .review.route == \"bot\"))" "$T/log/out"
 okj "bot review past reply window gives stuck / past the time limit" '.claims | any(.[]; .issue == "ENG-108" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
+BOT_HARD_EXPECT=$(iso_at $((BOT20_SENT + 180 * 60)))
+okj "fresh botWorkingAt at 20 minutes keeps waiting-reviews with the hard limit deadline" "(.claims | any(.[]; .issue == \"ENG-121\" and .status == \"waiting-reviews\" and .statusReason == \"bot review requested, no reply yet\" and .timeoutAt == \"$BOT_HARD_EXPECT\" and .review.route == \"bot\"))" "$T/log/out"
+okj "botWorkingAt older than botSentAt at 20 minutes is stuck" '.claims | any(.[]; .issue == "ENG-122" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
 okj "merge-queue inside its limit gives merging / stage is merge-queue" '.claims | any(.[]; .issue == "ENG-109" and .status == "merging" and .statusReason == "stage is merge-queue")' "$T/log/out"
 okj "old lastProgressAt gives stuck / past the time limit" '.claims | any(.[]; .issue == "ENG-110" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
 okj "80 percent of stage limit gives at-risk / stage reason" '.claims | any(.[]; .issue == "ENG-111" and .status == "at-risk" and .statusReason == "past 70 percent of the stage time limit")' "$T/log/out"

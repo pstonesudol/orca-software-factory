@@ -1981,6 +1981,8 @@ def claim_out:
 | (if ($l | has("maxClashRounds")) then ($l.maxClashRounds as $m | if ($m | type) == "number" and $m == ($m | floor) and $m >= 1 then $m else 10 end) else 10 end) as $max_clash
 | (($routing.botReplyTimeoutMinutes // 10) as $t
    | if ($t | type) == "number" and $t == ($t | floor) and $t >= 3 and $t <= 30 then $t else 10 end) as $bot_timeout
+| (($l.workerHardCapMinutes // 180) as $h
+   | if ($h | type) == "number" and $h == ($h | floor) and $h >= 1 then $h else 180 end) as $worker_hard_cap
 | (($approval.approvedLabel // "merge-approved") | if type == "string" and length > 0 then . else "merge-approved" end) as $approval_label
 | (if $pok then
     [ $p.repositories | to_entries[] |
@@ -2066,7 +2068,9 @@ def claim_out:
        elif $rw_active then {kind: "review", timeout: $rw, start: null, limit: null}
        elif $bot_wait then
          ($bot_sent | epoch_of) as $bs
-         | if $bs != null then {kind: "bot", timeout: ($bs + $bot_timeout * 60), start: $bs, limit: $bot_timeout}
+         | ($s.botWorkingAt | ts | epoch_of) as $bw
+         | (if $bw != null and $bs != null and $bw >= $bs then $worker_hard_cap else $bot_timeout end) as $bot_limit
+         | if $bs != null then {kind: "bot", timeout: ($bs + $bot_limit * 60), start: $bs, limit: $bot_limit}
            else {kind: "bot-unknown", timeout: null, start: null, limit: null} end
        elif $stage == "ci-wait" and $ci_start == null then
          {kind: "ci-unknown", timeout: null, start: null, limit: null}

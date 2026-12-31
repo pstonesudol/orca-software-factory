@@ -398,21 +398,32 @@ while IFS= read -r FACTORY_PROJECT; do
         exit 0
       fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
-      # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
-      # remediate skips it and recover does not act on it, so its pull request blockers must not wake the sweep.
+      # A bot code review still inside its reply window, or past it with a fresh botWorkingAt after botSentAt (still
+      # working, so the worker hard cap applies), is healthy work in flight (the same bot_wait_state guard as
+      # recover.sh): remediate skips it and recover does not act on it, so its pull request blockers must not wake
+      # the sweep. The earlier recover.sh --dry reads the live chat, so a stopped or silent bot still wakes it.
       BOT_ROUTE=$(jq -r '.reviewRoute // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       BOT_REPLY=$(jq -r '.botReplyAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       if [ "$CSTAGE" = "review" ] && [ "$BOT_ROUTE" = "bot" ] && [ -z "$BOT_REPLY" ]; then
         BOTTO=$(jq -r '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end' "$P" 2>"$ERRF") || err "cannot read botReplyTimeoutMinutes from policy: $(head -c 300 "$ERRF")"
+        BOTCAP=$(jq -r '(.limits.workerHardCapMinutes // 180) as $h | if ($h|type)=="number" and $h==($h|floor) and $h>=1 then $h else 180 end' "$P" 2>"$ERRF") || err "cannot read workerHardCapMinutes from policy: $(head -c 300 "$ERRF")"
         BOTS=$(jq -r '.botSentAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+        BOTW=$(jq -r '.botWorkingAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+        BOTFRESH=0
         if [ -n "$BOTS" ]; then
           BOTEPOCH=$(printf '%s\n' "$BOTS" | jq -R -r 'fromdateiso8601' 2>"$ERRF") || err "cannot parse botSentAt for $KEY: $BOTS"
           case "$BOTEPOCH" in ''|*[!0-9]*) err "cannot parse botSentAt for $KEY: $BOTS";; esac
           BOTAGE=$(( ( $(date -u +%s) - BOTEPOCH ) / 60 ))
+          if [ -n "$BOTW" ]; then
+            BOTWEPOCH=$(printf '%s\n' "$BOTW" | jq -R -r 'fromdateiso8601' 2>/dev/null) || BOTWEPOCH=""
+            case "$BOTWEPOCH" in ''|*[!0-9]*) ;; *) [ "$BOTWEPOCH" -ge "$BOTEPOCH" ] && BOTFRESH=1;; esac
+          fi
         else
           BOTAGE=$BOTTO
         fi
-        if [ "$BOTAGE" -lt "$BOTTO" ]; then i=$((i+1)); continue; fi
+        BOTLIMIT=$BOTTO
+        [ "$BOTFRESH" = 1 ] && BOTLIMIT=$BOTCAP
+        if [ "$BOTAGE" -lt "$BOTLIMIT" ]; then i=$((i+1)); continue; fi
       fi
     fi
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"

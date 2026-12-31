@@ -1055,4 +1055,131 @@ BODY84="$SFT/tmp/review-comment-ENG-84-12.md"
 ok "route markers mirrored worker case: second worker incomplete reply posts instead of sending back again" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ \"\$(field ENG-84 fileCheckSentBotHead)\" = '$H84' ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY84'"
 ok "route markers mirrored worker case: second worker incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\"' '$SFT/state/claims/test-app/ENG-84/state.json' >/dev/null"
 
+echo "--- DEV-864: one reviewer per review"
+chats_running() { # FILE [TITLE] -> one open running chat with id chat-1
+  local title=${2:-Code review for ENG-1 PR 12 head aaaaaaa}
+  printf '{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"title":"%s","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":{"state":"running"}}]}}\n' "$title" > "$1"
+}
+chats_state() { # FILE STATE CLOSED
+  printf '{"ok":true,"result":{"chats":[{"id":"chat-1","closed":%s,"title":"Code review for ENG-1 PR 12 head aaaaaaa","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":%s}]}}\n' "$3" "$2" > "$1"
+}
+prep_bot_wait() { # KEY AGE_MIN [CHAT_ID] [HEAD]
+  fresh_claim "$1"
+  "$SFT/bin/claimctl.sh" set-field "$1" reviewRoute bot
+  "$SFT/bin/claimctl.sh" set-field "$1" botSentAt "$(utc_ago "$2" M)"
+  if [ -n "${3:-}" ]; then "$SFT/bin/claimctl.sh" set-field "$1" botChatId "$3"; fi
+  if [ -n "${4:-}" ]; then "$SFT/bin/claimctl.sh" set-field "$1" botHead "$4"; fi
+}
+
+# Request text states the bot must do the review in this chat and must not start a worker.
+fresh_claim ENG-85
+: > "$STUB_BODY"
+STUB_BODY="$T/log/body85" "$SFT/bin/review-stage.sh" start ENG-85 12 > "$T/log/r85" 2>&1; rc=$?
+ok "DEV-864 request: start exits 0" "[ $rc = 0 ]"
+ok "DEV-864 request: body says in this chat" "grep -q 'in this chat' '$T/log/body85'"
+ok "DEV-864 request: body says must not start a worker" "grep -q 'must not start a worker' '$T/log/body85'"
+
+# check past the reply limit with a running chat waits and records botWorkingAt.
+chats_running "$T/chats85"
+prep_bot_wait ENG-85 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats85" "$SFT/bin/review-stage.sh" check ENG-85 > "$T/log/r85check" 2>&1; rc=$?
+ok "DEV-864 check running: exits 0 and prints no FALLBACK" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r85check'"
+ok "DEV-864 check running: reports still working and prints the next step" "grep -q 'waiting: the bot chat is still working after 11 minutes (hard limit 180)' '$T/log/r85check' && grep -q 'Next step: replace the one-off check with a new one that runs bin/review-stage.sh check ENG-85 in 10 minutes from now' '$T/log/r85check'"
+ok "DEV-864 check running: keeps the bot route and sets botWorkingAt" "[ \"\$(field ENG-85 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-85 botWorkingAt)\" ]"
+ok "DEV-864 check running: logs that the chat is still working" "grep -q 'still working after 11 minutes' '$SFT/logs/factory.jsonl'"
+
+# check falls back for a closed chat, a missing chat, a settled chat and a null lastTurn.
+for name in closed missing settled nullturn; do
+  case "$name" in closed) key=ENG-86;; missing) key=ENG-87;; settled) key=ENG-88;; nullturn) key=ENG-89;; esac
+  prep_bot_wait "$key" 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  case "$name" in
+    closed) chats_state "$T/chats-$name" '{"state":"running"}' true;;
+    missing) printf '{"ok":true,"result":{"chats":[{"id":"other","closed":false,"lastTurn":{"state":"running"}}]}}\n' > "$T/chats-$name";;
+    settled) chats_state "$T/chats-$name" '{"state":"settled"}' false;;
+    nullturn) chats_state "$T/chats-$name" null false;;
+  esac
+  : > "$STUB_LOG"
+  REVIEW_CHATS_JSON="$T/chats-$name" "$SFT/bin/review-stage.sh" check "$key" > "$T/log/r-$name" 2>&1; rc=$?
+  ok "DEV-864 check $name: prints FALLBACK and records worker-fallback" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r-$name' && [ \"\$(field $key reviewRoute)\" = worker-fallback ]"
+  case "$name" in
+    closed|missing) ok "DEV-864 check $name: FALLBACK names chat stopped" "grep -q 'chat stopped' '$T/log/r-$name'";;
+    settled|nullturn) ok "DEV-864 check $name: FALLBACK names chat silent" "grep -q 'chat silent' '$T/log/r-$name'";;
+  esac
+done
+
+# Hard limit: 179 minutes waits, 180 falls back; a custom cap is respected.
+chats_running "$T/chats90"
+prep_bot_wait ENG-90 179 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-90 > "$T/log/r90a" 2>&1; rc=$?
+ok "DEV-864 hard limit: 179 minutes with a running chat waits" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r90a' && grep -q 'still working after 179 minutes (hard limit 180)' '$T/log/r90a' && [ \"\$(field ENG-90 reviewRoute)\" = bot ]"
+prep_bot_wait ENG-90 180 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-90 > "$T/log/r90b" 2>&1; rc=$?
+ok "DEV-864 hard limit: 180 minutes falls back with the hard limit reason and no Orca call" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r90b' && grep -q 'hard limit' '$T/log/r90b' && [ \"\$(field ENG-90 reviewRoute)\" = worker-fallback ] && ! grep -q '^orca bot chats ' '$STUB_LOG'"
+cp "$SFT/intake-policy.json" "$T/pol90.bak"
+jq '.limits.workerHardCapMinutes=30' "$SFT/intake-policy.json" > "$T/pol90" && mv "$T/pol90" "$SFT/intake-policy.json"
+prep_bot_wait ENG-90 29 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-90 > "$T/log/r90c" 2>&1; rc=$?
+ok "DEV-864 custom cap: 29 minutes waits under a 30 minute cap" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r90c' && grep -q 'hard limit 30' '$T/log/r90c'"
+prep_bot_wait ENG-90 30 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-90 > "$T/log/r90d" 2>&1; rc=$?
+ok "DEV-864 custom cap: 30 minutes falls back under a 30 minute cap" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r90d' && grep -q 'hard limit' '$T/log/r90d'"
+cp "$T/pol90.bak" "$SFT/intake-policy.json"
+
+# Failed read and invalid JSON wait before the hard limit and fall back at it.
+prep_bot_wait ENG-91 20 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: > "$STUB_LOG"
+REVIEW_CHATS_FAIL=1 "$SFT/bin/review-stage.sh" check ENG-91 > "$T/log/r91a" 2>&1; rc=$?
+ok "DEV-864 failed read: waits before the hard limit without botWorkingAt" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r91a' && grep -q 'could not be read after 20 minutes (hard limit 180)' '$T/log/r91a' && grep -q 'Next step:' '$T/log/r91a' && [ \"\$(field ENG-91 reviewRoute)\" = bot ] && [ -z \"\$(field ENG-91 botWorkingAt)\" ]"
+printf 'not-json\n' > "$T/chats91bad"
+REVIEW_CHATS_JSON="$T/chats91bad" "$SFT/bin/review-stage.sh" check ENG-91 > "$T/log/r91b" 2>&1; rc=$?
+ok "DEV-864 invalid JSON: waits before the hard limit" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r91b' && grep -q 'could not be read' '$T/log/r91b' && [ \"\$(field ENG-91 reviewRoute)\" = bot ]"
+prep_bot_wait ENG-91 180 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REVIEW_CHATS_FAIL=1 "$SFT/bin/review-stage.sh" check ENG-91 > "$T/log/r91c" 2>&1; rc=$?
+ok "DEV-864 failed read: falls back at the hard limit" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r91c' && [ \"\$(field ENG-91 reviewRoute)\" = worker-fallback ]"
+prep_bot_wait ENG-91 180 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REVIEW_CHATS_JSON="$T/chats91bad" "$SFT/bin/review-stage.sh" check ENG-91 > "$T/log/r91d" 2>&1; rc=$?
+ok "DEV-864 invalid JSON: falls back at the hard limit" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r91d' && [ \"\$(field ENG-91 reviewRoute)\" = worker-fallback ]"
+
+# Title lookup when botChatId is missing: finds the newest matching open chat, never another head.
+prep_bot_wait ENG-92 11 '' abcdef1234567890abcdef1234567890abcdef12
+printf '{"ok":true,"result":{"chats":[{"id":"c92","closed":false,"title":"Code review for ENG-92 PR 12 head abcdef1","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":{"state":"running"}}]}}\n' > "$T/chats92"
+REVIEW_CHATS_JSON="$T/chats92" "$SFT/bin/review-stage.sh" check ENG-92 > "$T/log/r92a" 2>&1; rc=$?
+ok "DEV-864 title lookup: finds the running chat when botChatId is missing" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r92a' && [ \"\$(field ENG-92 reviewRoute)\" = bot ]"
+prep_bot_wait ENG-92 11 '' abcdef1234567890abcdef1234567890abcdef12
+printf '{"ok":true,"result":{"chats":[{"id":"c92other","closed":false,"title":"Code review for ENG-92 PR 12 head 9999999","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":{"state":"running"}}]}}\n' > "$T/chats92other"
+REVIEW_CHATS_JSON="$T/chats92other" "$SFT/bin/review-stage.sh" check ENG-92 > "$T/log/r92b" 2>&1; rc=$?
+ok "DEV-864 title lookup: another head does not match and falls back" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r92b' && [ \"\$(field ENG-92 reviewRoute)\" = worker-fallback ]"
+
+# No Orca bot chats call inside the reply window.
+prep_bot_wait ENG-93 5 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-93 > "$T/log/r93" 2>&1; rc=$?
+ok "DEV-864 reply window: check waits without calling orca bot chats" "[ $rc = 0 ] && grep -q 'waiting: 5 of 10 minutes' '$T/log/r93' && ! grep -q '^orca bot chats ' '$STUB_LOG'"
+
+# recover.sh: running chat starts no worker and uses no attempt; stopped and silent start one; --dry writes nothing.
+prep_bot_wait ENG-94 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+chats_running "$T/chats94"
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats94" "$SFT/bin/recover.sh" > "$T/log/r94" 2>&1; rc=$?
+ok "DEV-864 recover running: starts no worker and uses no attempt" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && [ \"\$(field ENG-94 attempts)\" = 0 ] && [ \"\$(field ENG-94 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-94 botWorkingAt)\" ]"
+ok "DEV-864 recover running: prints a still-working skip line" "grep -q 'bot review chat still working' '$T/log/r94'"
+prep_bot_wait ENG-95 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+cp "$SFT/state/claims/test-app/ENG-95/state.json" "$T/r95.before"
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats94" "$SFT/bin/recover.sh" --dry > "$T/log/r95" 2>&1; rc=$?
+ok "DEV-864 recover --dry running: writes nothing and starts no worker" "[ $rc = 0 ] && cmp -s '$T/r95.before' '$SFT/state/claims/test-app/ENG-95/state.json' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+prep_bot_wait ENG-96 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+chats_state "$T/chats96stopped" '{"state":"settled"}' true
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats96stopped" "$SFT/bin/recover.sh" > "$T/log/r96" 2>&1; rc=$?
+ok "DEV-864 recover stopped: starts exactly one worker and records fallback" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-96 reviewRoute)\" = worker-fallback ] && [ \"\$(field ENG-96 attempts)\" = 1 ]"
+prep_bot_wait ENG-97 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+chats_state "$T/chats97silent" null false
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats97silent" "$SFT/bin/recover.sh" > "$T/log/r97" 2>&1; rc=$?
+ok "DEV-864 recover silent: starts exactly one worker and records fallback" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-97 reviewRoute)\" = worker-fallback ] && [ \"\$(field ENG-97 attempts)\" = 1 ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
