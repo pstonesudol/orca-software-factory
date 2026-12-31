@@ -513,8 +513,10 @@ export FACTORY_REPORTS_TOTAL_TIMEOUT=3
 export FACTORY_REPORTS_STEP_TIMEOUT=2
 start_ms=$(_now_ms)
 refresh_req --json
+# shellcheck disable=SC2034 # first_result is read inside eval
 first_result=$(jq -r '.result // empty' "$T/ref.out" 2>/dev/null)
 refresh_req --json
+# shellcheck disable=SC2034 # second_result is read inside eval
 second_result=$(jq -r '.result // empty' "$T/ref.out" 2>/dev/null)
 wait_done
 elapsed_ms=$(( $(_now_ms) - start_ms ))
