@@ -230,6 +230,9 @@ Each install needs the owner's approval on its Linear ticket: the owner adds the
 Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The scheduled sweeps (intake, health, idea, approval and the weekly score summary) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
 
 For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it creates the missing general scheduled sweeps by exact name after a yes, gives the Factory approval sweep its own question at a terminal that `--yes` never answers, lists the event automations as manual, and ends with `setup/doctor.sh` and a plain list of what is left.
+The scheduled sweeps are created with `--precheck "$HOME/.orca/software-factory/bin/sweep.sh <kind>" --precheck-timeout 600` and a prompt that reads the report and acknowledges it once.
+A live automation already created with an old precheck is moved after the repository change merges by one `orca automations edit` that changes precheck, timeout and prompt together; the exact edit and rollback commands per automation are in `automations/README.md`, and `setup/doctor.sh` warns about any scheduled sweep still on an old precheck.
+The approval sweep still needs its own owner yes before it is edited.
 
 ## 7. Dry runs, then one ticket
 

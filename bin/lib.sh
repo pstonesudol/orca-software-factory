@@ -521,6 +521,25 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# Prompt cache time for ROLE: prints the chosen policy value, 5m only when ROLE is one of the
+# seven promptCache.ttl keys and its value is exactly 5m, otherwise 1h (missing key, invalid
+# value, wrong object type, unknown role, no argument or unreadable policy). This is the policy
+# choice, not the cache time in use: no launcher calls it yet, because orca orchestration
+# worker-start has no per-worker environment option and a computer-wide setting is not allowed.
+# Always prints one line and returns 0.
+prompt_cache_ttl() { # ROLE
+  local role=${1:-} out
+  out=$(jq -r --arg role "$role" '
+    if (.promptCache|type) != "object" then "1h"
+    elif (.promptCache|has("ttl")|not) or (.promptCache.ttl|type) != "object" then "1h"
+    elif ($role == "architect" or $role == "idea-design" or $role == "spec-validator"
+      or $role == "idea-criteria" or $role == "scoring-judge"
+      or $role == "code-reviewer-bot" or $role == "architect-bot")
+      and (.promptCache.ttl[$role] == "5m") then "5m"
+    else "1h" end' "$POL" 2>/dev/null) || out=""
+  case "$out" in 5m) printf '5m\n';; *) printf '1h\n';; esac
+  return 0
+}
 # Real-problem fix round limit: limits.maxRemediationAttempts when it is a whole number of at least 1,
 # otherwise 3 (missing, non-numeric, fractional or below 1).
 max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 3 end'; }
@@ -1017,6 +1036,7 @@ claim_follow_dispatch() { # KEY OLD NEW DRY
   TMP="$F.tmp.$$"
   if ! jq --arg old "$OLD" --arg new "$NEW" '
     .dispatchId = $new
+    | (if (.leadPending // "") == $old then .leadPending = $new | del(.leadReadyAt, .leadTakenAt, .leadTakenFor) else . end)
     | (if (.lastFixRoundDispatch // "") == $old then .lastFixRoundDispatch = $new else . end)
     | (if (.fixStartPending | type) == "object" and ((.fixStartPending.priorDispatchId // "") == $old)
        then .fixStartPending.priorDispatchId = $new else . end)
@@ -1084,9 +1104,9 @@ start_mark_probe() { # KEY
   SF_START_PROBE_STAGE=$st
   known=$(jq -c '((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + (if ((.dispatchId? // "") != "") then [.dispatchId] else [] end) + (if ((.stoppedDispatchId? // "") != "") then [.stoppedDispatchId] else [] end)) | unique' "$f" 2>/dev/null) || known=""
   case "$known" in ''|null) known="[]";; esac
-  # Unset the caller chat session for this one read so Orca returns every Run instead of
+  # Unset the caller chat session and caller terminal for this one read so Orca returns every Run instead of
   # only the Run bound to the calling terminal; a narrowed list can hide the worker.
-  out=$(env -u ORCA_AGENT_SESSION_ID orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?
+  out=$(env -u ORCA_AGENT_SESSION_ID -u ORCA_TERMINAL_HANDLE orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?
   if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
     SF_START_PROBE=unreadable
     return 0
@@ -1649,6 +1669,84 @@ record_round_start() { # KEY STAGE DISPATCH
     rm -f "$f.tmp.$$"
     return 1
   fi
+}
+# round_start_record_update WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR: print the journal update JSON
+# for a started review round, shared by bin/remediate.sh and bin/review-stage.sh.
+round_start_record_update() { # WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR
+  local write_clash=${1:-0} disp=${2:-} head=${3:-} pr=${4:-}
+  if [ "$write_clash" = 1 ]; then
+    if [ -n "$disp" ]; then
+      jq -nc --arg disp "$disp" --arg sh "$head" --arg spr "$pr" '
+        {set: ({lastFixRoundKind:"clash", lastFixRoundDispatch:$disp}
+               + (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end)),
+         del: ["clashCountedHead"]}'
+    else
+      jq -nc --arg sh "$head" --arg spr "$pr" '
+        {set: ({lastFixRoundKind:"clash"}
+               + (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end)),
+         del: ["clashCountedHead", "lastFixRoundDispatch"]}'
+    fi
+  else
+    jq -nc --arg sh "$head" --arg spr "$pr" '
+      {set: (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end),
+       del: ["clashCountedHead"]}'
+  fi
+}
+# apply_round_start_record KEY [WRITE_CLASH] [FIX_DISPATCH] [REVIEW_HEAD] [PR]: the caller holds the
+# per-ticket claim lock. Spends clashCountedHead once the review really started, records the head the
+# review started for, and for a clash round keeps the clash kind and its dispatch on the claim.
+apply_round_start_record() { # KEY [WRITE_CLASH] [FIX_DISPATCH] [REVIEW_HEAD] [PR]
+  local k=$1 write_clash=${2:-0} disp=${3:-} head=${4:-} pr=${5:-} f
+  f="$(claim_dir "$k")/state.json"
+  [ -f "$f" ] || return 1
+  if [ "$write_clash" = 1 ]; then
+    jq --arg disp "$disp" --arg sh "$head" --arg spr "$pr" '
+      del(.clashCountedHead)
+      | .lastFixRoundKind="clash"
+      | (if $disp != "" then .lastFixRoundDispatch=$disp else del(.lastFixRoundDispatch) end)
+      | (if $sh != "" then .staleReviewStartedHead=$sh | .staleReviewStartedPr=(if $spr != "" then $spr else null end) else . end)
+    ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+  else
+    jq --arg sh "$head" --arg spr "$pr" '
+      del(.clashCountedHead)
+      | (if $sh != "" then .staleReviewStartedHead=$sh | .staleReviewStartedPr=(if $spr != "" then $spr else null end) else . end)
+    ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+  fi
+}
+# set_round_start_pending KEY WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR: the caller holds the claim lock.
+# Records the round start a session must apply after it starts a review-stage request, so a
+# script-started bot review request leaves the same record as an in-sweep call.
+set_round_start_pending() { # KEY WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR
+  local k=$1 write_clash=${2:-0} disp=${3:-} head=${4:-} pr=${5:-} f at
+  f="$(claim_dir "$k")/state.json"
+  [ -f "$f" ] || return 1
+  at=$(date -u +%FT%TZ)
+  jq --arg wc "$write_clash" --arg disp "$disp" --arg sh "$head" --arg spr "$pr" --arg at "$at" '
+    .roundStartPending = {
+      head: $sh,
+      pr: $spr,
+      writeClash: ($wc == "1"),
+      clashDispatch: $disp,
+      at: $at
+    }
+  ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+}
+# apply_pending_round_start_record KEY PR ACTUAL_HEAD: the caller holds the claim lock. Applies the
+# pending round start record when this review start matches its head and pull request, and drops it
+# when the head moved or the record belongs to another pull request, leaving the clash proof untouched.
+apply_pending_round_start_record() { # KEY PR ACTUAL_HEAD
+  local k=$1 pr=$2 head=$3 f phead ppr pwc pdisp
+  f="$(claim_dir "$k")/state.json"
+  [ -f "$f" ] || return 0
+  jq -e '(.roundStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
+  phead=$(jq -r '.roundStartPending.head // empty' "$f" 2>/dev/null) || phead=""
+  ppr=$(jq -r '.roundStartPending.pr // empty' "$f" 2>/dev/null) || ppr=""
+  pwc=$(jq -r 'if .roundStartPending.writeClash == true then "1" else "0" end' "$f" 2>/dev/null) || pwc=0
+  pdisp=$(jq -r '.roundStartPending.clashDispatch // empty' "$f" 2>/dev/null) || pdisp=""
+  if [ -n "$phead" ] && [ "$phead" = "$head" ] && { [ -z "$ppr" ] || [ "$ppr" = "$pr" ]; }; then
+    apply_round_start_record "$k" "$pwc" "$pdisp" "$phead" "$pr" || return 1
+  fi
+  jq 'del(.roundStartPending)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
 }
 # root_cause_note_valid FILE: 0 when FILE is readable and has non-blank text under both
 # "## Root cause" and "## Changed approach".
@@ -2995,6 +3093,65 @@ ci_wait_info() {
   CI_AGE=$(( ( NOW - WAIT_EPOCH ) / 60 ))
   if [ "$CI_AGE" -le "$CI_WAIT_MAX" ]; then return 0; fi
   return 10
+}
+# pending_questions_json DISPATCH -> matching unanswered question messages as a JSON array
+pending_questions_json() { # DISPATCH
+  local d=$1 out
+  out=$(orca orchestration inbox --pending-questions --json 2>/dev/null) || return 1
+  printf '%s' "$out" | jq -c --arg d "$d" '
+    if (.result.messages? | type) != "array" then error("unreadable") else
+      [.result.messages[] | select(type == "object" and ((.questionStatus // "pending") == "pending") and (
+        ((.from // "") | type) == "string" and (((.from // "") == $d) or ((.from // "") == ("dispatch:" + $d)) or ((.from // "") | endswith(":" + $d)) or ((.from // "") | contains($d)))
+        or ((.dispatchId // "") == $d)
+        or ((.fromDispatch // "") == $d)
+        or ((.fromDispatchId // "") == $d)
+        or ((.fromHandle // "") == $d)
+        or ((.from_handle // "") == $d)
+        or ((.dispatch // "") == $d)
+      ))]
+    end
+  ' 2>/dev/null
+}
+question_signal() { # DISPATCH -> question:<count>:<message ids or fallbacks>
+  local arr
+  arr=$(pending_questions_json "$1") || return 1
+  printf '%s' "$arr" | jq -r 'map((.id // .messageId // .createdAt // .body // "") | tostring) | "question:" + (length | tostring) + ":" + join(",")'
+}
+is_question_signal() { case "${1:-}" in question:0:) return 1;; question:*) return 0;; *) return 1;; esac; }
+# current_handoff_signal DISPATCH -> gone|settled|live|question:<count>:<ids>
+# One handoff signal for a script-started worker, shared by bin/handoffs.sh and bin/watchdog.sh.
+current_handoff_signal() { # DISPATCH
+  local d=$1 crc sig
+  worker_chain_fields "$d"; crc=$?
+  [ "$crc" = 0 ] || return 1
+  if [ "$WORKER_GONE" = 1 ]; then printf 'gone\n'; return 0; fi
+  if worker_state_settled; then printf 'settled\n'; return 0; fi
+  sig=$(question_signal "$d" 2>/dev/null) || return 1
+  if is_question_signal "$sig"; then printf '%s\n' "$sig"; else printf 'live\n'; fi
+}
+# lead_handoff_ready DISPATCH: 0 when the script-started worker, following a handover chain, has
+# settled, is gone or has an unanswered question matched to its dispatch, so a session handoff is
+# what the claim waits for. A live worker with no pending question is not ready.
+lead_handoff_ready() { # DISPATCH
+  local d=$1 crc sig
+  [ -n "$d" ] || return 1
+  worker_chain_fields "$d"; crc=$?
+  [ "$crc" = 0 ] || return 1
+  if [ "$WORKER_GONE" = 1 ]; then return 0; fi
+  if worker_state_settled; then return 0; fi
+  sig=$(question_signal "$d" 2>/dev/null) || return 1
+  is_question_signal "$sig"
+}
+# lead_handoff_waiting FILE_OR_KEY: 0 when a script-started worker's result is waiting for a
+# Factory Lead session on this claim. A claim with leadPending equal to its current dispatchId
+# was started by bin/sweep.sh through the caller terminal; its worker_done or question is
+# delivered by bin/handoffs.sh and the session clears leadPending by moving the stage on with
+# a normal set-stage, releasing the claim or re-claiming it.
+lead_handoff_waiting() { # FILE_OR_KEY
+  local f=$1
+  [ -f "$f" ] || f="$(claim_dir "$1")/state.json"
+  [ -f "$f" ] || return 1
+  jq -e '((.leadPending // "") != "") and ((.leadPending // "") == (.dispatchId // ""))' "$f" >/dev/null 2>&1
 }
 # The first STAGES entry that is not skipped.
 first_stage() { # [KEY]

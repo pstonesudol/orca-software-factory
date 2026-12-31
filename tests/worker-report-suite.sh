@@ -3,6 +3,7 @@
 # Tests bin/worker-report.sh against sample factory.jsonl data (read only, no network).
 D="$(cd "$(dirname "$0")/.." && pwd)"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-worker-report.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 export FACTORY_USAGE_CLAUDE_DIR="$T/no-claude"
 export FACTORY_USAGE_OPENCODE_DB="$T/no-opencode.db"
 pass=0; fail=0
@@ -132,6 +133,81 @@ NF=$(FACTORY_LOG="$T/nofix.jsonl" "$D/bin/worker-report.sh")
 NFJ=$(FACTORY_LOG="$T/nofix.jsonl" "$D/bin/worker-report.sh" --json)
 ok "no fix rounds shows zero fix rounds, all five zero causes and hides not recorded" "printf '%s\n' \"\$NF\" | grep -q '^fix rounds: 0$' && printf '%s\n' \"\$NF\" | grep -q '^  failed check: 0$' && printf '%s\n' \"\$NF\" | grep -q '^  unknown: 0$' && ! printf '%s\n' \"\$NF\" | grep -q 'not recorded'"
 ok "no fix rounds json still carries all five cause keys as zero" "printf '%s\n' \"\$NFJ\" | jq -e '.fix_rounds.total==0 and .fix_rounds.not_recorded==0 and (.fix_rounds.by_cause=={failed_check:0,review_finding:0,conflict:0,restart:0,unknown:0})' >/dev/null"
+
+
+echo "--- DEV-870: merged rollups by day and repository"
+POL="$T/policy.json"
+jq -n '{repositories: {
+  "Alpha App": {github: "acme/alpha", slug: "alpha"},
+  "Beta": {github: "acme/beta"},
+  "GitLab App": {forge: "gitlab", project: "group/sub/glrepo"}
+}}' > "$POL"
+NOW_EPOCH=$(date -u +%s)
+DAY_EPOCH=$((NOW_EPOCH / 86400 * 86400))
+DAY_START=$(epoch_to_iso "$DAY_EPOCH")
+PREV_END=$(epoch_to_iso $((DAY_EPOCH - 1)))
+ROLL=$T/roll.jsonl
+{
+  printf '{"time":"%s","project":"Alpha App","issue":"ENG-1","stage":"dev","event":"merged","pr":1}\n' "$PREV_END"
+  printf '{"time":"%s","project":"Alpha App","issue":"ENG-1","stage":"dev","event":"merged","pr":1}\n' "$DAY_START"
+  printf '{"time":"%s","project":"Alpha App","issue":"ENG-1","stage":"dev","event":"merged","pr":2}\n' "$DAY_START"
+  printf '{"time":"%s","project":"Beta","issue":"ENG-2","stage":"dev","event":"merged","pr":3}\n' "$DAY_START"
+  printf '{"time":"%s","project":"GitLab App","issue":"ENG-3","stage":"dev","event":"merged","pr":4}\n' "$DAY_START"
+  printf '{"time":"%s","project":"Unknown Project","issue":"ENG-4","stage":"dev","event":"merged","pr":5}\n' "$DAY_START"
+} > "$ROLL"
+RJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --json --no-usage --days 7)
+ok "rollups are built from the unique merged pairs" "echo '$RJ' | jq -e '.merged_prs == 5 and .merged_tickets == 4' >/dev/null"
+ok "per-day and per-repository counts each sum to merged_prs" "echo '$RJ' | jq -e '([.merged_by_day[].merged // 0] | add) == .merged_prs and ([.merged_by_repository[].merged] | add) == .merged_prs' >/dev/null"
+PREV_DAY=${PREV_END%%T*}
+TODAY_DAY=${DAY_START%%T*}
+ok "UTC day edge puts the duplicate and the prior merge on the previous UTC day" "echo '$RJ' | jq -e --arg d1 '$PREV_DAY' --arg d2 '$TODAY_DAY' '(.merged_by_day | map(select(.day == \$d1)) | .[0].merged) == 1 and (.merged_by_day | map(select(.day == \$d2)) | .[0].merged) == 4' >/dev/null"
+ok "one ticket with two pull requests contributes two merged pairs" "echo '$RJ' | jq -e '(.merged_by_repository | map(select(.project == \"Alpha App\")) | .[0].merged) == 2' >/dev/null"
+ok "the policy maps project names to slugs including derived and GitLab slugs" "echo '$RJ' | jq -e '([.merged_by_repository[] | select(.project == \"Alpha App\") | .repository] == [\"alpha\"]) and ([.merged_by_repository[] | select(.project == \"Beta\") | .repository] == [\"beta\"]) and ([.merged_by_repository[] | select(.project == \"GitLab App\") | .repository] == [\"glrepo\"])' >/dev/null"
+ok "an unknown project keeps its name with a null repository" "echo '$RJ' | jq -e '(.merged_by_repository | map(select(.project == \"Unknown Project\")) | .[0]) == {project:\"Unknown Project\", repository:null, merged:1}' >/dev/null"
+ok "the first and last day and the first line's day are partial" "echo '$RJ' | jq -e --arg fd '$PREV_DAY' '(.merged_by_day | length) == 8 and .merged_by_day[0].partial == true and .merged_by_day[-1].partial == true and (.merged_by_day | map(select(.day == \$fd)) | .[0].partial) == true and ([.merged_by_day[] | select(.partial == true)] | length) == 3' >/dev/null"
+ok "old worker-report json fields stay present with their values" "echo '$RJ' | jq -e --arg ft '$PREV_END' '(.days == 7) and ((.cutoff | type) == \"string\") and (.workers_total == 0) and (.workers_per_merged == 0) and ((.tickets | length) == 4) and (.unmerged_workers == 0) and (.by_stage == []) and (.fix_rounds.total == 0) and (.cost.total == null) and (.usage == null) and (.log_first_time == \$ft) and (.log_lines == 6) and (.policy_read == true)' >/dev/null"
+# shellcheck disable=SC2034 # RT is read inside eval
+RT=$(FACTORY_POLICY="$POL" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --no-usage)
+ok "old text output stays unchanged and does not mention the new fields" "printf '%s\n' \"\$RT\" | grep -q '^Worker report, last 7 days$' && printf '%s\n' \"\$RT\" | grep -q 'workers per merged pull request: 0' && ! printf '%s\n' \"\$RT\" | grep -q 'merged_by_day' && ! printf '%s\n' \"\$RT\" | grep -q 'log_first_time'"
+GAP=$T/gap.jsonl
+FIRST3=$(utc_ago 3 d)
+printf '{"time":"%s","project":"Alpha App","issue":"ENG-9","stage":"dev","event":"worker_start"}\n' "$FIRST3" > "$GAP"
+GJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$GAP" "$D/bin/worker-report.sh" --json --no-usage --days 7)
+FIRST_DAY=${FIRST3%%T*}
+ok "days before the log starts are null and covered days with no merges are 0" "echo '$GJ' | jq -e --arg fd '$FIRST_DAY' '.log_lines == 1 and .merged_prs == 0 and (.merged_by_day | length) == 8 and (.merged_by_day[0].merged == null) and (.merged_by_day[0].partial == true) and (.merged_by_day[-1].merged == 0) and (.merged_by_day[-1].partial == true) and (.merged_by_day | map(select(.day == \$fd)) | .[0].merged) == 0 and (.merged_by_day | map(select(.day == \$fd)) | .[0].partial) == true and ([.merged_by_day[] | select(.merged == null)] | length) == 4' >/dev/null"
+ok "unknown project rows survive a missing policy with null repositories" "FACTORY_POLICY='$T/no-policy.json' FACTORY_LOG='$ROLL' '$D/bin/worker-report.sh' --json --no-usage --days 7 | jq -e '.policy_read == false and (.merged_by_repository | length) == 4 and ([.merged_by_repository[].repository] | unique) == [null]' >/dev/null"
+printf '{not json\n' > "$T/broken-policy.json"
+ok "unknown project rows survive a broken policy with null repositories" "FACTORY_POLICY='$T/broken-policy.json' FACTORY_LOG='$ROLL' '$D/bin/worker-report.sh' --json --no-usage --days 7 | jq -e '.policy_read == false and ([.merged_by_repository[].repository] | unique) == [null]' >/dev/null"
+ok "--days over 366 leaves merged_by_day null" "FACTORY_POLICY='$POL' FACTORY_LOG='$ROLL' '$D/bin/worker-report.sh' --json --no-usage --days 400 | jq -e '.merged_by_day == null and .merged_prs == 5' >/dev/null"
+mkdir -p "$T/emptytmp"
+FACTORY_POLICY="$POL" FACTORY_LOG="$ROLL" TMPDIR="$T/emptytmp" "$D/bin/worker-report.sh" --json --no-usage --days 7 >/dev/null
+ok "--no-usage creates no temporary directory" "[ -z \"\$(find '$T/emptytmp' -mindepth 1 2>/dev/null)\" ]"
+TSTAMP=$T/timestamps.jsonl
+{
+  printf '{"time":"not-a-time","project":"Alpha App","issue":"ENG-50","stage":"dev","event":"worker_start"}\n'
+  printf '{"time":"2026-13-99T00:00:00Z","project":"Alpha App","issue":"ENG-51","stage":"dev","event":"worker_start"}\n'
+  printf '{"time":"%s","project":"Alpha App","issue":"ENG-52","stage":"dev","event":"worker_start"}\n' "$NOW"
+} > "$TSTAMP"
+TJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$TSTAMP" "$D/bin/worker-report.sh" --json --no-usage --days 7)
+ok "log_first_time is the earliest valid timestamp and log_lines skips broken ones" "echo '$TJ' | jq -e --arg now '$NOW' '.log_first_time == \$now and .log_lines == 1' >/dev/null"
+printf '{"a":1} {"b":2}\n' > "$T/multi-policy.json"
+MPJ=$(FACTORY_POLICY="$T/multi-policy.json" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --json --no-usage --days 7 2>"$T/mp.err"); MPRC=$?
+ok "a policy with several JSON documents is ignored instead of failing" "[ $MPRC = 0 ] && [ ! -s '$T/mp.err' ] && echo '$MPJ' | jq -e '.policy_read == false and .merged_prs == 5 and ([.merged_by_repository[].repository] | unique) == [null]' >/dev/null"
+FACTORY_POLICY="$T/multi-policy.json" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --no-usage > "$T/mp.txt" 2>"$T/mp-text.err"; MPTRC=$?
+ok "a policy with several JSON documents also keeps the text report working" "[ $MPTRC = 0 ] && [ ! -s '$T/mp-text.err' ] && grep -q '^merged tickets: 4 (pull requests: 5)$' '$T/mp.txt'"
+BIGPOL=$T/big-policy.json
+jq -n '{repositories: (reduce range(0; 4000) as $i ({}; .["Project \($i)"] = {github: "acme/repo-\($i)"}))}' > "$BIGPOL"
+BIGROLL=$T/bigroll.jsonl
+printf '{"time":"%s","project":"Project 3999","issue":"ENG-70","stage":"dev","event":"merged","pr":70}\n' "$NOW" > "$BIGROLL"
+BPJ=$(FACTORY_POLICY="$BIGPOL" FACTORY_LOG="$BIGROLL" "$D/bin/worker-report.sh" --json --no-usage --days 7 2>"$T/bp.err"); BPRC=$?
+ok "a large policy is read through a file binding and still maps projects" "[ $BPRC = 0 ] && [ ! -s '$T/bp.err' ] && echo '$BPJ' | jq -e '.policy_read == true and (.merged_by_repository | map(select(.project == \"Project 3999\")) | .[0].repository) == \"repo-3999\"' >/dev/null"
+LEGACY=$T/legacy-time.jsonl
+printf '{"time":"zzz-handwritten","project":"Alpha App","issue":"ENG-60","stage":"dev","event":"worker_start"}\n' > "$LEGACY"
+LJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$LEGACY" "$D/bin/worker-report.sh" --json --no-usage --days 7)
+ok "non-timestamp strings are ignored before the cutoff comparison" "echo '$LJ' | jq -e '.workers_total == 0 and .log_lines == 0 and .log_first_time == null' >/dev/null"
+# shellcheck disable=SC2034 # LT is read inside eval
+LT=$(FACTORY_POLICY="$POL" FACTORY_LOG="$LEGACY" "$D/bin/worker-report.sh" --no-usage)
+ok "text output also ignores non-timestamp strings" "printf '%s\n' \"\$LT\" | grep -q '^workers started: 0$'"
 
 echo "--- DEV-824: estimated cost, unpriced models, tickets and assumptions"
 c_user_dispatch() { # FILE SESSION TS CWD DISPATCH
@@ -267,5 +343,6 @@ chmod +x "$T/nocostbin/usage.sh"
 # shellcheck disable=SC2034 # NOCOST is read inside eval
 NOCOST=$(FACTORY_LOG="$T/empty.jsonl" "$T/nocostbin/worker-report.sh" 2>&1); rc=$?
 ok "a usage document without cost prints estimated cost not reported" "[ $rc = 0 ] && printf '%s\n' \"\$NOCOST\" | grep -q '^estimated cost: not reported\$'"
+
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -207,53 +207,21 @@ write_hand_clash_start_record() { # FILE FIX_DISPATCH: record the hand-started c
   return 1
 }
 clear_round_start_record() { # KEY [WRITE_CLASH_RECORD] [FIX_DISPATCH] [REVIEW_HEAD] [PR]: spend the clash proof once the next stage really started
-  local k=$1 write_clash=${2:-0} disp=${3:-} head=${4:-} pr=${5:-} f update
+  local k=$1 write_clash=${2:-0} disp=${3:-} head=${4:-} pr=${5:-} update
   lock_claim "$k" || true
   if [ "$CLAIM_LOCKED" = 1 ]; then
-    f="$(claim_dir "$k")/state.json"
-    # Keep lastFixRoundKind and lastFixRoundDispatch until the merge rerun that continues this repair
-    # counts the round and spends them in the same write (count_round), so an approved review that
-    # follows a clash repair still counts clashRounds instead of attempts. A proven hand-started clash
-    # round already recorded that same record just before its review start, with the proof still
-    # kept, so this write spends clashCountedHead once the start is confirmed and keeps the record.
-    # Record the head the review just started for so a later sweep waits for its verdict instead of
-    # judging the stale flag a blocker again.
-    if [ "$write_clash" = 1 ]; then
-      jq --arg disp "$disp" --arg sh "$head" --arg spr "$pr" '
-        del(.clashCountedHead)
-        | .lastFixRoundKind="clash"
-        | (if $disp != "" then .lastFixRoundDispatch=$disp else del(.lastFixRoundDispatch) end)
-        | (if $sh != "" then .staleReviewStartedHead=$sh | .staleReviewStartedPr=(if $spr != "" then $spr else null end) else . end)
-      ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
-    else
-      jq --arg sh "$head" --arg spr "$pr" '
-        del(.clashCountedHead)
-        | (if $sh != "" then .staleReviewStartedHead=$sh | .staleReviewStartedPr=(if $spr != "" then $spr else null end) else . end)
-      ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
-    fi
+    # The shared helper in lib.sh writes the same record bin/review-stage.sh start applies for a
+    # script-started request, under the claim lock. Keep lastFixRoundKind and lastFixRoundDispatch
+    # until the merge rerun that continues this repair counts the round and spends them in the same
+    # write (count_round), and record the head the review just started for.
+    apply_round_start_record "$k" "$write_clash" "$disp" "$head" "$pr" || true
     "$SF/bin/claimctl.sh" unlock "$k"
     CLAIM_LOCKED=0
   else
     # The claim lock stayed busy after the review really started: journal the same write the way
     # the other post-start claim updates in this file do, so the next sweep or recovery fold applies
     # it once instead of losing the clash record, the proof spend or the review-start head.
-    if [ "$write_clash" = 1 ]; then
-      if [ -n "$disp" ]; then
-        update=$(jq -nc --arg disp "$disp" --arg sh "$head" --arg spr "$pr" '
-          {set: ({lastFixRoundKind:"clash", lastFixRoundDispatch:$disp}
-                 + (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end)),
-           del: ["clashCountedHead"]}')
-      else
-        update=$(jq -nc --arg sh "$head" --arg spr "$pr" '
-          {set: ({lastFixRoundKind:"clash"}
-                 + (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end)),
-           del: ["clashCountedHead", "lastFixRoundDispatch"]}')
-      fi
-    else
-      update=$(jq -nc --arg sh "$head" --arg spr "$pr" '
-        {set: (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end),
-         del: ["clashCountedHead"]}')
-    fi
+    update=$(round_start_record_update "$write_clash" "$disp" "$head" "$pr")
     if ! write_pending_update "$k" "$update"; then
       echo "warning: could not journal the clash round start record for $k"
       log "$k" remediate "could not journal the clash round start record after the review started: claim lock busy"
@@ -595,6 +563,12 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   LOCK_HELD=1
+  if lead_handoff_waiting "$F"; then
+    HANDOFF_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+    echo "skip $K PR $PR: script-started worker $HANDOFF_D is waiting for a session handoff"
+    [ "$DRY" = 1 ] || log "$K" remediate "skip: script-started worker $HANDOFF_D is waiting for a session handoff for PR $PR, no round charged"
+    unlock_claim; continue
+  fi
   PENDING_ATTEMPTS=0
   PENDING_CLASH=0
   PENDING_REVIEW=0
@@ -1397,6 +1371,22 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "skip $K PR $PR: could not record the hand-started clash round before requesting a bot review; retry next sweep"
         log "$K" remediate "could not record the hand-started clash round for PR $PR before requesting a bot review; retry next sweep"
         unlock_claim; continue
+      fi
+      if [ "${FACTORY_SCRIPT_START:-}" = 1 ]; then
+        # The health sweep job has no calling chat: a bot question sent from here would deliver its
+        # reply to the idle script runner terminal and lose it. Hand the start to a session instead,
+        # leaving the round start record on the claim for bin/review-stage.sh start to apply when its
+        # request succeeds and to drop if the head moved.
+        if ! set_round_start_pending "$K" "$HAND_CLASH_ROUND" "$HAND_CLASH_DISPATCH" "$CUR_HEAD" "$PR"; then
+          echo "skip $K PR $PR: could not record the pending round start for the session bot review; retry next sweep"
+          log "$K" remediate "could not record the pending round start before handing the bot review to a session for PR $PR; retry next sweep"
+          unlock_claim
+          continue
+        fi
+        log "$K" remediate "stage fix finished with no blocker and no current approval; bot review left to a session because a script-started request would lose its reply for PR $PR"
+        unlock_claim
+        echo "bot-review $K PR $PR project=${REPOSITORY_KEY:-${FACTORY_PROJECT:-}}: stage fix finished with no blocker and no current approval; run bin/review-stage.sh start $K $PR from this session"
+        continue
       fi
       unlock_claim
       "$SF/bin/review-stage.sh" start "$K" "$PR"; RSC=$?

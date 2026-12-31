@@ -68,7 +68,10 @@ Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.
 1. In the Orca app, create ten bots with the OpenCode agent: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer. Keep the name Factory Lead exactly, the scripts address it.
 2. Set each bot's model in the Orca app to the id in your policy. The policy keys are `factory-lead`, `architect`, `spec-validator`, `developer`, `qa-validator`, `code-reviewer`, `pr-maintenance`, `triage` (the Lightweight Triage bot) and `escalation` (the Complex Escalation bot). The Installer is a maintenance bot with no policy model key; pick any approved model in the UI.
 3. Copy each `~/.orca/software-factory/bots-rendered/<name>/SOUL.md` into that bot's folder under `~/.orca/bots/` as its `SOUL.md`. `FACTORY_LEAD_BOT_ID` is optional and is substituted into the Architect `SOUL.md` template, but at first install time the bot id is usually unknown, so after creating the bots find the Factory Lead's id with `orca bot list` and replace `<factory-lead-bot-id>` by hand in the copy of the Architect's `SOUL.md` that lives under `~/.orca/bots/` (the one the bot reads, not the one in `bots-rendered/`).
-4. Read `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The four sweeps (intake, health, idea, approval) can be created from the CLI. Create the four event automations (CI failed, review comment, issue created, issue moved) in the Orca app.
+4. Read `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`.
+   The scheduled sweeps (intake, health, idea, approval and score summary) can be created from the CLI with `bin/sweep.sh <kind>` as their precheck and a 600 second timeout.
+   An existing live automation moves to the script-first precheck with the edit and rollback commands in `automations/README.md`; the approval sweep still needs the owner's own yes.
+   Create the four event automations (CI failed, review comment, issue created, issue moved) in the Orca app; they keep their AI sessions.
 
 ## 5. Dry run and checks
 

@@ -144,7 +144,7 @@ case $cmd in
                | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
                | del(.staleDispatchId, .dispatchStage)
                | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .startInProgress, .fixStartPending, .lastFixRoundKind, .lastFixRoundDispatch, .shortPlan, .planKind)
+               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .startInProgress, .fixStartPending, .lastFixRoundKind, .lastFixRoundDispatch, .leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor, .shortPlan, .planKind)
                | (if $reset==1 then .attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0 | del(.clashCountedHead, .fixRounds, .rootCause) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
               [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
               [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
@@ -192,10 +192,12 @@ case $cmd in
     CLAIM_STAGE=fix
     DISPATCH_STAGE=root-cause
   fi
-  jq --arg s "$CLAIM_STAGE" --arg ds "$DISPATCH_STAGE" --arg d "$NEW_D" --arg cur "$CUR_D" --arg old "$OLD_STAGE" --arg n "$(date -u +%FT%TZ)" \
+  jq --arg s "$CLAIM_STAGE" --arg ds "$DISPATCH_STAGE" --arg d "$NEW_D" --arg cur "$CUR_D" --arg old "$OLD_STAGE" --arg n "$(date -u +%FT%TZ)" --arg scriptstart "${FACTORY_SCRIPT_START:-}" \
     '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .factoryReleaseReason, .startInProgress)
      | if $d != "" and $d != $cur then
-         (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d | .dispatchStage=$ds)
+         (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d | .dispatchStage=$ds
+          | if $scriptstart == "1" then .leadPending=$d | del(.leadReadyAt, .leadTakenAt, .leadTakenFor)
+            else del(.leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor) end)
        elif $d != "" then
          (if $ds != $s then .dispatchStage=$ds else . end)
        elif $cur != "" then
@@ -203,6 +205,7 @@ case $cmd in
                            elif $old != "" and $old != "done" and $old != "released" then $old
                            else "" end)
          | if .dispatchStage == "" then del(.dispatchStage) else . end
+         | del(.leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor)
        else del(.dispatchStage) end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
@@ -213,7 +216,7 @@ case $cmd in
   jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '
     .stage=$s | .updatedAt=$n | .releasedAt=$n
     | (if $r != "" then .factoryReleaseReason=$r else del(.factoryReleaseReason) end)
-    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .startInProgress, .fixStartPending)
+    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .startInProgress, .fixStartPending, .leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor)
     | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0
@@ -261,7 +264,8 @@ case $cmd in
                then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
                else . end)
        elif $k == "onHold" and $v == "true"
-       then del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+       then del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue,
+                .leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor)
        else . end)
     | (if $k == "startInProgress" and $v == "null" then del(.startInProgress)
        else .[$k] = $nv end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;

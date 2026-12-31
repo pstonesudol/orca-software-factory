@@ -155,6 +155,14 @@ chk FAIL "models: every entry is <provider>/<model-id>, and claude/<model> runs 
 chk WARN "ideas.models: no entry starts with claude/ (idea workers and the scorer stay on OpenCode)" '
   [(.ideas.models // {}) | to_entries[] | .value | if type=="array" then .[] else . end] |
   all(.[]; (type=="string" and startswith("claude/"))|not)'
+# promptCache: a switchable prompt cache time per chosen role, global only. Later checks pass
+# quietly when an earlier type check has already failed, so one wrong shape gives one FAIL.
+chk FAIL "promptCache, when present, is an object" '(has("promptCache")|not) or (.promptCache|type=="object")'
+chk FAIL "promptCache.ttl, when present, is an object" 'if (has("promptCache")|not) or (.promptCache|type!="object") then true else ((.promptCache|has("ttl")|not) or (.promptCache.ttl|type=="object")) end'
+chk FAIL "promptCache.ttl names only architect, idea-design, spec-validator, idea-criteria, scoring-judge, code-reviewer-bot and architect-bot" 'if (has("promptCache")|not) or (.promptCache|type!="object") or (.promptCache|has("ttl")|not) or (.promptCache.ttl|type!="object") then true else (.promptCache.ttl|keys|all(.[]; .=="architect" or .=="idea-design" or .=="spec-validator" or .=="idea-criteria" or .=="scoring-judge" or .=="code-reviewer-bot" or .=="architect-bot")) end'
+chk FAIL "every promptCache.ttl value is 5m or 1h" 'if (has("promptCache")|not) or (.promptCache|type!="object") or (.promptCache|has("ttl")|not) or (.promptCache.ttl|type!="object") then true else (.promptCache.ttl|all(.[]; .=="5m" or .=="1h")) end'
+chk WARN "promptCache is global only; a per-repository promptCache is not read" '.repositories|all(.[]; has("promptCache")|not)'
+chk WARN "no promptCache.ttl value is 5m yet, because nothing passes the setting to a worker; every worker stays on 1h" 'if (has("promptCache")|not) or (.promptCache|type!="object") or (.promptCache|has("ttl")|not) or (.promptCache.ttl|type!="object") then true else (.promptCache.ttl|[.[]|select(.=="5m")]|length)==0 end'
 chk WARN "approvedByUser is a date, not a placeholder" '.approvedByUser|('"$PH"'|not)'
 chk WARN "forbiddenProviders is filled in" '.forbiddenProviders|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedProjects has no placeholder" '.linear.excludedProjects|(type=="array" and all(.[]; ('"$PH"'|not)))'

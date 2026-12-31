@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-21T10:00:09Z",
+  "days": 7,
+  "reports": {
+    "workers": {
+      "state": "ok",
+      "message": null,
+      "calculatedAt": "2026-12-21T10:00:07Z",
+      "period": {
+        "days": 7,
+        "from": "2026-12-14T10:00:07Z",
+        "to": "2026-12-21T10:00:07Z"
+      },
+      "data": {
+        "workersStarted": 12,
+        "workersOnMerged": 9,
+        "mergedPullRequests": 3,
+        "mergedTickets": 2,
+        "workersPerMergedPullRequest": 3,
+        "byStage": [
+          {
+            "stage": "dev",
+            "workers": 5
+          },
+          {
+            "stage": "review",
+            "workers": 4
+          },
+          {
+            "stage": "qa",
+            "workers": 3
+          }
+        ]
+      }
+    },
+    "mergedPullRequests": {
+      "state": "ok",
+      "message": null,
+      "calculatedAt": "2026-12-21T10:00:07Z",
+      "period": {
+        "days": 7,
+        "from": "2026-12-14T10:00:07Z",
+        "to": "2026-12-21T10:00:07Z"
+      },
+      "data": {
+        "total": 3,
+        "logStartedAt": "2026-12-10T08:00:00Z",
+        "policyRead": true,
+        "byDay": [
+          {
+            "day": "2026-12-14",
+            "merged": 0,
+            "partial": true
+          },
+          {
+            "day": "2026-12-15",
+            "merged": 1,
+            "partial": false
+          },
+          {
+            "day": "2026-12-16",
+            "merged": 0,
+            "partial": false
+          },
+          {
+            "day": "2026-12-17",
+            "merged": 0,
+            "partial": false
+          },
+          {
+            "day": "2026-12-18",
+            "merged": 1,
+            "partial": false
+          },
+          {
+            "day": "2026-12-19",
+            "merged": 0,
+            "partial": false
+          },
+          {
+            "day": "2026-12-20",
+            "merged": 0,
+            "partial": false
+          },
+          {
+            "day": "2026-12-21",
+            "merged": 1,
+            "partial": true
+          }
+        ],
+        "byRepository": [
+          {
+            "project": "Acme Storefront",
+            "repository": "storefront",
+            "merged": 2
+          },
+          {
+            "project": "Acme Billing",
+            "repository": "billing",
+            "merged": 1
+          }
+        ]
+      }
+    },
+    "scores": {
+      "state": "unavailable",
+      "message": "report unavailable",
+      "calculatedAt": "2026-12-21T10:00:08Z",
+      "period": {
+        "days": 7,
+        "from": "2026-12-14T10:00:07Z",
+        "to": "2026-12-21T10:00:08Z"
+      },
+      "data": null
+    }
+  }
+}
