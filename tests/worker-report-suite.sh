@@ -190,5 +190,17 @@ TSTAMP=$T/timestamps.jsonl
 } > "$TSTAMP"
 TJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$TSTAMP" "$D/bin/worker-report.sh" --json --no-usage --days 7)
 ok "log_first_time is the earliest valid timestamp and log_lines skips broken ones" "echo '$TJ' | jq -e --arg now '$NOW' '.log_first_time == \$now and .log_lines == 1' >/dev/null"
+printf '{"a":1} {"b":2}\n' > "$T/multi-policy.json"
+MPJ=$(FACTORY_POLICY="$T/multi-policy.json" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --json --no-usage --days 7 2>"$T/mp.err"); MPRC=$?
+ok "a policy with several JSON documents is ignored instead of failing" "[ $MPRC = 0 ] && [ ! -s '$T/mp.err' ] && echo '$MPJ' | jq -e '.policy_read == false and .merged_prs == 5 and ([.merged_by_repository[].repository] | unique) == [null]' >/dev/null"
+FACTORY_POLICY="$T/multi-policy.json" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --no-usage > "$T/mp.txt" 2>"$T/mp-text.err"; MPTRC=$?
+ok "a policy with several JSON documents also keeps the text report working" "[ $MPTRC = 0 ] && [ ! -s '$T/mp-text.err' ] && grep -q '^merged tickets: 4 (pull requests: 5)$' '$T/mp.txt'"
+LEGACY=$T/legacy-time.jsonl
+printf '{"time":"zzz-handwritten","project":"Alpha App","issue":"ENG-60","stage":"dev","event":"worker_start"}\n' > "$LEGACY"
+LJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$LEGACY" "$D/bin/worker-report.sh" --json --no-usage --days 7)
+ok "existing fields keep counting any string time at or after the cutoff" "echo '$LJ' | jq -e '.workers_total == 1 and .log_lines == 0 and .log_first_time == null' >/dev/null"
+# shellcheck disable=SC2034 # LT is read inside eval
+LT=$(FACTORY_POLICY="$POL" FACTORY_LOG="$LEGACY" "$D/bin/worker-report.sh" --no-usage)
+ok "text output still counts hand-written string times in existing fields" "printf '%s\n' \"\$LT\" | grep -q '^workers started: 1$'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

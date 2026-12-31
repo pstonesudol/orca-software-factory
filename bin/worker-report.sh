@@ -34,8 +34,8 @@ POLICY="${FACTORY_POLICY:-$SF/intake-policy.json}"
 POLICY_JSON=null
 POLICY_READ=false
 if [ -f "$POLICY" ] && [ -r "$POLICY" ]; then
-  p=$(jq -c . "$POLICY" 2>/dev/null) || p=""
-  if [ -n "$p" ] && printf '%s' "$p" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  p=$(jq -s -c 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' "$POLICY" 2>/dev/null) || p=""
+  if [ -n "$p" ]; then
     POLICY_JSON=$p
     POLICY_READ=true
   fi
@@ -80,7 +80,8 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   [inputs | (fromjson? // empty) | select(type == "object")] as $objs
   | ([ $objs[] | .time | valid_ts | select(. != null) ] | unique
      | first(.[] | select((try (fromdateiso8601 | todateiso8601) catch null) != null)) // null) as $log_first
-  | ($objs | map(select((.time | ts_ok) and .time >= $cutoff))) as $all
+  | ($objs | map(select((.time | type) == "string" and .time >= $cutoff))) as $all
+  | ($objs | map(select((.time | ts_ok) and .time >= $cutoff))) as $valid
   | ($all | map(select(.event == "worker_start" and .issue != null))) as $w
   | ($all | map(select(.event == "merged" and .issue != null))) as $m
   | ($m | map(.issue) | unique) as $merged
@@ -138,7 +139,7 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
      cost:{reported_lines:($c | length), total:(if ($c | length) == 0 then null else ($c | map(.cost) | add) end)},
      usage:($usagefile[0] // null),
      log_first_time:$log_first,
-     log_lines:($all | length),
+     log_lines:($valid | length),
      merged_by_day:$merged_by_day,
      merged_by_repository:$merged_by_repository,
      policy_read:$policy_read}') || { echo "worker-report: jq failed" >&2; exit 2; }
