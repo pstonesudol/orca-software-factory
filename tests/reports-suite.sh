@@ -502,6 +502,57 @@ ok "repeated keyword reason is cleaned within 5 seconds" "[ $elapsed_ms -le 5000
 ok "repeated keyword reason is capped at 200 characters" "jq -e '[.reports.scores.data.lowScoreReasons[] | select(.shortened == true and (.reason | length) == 200)] | length >= 1' '$T/reg3-out.json' >/dev/null 2>&1"
 ok "cleaned round three reasons have no planted secret or path" "! grep -Eq 'Plant01xyz|Plant02xyz|Plant03xyz|PGPSECRETBODY|BEGIN PGP|END PGP|PRIVATE KEY|Users|name' '$T/reg3-out.json'"
 
+echo "--- 6e. typed, subscript, triple-quoted, nested and markdown keyed secrets"
+FIX_SCORES="$CLEAN/logs/fix-scores.jsonl"
+REG_SCORES="$FIX_SCORES"
+reg_score 50 'password: str = "TypedSecret01"'
+reg_score 51 'const apiKey: string = "TypedSecret02";'
+reg_score 52 'token: Optional[str] = "TypedSecret03"'
+reg_score 53 'secrets["db"] = "SubSecret04"'
+reg_score 54 'tokens["prod"]: "SubSecret05"'
+reg_score 55 'password="""TripleSecret06"""'
+reg_score 56 '{"token": {"value": "NestedSecret07"}}'
+reg_score 57 '**password**: BoldSecret08'
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$FIX_SCORES"
+check_states "typed cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/fix-out.json"
+ok "typed, subscript, triple-quoted, nested and markdown keyed secrets are removed" "! grep -Eq 'TypedSecret01|TypedSecret02|TypedSecret03|SubSecret04|SubSecret05|TripleSecret06|NestedSecret07|BoldSecret08' '$T/fix-out.json'"
+# shellcheck disable=SC2034 # FIX_OK is read inside eval
+FIX_OK=$(jq -r '
+  [.reports.scores.data.lowScoreReasons[].reason] as $r
+  | ($r | index("password: [removed]") != null)
+    and ($r | index("const apiKey: [removed];") != null)
+    and ($r | index("token: [removed]") != null)
+    and ($r | index("password=[removed]") != null)
+    and ($r | index("**password**: [removed]") != null)
+    and (($r | map(select(contains("secrets") and endswith("[removed]"))) | length) == 1)
+    and (($r | map(select(contains("tokens") and endswith("[removed]"))) | length) == 1)
+    and (($r | map(select(contains("token") and endswith("[removed]}"))) | length) == 1)
+  ' "$T/fix-out.json" 2>/dev/null)
+ok "typed and keyed assignments keep their keys and replace only the value" "[ \"\$FIX_OK\" = true ]"
+
+FIX2_SCORES="$CLEAN/logs/fix2-scores.jsonl"
+REG_SCORES="$FIX2_SCORES"
+reg_score 58 'secrets["a"]["b"] = "ChainSecret09"'
+reg_score 59 'db_secret: dict[str, int] = "TypedSecret10"'
+reg_score 60 'let api_key: Option<String> = "TypedSecret11";'
+reg_score 61 "tokens['prod'] := '''TripleSecret12'''"
+reg_score 62 '**password**: str = "BoldSecret13"'
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$FIX2_SCORES"
+check_states "similar typed cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/fix2-out.json"
+ok "chained subscripts, typed generics, triple single quotes and bold typed keys are cleaned" "! grep -Eq 'ChainSecret09|TypedSecret10|TypedSecret11|TripleSecret12|BoldSecret13' '$T/fix2-out.json'"
+# shellcheck disable=SC2034 # FIX2_OK is read inside eval
+FIX2_OK=$(jq -r '
+  [.reports.scores.data.lowScoreReasons[].reason] as $r
+  | ($r | index("db_secret: [removed]") != null)
+    and ($r | index("let api_key: [removed];") != null)
+    and ($r | index("**password**: [removed]") != null)
+    and (($r | map(select(contains("secrets") and endswith("[removed]"))) | length) == 1)
+    and (($r | map(select(contains("tokens") and endswith("[removed]"))) | length) == 1)
+  ' "$T/fix2-out.json" 2>/dev/null)
+ok "similar typed and chained subscript assignments keep their keys and replace only the value" "[ \"\$FIX2_OK\" = true ]"
+
 echo "--- 7. path functions copied from bin/status.sh are identical"
 extract_path_defs() {
   awk '/^def q_regex_escape:/{on=1} on{print} on && /then split\(\$home\) \| join\(""\) else \. end\);/{exit}' "$1"
