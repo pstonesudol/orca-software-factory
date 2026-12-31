@@ -29,6 +29,45 @@ def old($t; $secs; $now):
   end;
 '
 
+SLUGS_JQ='
+if type == "object" and (.repositories|type) == "object" then
+  . as $p
+  | ($p.linear.excludedProjects // []) as $ex
+  | [ $p.repositories | keys_unsorted[]
+      | select(. as $name | ($ex | index($name)) == null)
+      | . as $name | $p.repositories[$name] as $r
+      | ($r.forge // "github") as $f
+      | (if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
+         elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
+         else (($r.github // "") | split("/") | last | ascii_downcase) end) ]
+  | unique
+else empty end
+'
+
+prune_state_merge_rows() {
+  [ -f "$POL" ] && [ -r "$POL" ] || return 0
+  [ -f "$STATE_FILE" ] && [ -r "$STATE_FILE" ] || return 0
+  local slugs stale tmp
+  slugs=$(jq -c "$SLUGS_JQ" "$POL" 2>/dev/null) || return 0
+  [ -n "$slugs" ] || return 0
+  stale=$(jq -r --argjson slugs "$slugs" '
+    if type == "object" and (.reports|type) == "object" and (.reports.mergeTimes.repositories|type) == "array" then
+      [.reports.mergeTimes.repositories[]? | select((type != "object") or ((.repository as $r | ($slugs | index($r)) == null)))] | length
+    else 0 end
+  ' "$STATE_FILE" 2>/dev/null) || return 0
+  case "$stale" in ''|0|*[!0-9]*) return 0;; esac
+  tmp="$STATE_FILE.tmp.$$"
+  if jq -c --argjson slugs "$slugs" '
+      if type == "object" and (.reports|type) == "object" and (.reports.mergeTimes.repositories|type) == "array" then
+        .reports.mergeTimes.repositories |= map(select(type == "object" and (.repository as $r | ($slugs | index($r)) != null)))
+      else . end
+    ' "$STATE_FILE" > "$tmp" 2>/dev/null && jq -e . "$tmp" >/dev/null 2>&1; then
+    mv -f "$tmp" "$STATE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+}
+
 # ---- request path: decide and launch, without sourcing lib.sh ----
 if [ $# -gt 0 ] && [ "$1" = "decide" ]; then
   shift
@@ -39,6 +78,7 @@ if [ $# -gt 0 ] && [ "$1" = "decide" ]; then
   fi
   command -v jq >/dev/null 2>&1 || exit 1
   TODAY_D=$(date -u +%Y-%m-%d)
+  prune_state_merge_rows
   if [ "$DAILY" = 1 ]; then
     LAST=""
     if [ -f "$STATE_FILE" ] && [ -r "$STATE_FILE" ]; then
@@ -677,20 +717,7 @@ if [ -f "$POL" ] && [ -r "$POL" ]; then
 fi
 SLUGS_JSON=""
 if [ -f "$POL" ] && [ -r "$POL" ]; then
-  SLUGS_JSON=$(jq -c '
-    if type == "object" and (.repositories|type) == "object" then
-      . as $p
-      | ($p.linear.excludedProjects // []) as $ex
-      | [ $p.repositories | keys_unsorted[]
-          | select(. as $name | ($ex | index($name)) == null)
-          | . as $name | $p.repositories[$name] as $r
-          | ($r.forge // "github") as $f
-          | (if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
-             elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
-             else (($r.github // "") | split("/") | last | ascii_downcase) end) ]
-      | unique
-    else empty end
-  ' "$POL" 2>/dev/null) || SLUGS_JSON=""
+  SLUGS_JSON=$(jq -c "$SLUGS_JQ" "$POL" 2>/dev/null) || SLUGS_JSON=""
 fi
 if [ -n "$SLUGS_JSON" ]; then
   state_update --argjson slugs "$SLUGS_JSON" '.reports.mergeTimes.repositories |= map(select(.repository as $r | ($slugs | index($r)) != null))' || true
