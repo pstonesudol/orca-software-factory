@@ -13,7 +13,7 @@
 #   stage review, reviewRoute bot, no botReplyAt : skip and use no attempt inside stageRouting.botReplyTimeoutMinutes,
 #     and past it while the bot chat is still working (lastTurn.state open) or cannot be read, bounded by
 #     limits.workerHardCapMinutes; once the chat is stopped or silent, or at the hard limit -> fall back to the worker
-#     route once. Decided before the attempt cap.
+#     route once. Decided before the ordinary idle deferral and the attempt cap.
 #   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
 #     handled like ci-wait/merge-queue (never relaunched; no PR resets the claim)
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
@@ -245,10 +245,35 @@ for K in $("$SF/bin/claimctl.sh" active); do
     fi
     unlock_claim; continue
   fi
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
+  # A bot review still inside its reply window, or past it with a chat that is still working or unreadable, is
+  # healthy work in flight: no worker will start for it, so this is decided before the ordinary idle deferral and
+  # before the attempt cap. Watchdog.sh keeps a waiting bot review for up to the worker hard cap plus the stage
+  # limit and leaves the fallback to recover.sh, so a review that outlives the ordinary stage timeout must still be
+  # checked here and fall back at the hard limit instead of being skipped as idle. Otherwise a claim whose earlier
+  # stages used up the attempts is released as needs-human in the middle of a good review.
+  BOTWAIT=0 # 1 = bot review still waiting (window, working or unreadable), 2 = fallback due, 0 = not the bot-wait case
+  if [ "$CHAIN_UNREADABLE" = 0 ] && bot_review_waiting "$F"; then
+    bot_wait_state "$K" "$F"
+    case "$BOT_WAIT" in
+      window|working|unreadable) BOTWAIT=1;;
+      *) BOTWAIT=2;;
+    esac
+  fi
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 1 ] \
+    && [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" != true ]; then
+    case "$BOT_WAIT" in
+      window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)";;
+      working)
+        [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" botWorkingAt "$(date -u +%FT%TZ)"
+        echo "skip $K: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP})";;
+      unreadable) echo "skip $K: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP})";;
+    esac
+    unlock_claim; continue
+  fi
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 0 ] && [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ]; then
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ]; then
     CPR=$(claim_pr_number "$F")
     if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
       CLRC=0
@@ -342,18 +367,9 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
     echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
   fi
-  # A bot review still inside its reply window, or past it with a chat that is still working or unreadable, is
-  # healthy work in flight: no worker will start for it, so this is decided before the attempt cap. Otherwise a
-  # claim whose earlier stages used up the attempts is released as needs-human in the middle of a good review.
-  BOTWAIT=0 # 1 = bot review still waiting (window, working or unreadable), 2 = fallback due, 0 = not the bot-wait case
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && bot_review_waiting "$F"; then
-    bot_wait_state "$K" "$F"
-    case "$BOT_WAIT" in
-      window|working|unreadable) BOTWAIT=1;;
-      *) BOTWAIT=2;;
-    esac
-  fi
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 1 ]; then
+  # The bot wait was decided before the idle deferral. Skip a waiting chat here once the approval check above has
+  # ruled out a recorded approval for the current head; a stale approval is ignored and takes the same wait.
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && [ "$BOTWAIT" = 1 ]; then
     case "$BOT_WAIT" in
       window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)";;
       working)

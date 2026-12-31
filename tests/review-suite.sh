@@ -1134,6 +1134,19 @@ REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-90 > "$T/log
 ok "DEV-864 custom cap: 30 minutes falls back under a 30 minute cap" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r90d' && grep -q 'hard limit' '$T/log/r90d'"
 cp "$T/pol90.bak" "$SFT/intake-policy.json"
 
+# Hard cap below the reply timeout stays an upper bound: checked before the initial reply window.
+cp "$SFT/intake-policy.json" "$T/pol98.bak"
+jq '.limits.workerHardCapMinutes=5' "$SFT/intake-policy.json" > "$T/pol98" && mv "$T/pol98" "$SFT/intake-policy.json"
+prep_bot_wait ENG-98 6 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-98 > "$T/log/r98a" 2>&1; rc=$?
+ok "DEV-864 cap below reply timeout: 6 minutes falls back at the 5 minute hard limit with no Orca call" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r98a' && grep -q 'hard limit' '$T/log/r98a' && [ \"\$(field ENG-98 reviewRoute)\" = worker-fallback ] && ! grep -q '^orca bot chats ' '$STUB_LOG'"
+prep_bot_wait ENG-98 4 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats90" "$SFT/bin/review-stage.sh" check ENG-98 > "$T/log/r98b" 2>&1; rc=$?
+ok "DEV-864 cap below reply timeout: 4 minutes inside both limits stays in the reply window" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r98b' && grep -q 'waiting: 4 of 10 minutes' '$T/log/r98b' && ! grep -q '^orca bot chats ' '$STUB_LOG'"
+cp "$T/pol98.bak" "$SFT/intake-policy.json"
+
 # Failed read and invalid JSON wait before the hard limit and fall back at it.
 prep_bot_wait ENG-91 20 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 : > "$STUB_LOG"
@@ -1187,5 +1200,20 @@ chats_state "$T/chats97silent" null false
 : > "$STUB_LOG"
 REVIEW_CHATS_JSON="$T/chats97silent" "$SFT/bin/recover.sh" > "$T/log/r97" 2>&1; rc=$?
 ok "DEV-864 recover silent: starts exactly one worker and records fallback" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-97 reviewRoute)\" = worker-fallback ] && [ \"\$(field ENG-97 attempts)\" = 1 ]"
+
+# A bot review past the ordinary stage timeout is still handled by recover.sh instead of being left to watchdog.sh.
+prep_bot_wait ENG-98 60 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+OLD60=$(utc_ago 60 M)
+jq --arg t "$OLD60" '.stageStartedAt=$t | .updatedAt=$t | .startedAt=$t' "$SFT/state/claims/test-app/ENG-98/state.json" > "$SFT/state/claims/test-app/ENG-98/state.json.tmp" && mv "$SFT/state/claims/test-app/ENG-98/state.json.tmp" "$SFT/state/claims/test-app/ENG-98/state.json"
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats94" "$SFT/bin/recover.sh" > "$T/log/r98idle" 2>&1; rc=$?
+ok "DEV-864 recover past 45m running chat: stays waiting instead of idle deferral" "[ $rc = 0 ] && grep -q 'bot review chat still working (60 minutes, hard limit 180)' '$T/log/r98idle' && ! grep -q 'idle [0-9]*m, the watchdog handles it' '$T/log/r98idle' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && [ \"\$(field ENG-98 attempts)\" = 0 ] && [ \"\$(field ENG-98 reviewRoute)\" = bot ]"
+
+prep_bot_wait ENG-98 180 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+OLD180=$(utc_ago 180 M)
+jq --arg t "$OLD180" '.stageStartedAt=$t | .updatedAt=$t | .startedAt=$t' "$SFT/state/claims/test-app/ENG-98/state.json" > "$SFT/state/claims/test-app/ENG-98/state.json.tmp" && mv "$SFT/state/claims/test-app/ENG-98/state.json.tmp" "$SFT/state/claims/test-app/ENG-98/state.json"
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats94" "$SFT/bin/recover.sh" > "$T/log/r98cap" 2>&1; rc=$?
+ok "DEV-864 recover past 45m at the hard cap: falls back instead of idle deferral" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$T/log/r98cap' && grep -q 'reason: hard limit' '$SFT/logs/factory.jsonl' && ! grep -q 'idle [0-9]*m, the watchdog handles it' '$T/log/r98cap' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-98 reviewRoute)\" = worker-fallback ] && [ \"\$(field ENG-98 attempts)\" = 1 ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
