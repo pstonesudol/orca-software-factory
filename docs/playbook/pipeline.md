@@ -6,6 +6,8 @@ git -C <repo.path from the policy> fetch origin <baseBranch>; orca worktree crea
 Then clear the parent Orca records when the create runs from a bot chat: orca worktree set --worktree path:<worktree path> --no-parent (the path is ~/orca/workspaces/<repo name>/<issue-lowercase>-<slug>).
 Start each stage with: bin/run.sh <ISSUE> <stage> <model> [extra-file].
 Stages are triage, architect, spec, dev, qa, review, fix.
+The extra file is added to the worker spec of every stage, and a missing, unreadable or empty file is refused with exit 1 and no worker started, so pass an absolute path.
+After `QA: FAIL`, save the QA reply to a file and pass it as the extra file when starting `dev` again, so the developer gets the findings.
 It builds the worker spec (issue text is embedded as untrusted data), starts the worker with only --worktree path:<path>, and records dispatchId and stageStartedAt in the claim.
 Never pass --repo, --name or --base-branch when reusing a worktree; Orca rejects them.
 The flag is --spec-file.
