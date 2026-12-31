@@ -49,5 +49,13 @@ run --since 2026-12-22 --until 2026-12-22
 ok "missing source text says not reported" "grep -q 'not reported' '$T/out' && ! grep -q '2026-12-22  0 ' '$T/out'"
 run --since bad --until 2026-12-22
 ok "bad date exits 2" "[ $rc = 2 ]"
+# Later entry for the same message id carries the completed usage: keep the greatest output.
+mkdir -p "$T/claude-dup/-x--orca-bots-factory-lead"
+cat > "$T/claude-dup/-x--orca-bots-factory-lead/a.jsonl" <<'JSON'
+{"type":"assistant","timestamp":"2026-12-22T00:00:00.000Z","sessionId":"s1","message":{"id":"m5","usage":{"input_tokens":100,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-12-22T00:00:01.000Z","sessionId":"s1","message":{"id":"m5","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+JSON
+rc=0; HOME="$H" FACTORY_SF="$SF" FACTORY_CLAUDE_PROJECTS_DIR="$T/claude-dup" bash "$D/bin/sweep-report.sh" --since 2026-12-22 --until 2026-12-22 --json > "$T/out" 2> "$T/err" || rc=$?
+ok "duplicate Claude message id keeps the copy with the greatest output" "[ $rc = 0 ] && jq -e '.days[0].claude.sessions==1 and .days[0].claude.tokens.input==100 and .days[0].claude.tokens.output==50' '$T/out' >/dev/null"
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

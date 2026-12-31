@@ -90,8 +90,17 @@ if [ -n "$FILES" ] && command -v jq >/dev/null 2>&1; then
         ] | @tsv
     ' "$f" 2>/dev/null >> "$T/claude.rows" || true
   done <<< "$FILES"
-  # One count per message id: keep the first row for each non-empty id.
-  awk -F '\t' 'BEGIN{OFS="\t"} { if ($3 != "") { if (seen[$3]++) next } else { if (seen["__line" NR]++) next } print }' "$T/claude.rows" > "$T/claude.dedup"
+  # One count per message id: keep the copy with the greatest output count for each non-empty id,
+  # the same reconciliation as bin/usage.sh, so final token usage is not lost to an earlier partial row.
+  awk -F '\t' 'BEGIN{OFS="\t"} {
+    if ($3 == "") { print; next }
+    key=$3; out=$5+0
+    if (!(key in seen) || out >= bestout[key]) {
+      if (!(key in seen)) order[++n]=key
+      seen[key]=1; best[key]=$0; bestout[key]=out
+    }
+  }
+  END { for (i=1;i<=n;i++) print best[order[i]] }' "$T/claude.rows" > "$T/claude.dedup"
   awk -F '\t' -v daysfile="$DAYSFILE" '
     BEGIN { while ((getline d < daysfile) > 0) { order[++n]=d; sess[d]=0; ti[d]=0; to[d]=0; cr[d]=0; cw[d]=0; active[d]=0 } }
     {
