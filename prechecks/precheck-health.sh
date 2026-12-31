@@ -108,6 +108,39 @@ claim_effective_state() { # KEY -> state.json path, or a temp file folding in jo
   rm -f "$merged"
   printf '%s\n' "$raw"
 }
+# 0 when Orca cannot confirm DISPATCH's worker chain settled: a live worker or an unreadable read.
+# 1 only when the latest dispatch in the chain is confirmed settled or gone. Follows handedOnTo hops
+# with the same hop cap as bin/lib.sh so a worker given more to do still counts as in flight.
+worker_chain_in_flight() { # DISPATCH
+  local d=$1 visited="" hops=0 o rc line state stage detail handed
+  while [ -n "$d" ]; do
+    case " $visited " in *" $d "*) return 0;; esac
+    visited="$visited $d"
+    rc=0
+    o=$(orca orchestration worker-show --dispatch "$d" --json --full 2>/dev/null) || rc=$?
+    if [ -n "$o" ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+      return 1
+    fi
+    [ "$rc" -eq 0 ] || return 0
+    [ -n "$o" ] || return 0
+    line=$(printf '%s' "$o" | jq -r '
+      if .ok != true or (.result | type) != "object" then empty else
+      [ (.result.worker.state // .result.state // ""),
+        (.result.worker.stage // .result.stage // ""),
+        (.result.projection.stage.detail // .result.stage // ""),
+        (.result.handedOnTo // "")
+      ] | map(if . == null then "" else tostring end) | join("\u001f") end' 2>/dev/null) || return 0
+    [ -n "$line" ] || return 0
+    IFS=$'\x1f' read -r state stage detail handed <<< "$line"
+    case "$state" in succeeded|failed|stopped|abandoned) return 1;; esac
+    case "$stage" in settled|process_stopped|released) return 1;; esac
+    case "$detail" in settled|process_stopped|released) return 1;; esac
+    [ -n "$handed" ] || return 0
+    hops=$((hops+1)); [ "$hops" -le 5 ] || return 0
+    d=$handed
+  done
+  return 1
+}
 # Linear reads are lazy: only a claim that would otherwise wake the sweep calls ensure_ticket_labels, once per
 # pull request iteration. bin/remediate.sh skips a claim whose Linear labels cannot be read and reports an owner-only
 # hold for security, so either means the precheck stays quiet instead of waking a session every sweep.
@@ -416,6 +449,20 @@ while IFS= read -r FACTORY_PROJECT; do
         fi
         if [ "$BOTAGE" -lt "$BOTTO" ]; then i=$((i+1)); continue; fi
       fi
+      # A script-started worker waiting for its session handoff, or a fix worker still live, is work
+      # the scripts already took care of. Skip its pull request blockers so no session starts for
+      # them, and the sweep goes on to any later pull request that still needs a decision.
+      IN_FLIGHT=0
+      if jq -e '((.leadPending // "") != "") and ((.leadPending // "") == (.dispatchId // ""))' "$CS" >/dev/null 2>&1; then
+        IN_FLIGHT=1
+      else
+        IN_DISPATCH=$(jq -r '.dispatchId // empty' "$CS" 2>/dev/null) || IN_DISPATCH=""
+        IN_FIX=$(jq -r 'if (.stage // "") == "fix" or (.dispatchStage // "") == "fix" then "yes" else "" end' "$CS" 2>/dev/null) || IN_FIX=""
+        if [ "$IN_FIX" = yes ] && [ -n "$IN_DISPATCH" ] && worker_chain_in_flight "$IN_DISPATCH"; then
+          IN_FLIGHT=1
+        fi
+      fi
+      if [ "$IN_FLIGHT" = 1 ]; then i=$((i+1)); continue; fi
     fi
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
     case "$MERGEABLE" in

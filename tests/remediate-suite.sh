@@ -3165,7 +3165,8 @@ ok "handoff waiting: a dry run prints the same skip and writes nothing" "[ $rc =
 echo "--- DEV-816: a held pr-<N> lock still blocks the fix worker when bin/sweep.sh runs the health sweep"
 # The real precheck-health.sh gate and the real health scripts run under bin/sweep.sh against the stubs above.
 SWR="$SFT/state/sweeps/health/report.json"
-sweep_health() { reset_env; rm -rf "$SFT/state/sweeps"; env GH_TRY_FAST=1 "$@" "$SFT/bin/sweep.sh" health > "$T/log/sweep.out" 2> "$T/log/sweep.err" </dev/null || true; }
+SWEEP_HEALTH_RC=0
+sweep_health() { reset_env; rm -rf "$SFT/state/sweeps"; env GH_TRY_FAST=1 "$@" "$SFT/bin/sweep.sh" health > "$T/log/sweep.out" 2> "$T/log/sweep.err" </dev/null; SWEEP_HEALTH_RC=$?; }
 claim released 0
 cp "$F" "$T/sweep-lock.before"
 "$SFT/bin/lock.sh" acquire pr-5 "fix-OTHER" 90
@@ -3179,6 +3180,7 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 sweep_health STUB_UNRESOLVED_THREADS=1
 ok "sweep with pr-5 free: the same blocker gets its one fix worker by script, as before" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
 ok "sweep with pr-5 free: the script-started fix worker waits for one session handoff" "jq -e '.leadPending==\"disp-1\" and .dispatchId==\"disp-1\"' '$F' >/dev/null && grep -q -- '--from term_r' '$STUB_LOG'"
+ok "sweep with pr-5 free: no session starts after remediate.sh starts the worker" "[ $SWEEP_HEALTH_RC = 1 ] && [ ! -s '$T/log/sweep.out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$SWR' >/dev/null && ! jq -e '.decisions|tostring|test(\"pr-threads\")' '$SWR' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 rm -rf "$SFT/state/sweeps"
 echo "--- DEV-818: root-cause step, exit 8 and exit 9 behaviour"

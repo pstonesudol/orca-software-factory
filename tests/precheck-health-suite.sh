@@ -222,6 +222,28 @@ printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
 run
 ok "DEV-658 (F2d): a green stage fix pull request with no other blocker wakes the sweep" "[ $rc = 0 ]"
 
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-1","dispatchStage":"fix","leadPending":"disp-1","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"conflict"}]'
+run
+ok "F20: a script-started worker waiting for its handoff skips its pull request blockers and stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-live","dispatchStage":"fix","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1 STUB_WORKER_JSON='{"ok":true,"result":{"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running"}}}}'
+ok "F20: a live fix worker skips its pull request blockers and stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-live' '$STUB_LOG' && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-done","dispatchStage":"fix","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1 STUB_WORKER_JSON='{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}}}}'
+ok "F20: a settled fix worker still reports the unresolved thread and wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-threads 4 acme/test-app' '$T/out'"
+
+defaults
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"fix","dispatchId":"disp-1","dispatchStage":"fix","leadPending":"disp-1","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+claim ENG-2 '{"issue":"ENG-2","repo":"acme/test-app","stage":"done"}'
+open_prs '[{"number":5,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"},{"number":6,"headBranch":"factory/ENG-2","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1
+ok "F20: an in-flight claim on the first pull request does not hide a later pull request blocker" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-threads 6 acme/test-app' '$T/out' && ! grep -q 'pr-threads 5' '$T/out'"
+
 defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","ownerAskedAt":"2020-01-01T00:00:00Z"}'
 echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
 open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
