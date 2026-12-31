@@ -44,3 +44,12 @@ Worker runs and Factory Lead chats are read from the two record sources, the Ope
 The command is read only, changes nothing and prints no message text, title or full path.
 Right after a compaction the size stays at the old value until the next step.
 Nothing acts on the limit yet: it only measures, and a worker hand-over and a Factory Lead chat refresh are later changes DEV-833 and DEV-834.
+
+## Prompt cache time
+
+The policy value `promptCache.ttl` holds a switchable prompt cache time per role, with allowed values `5m` and `1h`.
+The seven keys are `architect` and `idea-design` for planning, `spec-validator` and `idea-criteria` for plan check, `scoring-judge` for scoring, and the standing `code-reviewer-bot` and `architect-bot`.
+The default is `1h` for every role, and the example policy ships `1h` for all seven.
+Set a role back to `1h` or remove it to switch it back, and there is no per-repository override.
+Nothing uses this setting yet because `orca orchestration worker-start` has no per-worker environment option and a computer-wide setting is not allowed, so every worker and bot stays on the one-hour cache.
+Live checks and the cost comparison come in a later change.

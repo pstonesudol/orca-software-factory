@@ -152,6 +152,18 @@
       "<provider>/<fallback-model-id>"
     ]
   },
+  "promptCache": {
+    "note": "The seven roles here are the work chosen for the five-minute prompt cache once Orca can pass the setting to one worker: architect and idea-design for planning, spec-validator and idea-criteria for plan check, scoring-judge for scoring, and the standing code-reviewer-bot and architect-bot. Allowed values are 5m and 1h; a missing key or role means 1h, and setting a role back to 1h or removing it switches it back. Nothing uses this setting yet because orca orchestration worker-start has no per-worker environment option and a computer-wide setting is not allowed, so every worker and bot stays on 1h. Global only: there is no per-repository override.",
+    "ttl": {
+      "architect": "1h",
+      "idea-design": "1h",
+      "spec-validator": "1h",
+      "idea-criteria": "1h",
+      "scoring-judge": "1h",
+      "code-reviewer-bot": "1h",
+      "architect-bot": "1h"
+    }
+  },
   "forbiddenProviders": [
     "<providers or harnesses the factory must never use>"
   ],

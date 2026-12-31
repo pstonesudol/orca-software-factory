@@ -147,6 +147,24 @@ Every key in this section is per repository: the full path is `repositories.<pro
 | `models.triage` | list of strings | empty when absent; the example ships `<provider>/<model-id>, <provider>/<fallback-model-id>` | Ordered model ids for the triage stage worker, first choice then failover. | `bin/lib.sh`, `bin/recover.sh`, `bin/release-holds.sh`, `bin/status.sh`, `setup/setup.sh`, `setup/validate-policy.sh` | yes |
 | `models.escalation` | list of strings | no script fallback; the example ships `<provider>/<model-id>, <provider>/<fallback-model-id>` | Ordered model ids for the one-time escalation after a stage fails twice and for the root-cause step after two non-conflict fix rounds on a pull request, which `bin/run.sh` starts from this list; the validator checks the list and the Factory Lead follows it from the playbook. | `bin/run.sh`, `setup/setup.sh`, `setup/validate-policy.sh` | yes |
 
+## promptCache
+
+`promptCache` is the switchable prompt cache time per role, allowed values `5m` and `1h`, default `1h`.
+Nothing uses it yet: `orca orchestration worker-start` has no per-worker environment option and a computer-wide setting is not allowed because it would also change Factory Lead and other work, so every worker and bot stays on `1h`.
+It is global only and has no per-repository override.
+Set a role back to `1h` or remove it to switch it back.
+
+| Key | Type | Default | What it does | Read by | Validated |
+| --- | --- | --- | --- | --- | --- |
+| `promptCache.note` | string | no script fallback; the example ships a note describing the chosen roles and why nothing uses the setting yet | A free note recording the seven roles chosen for the five-minute cache once Orca can pass the setting to one worker, and why nothing uses it yet. No script reads this. | No script reads this. | no |
+| `promptCache.ttl.architect` | string | `1h` | Prompt cache time for the Architect stage worker (planning), `5m` or `1h`; absent or invalid reads as `1h`. No worker launch uses it yet. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `promptCache.ttl.idea-design` | string | `1h` | Prompt cache time for the Idea lane design worker (planning), `5m` or `1h`; absent or invalid reads as `1h`. No worker launch uses it yet. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `promptCache.ttl.spec-validator` | string | `1h` | Prompt cache time for the Spec stage worker (plan check), `5m` or `1h`; absent or invalid reads as `1h`. No worker launch uses it yet. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `promptCache.ttl.idea-criteria` | string | `1h` | Prompt cache time for the Idea lane criteria worker (plan check), `5m` or `1h`; absent or invalid reads as `1h`. No worker launch uses it yet. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `promptCache.ttl.scoring-judge` | string | `1h` | Prompt cache time for every scoring judge worker started by `bin/score-pr.sh` (scoring), `5m` or `1h`; absent or invalid reads as `1h`. No worker launch uses it yet. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `promptCache.ttl.code-reviewer-bot` | string | `1h` | Prompt cache time for the standing Code Reviewer bot, not the review stage worker, `5m` or `1h`; absent or invalid reads as `1h`. No worker launch uses it yet. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `promptCache.ttl.architect-bot` | string | `1h` | Prompt cache time for the standing Architect bot, not the architect stage worker, `5m` or `1h`; absent or invalid reads as `1h`. No worker launch uses it yet. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+
 ## prComments
 
 | Key | Type | Default | What it does | Read by | Validated |
