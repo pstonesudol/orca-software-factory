@@ -193,6 +193,29 @@ mkdir -p "$SF/state/sweeps/health/ack.lock"
 printf '%s %s\n' 999999 "$(date -u +%s)" > "$SF/state/sweeps/health/ack.lock/owner"
 "$SF/bin/sweep.sh" ack health "$IDB" >/dev/null 2>&1; ab=$?
 ok "a dead acknowledgement lock owner is recovered and ack succeeds" "[ $ab = 0 ] && [ ! -d '$SF/state/sweeps/health/ack.lock' ] && jq -e --arg id '$IDB' '.id==\$id' '$SF/state/sweeps/health/ack.json' >/dev/null"
+reset_status; run health
+IDC=$(jq -r .id "$SF/state/sweeps/health/report.json")
+mkdir -p "$SF/state/sweeps/health/ack.lock"
+sleep 5 & liveowner=$!
+printf '%s %s\n' "$liveowner" 1000 > "$SF/state/sweeps/health/ack.lock/owner"
+"$SF/bin/sweep.sh" ack health "$IDC" >/dev/null 2>&1 & acker=$!
+sleep 0.3
+acker_alive=0; kill -0 "$acker" 2>/dev/null && acker_alive=1
+live_owner_after=$(cat "$SF/state/sweeps/health/ack.lock/owner" 2>/dev/null || true)
+kill "$acker" 2>/dev/null || true; wait "$acker" 2>/dev/null || true
+kill "$liveowner" 2>/dev/null || true; wait "$liveowner" 2>/dev/null || true
+ok "a live acknowledgement lock owner is not reclaimed for age" "[ $acker_alive = 1 ] && [ \"\$live_owner_after\" = '$liveowner 1000' ] && [ ! -f '$SF/state/sweeps/health/ack.json' ]"
+rm -rf "$SF/state/sweeps/health/ack.lock"
+reset_status; run health
+IDD=$(jq -r .id "$SF/state/sweeps/health/report.json")
+mkdir -p "$SF/state/sweeps/health/ack.lock"
+touch -t 197001010000 "$SF/state/sweeps/health/ack.lock"
+( "$SF/bin/sweep.sh" ack health "$IDD" >/dev/null 2>&1; echo $? > "$T/ack.r1" ) &
+( "$SF/bin/sweep.sh" ack health "$IDD" >/dev/null 2>&1; echo $? > "$T/ack.r2" ) &
+wait
+r1=$(cat "$T/ack.r1" 2>/dev/null || echo missing); r2=$(cat "$T/ack.r2" 2>/dev/null || echo missing)
+ok "two concurrent acks reclaiming one abandoned lock give exactly one winner" "{ [ \"\$r1\" = 0 ] && [ \"\$r2\" = 1 ]; } || { [ \"\$r1\" = 1 ] && [ \"\$r2\" = 0 ]; }"
+ok "the concurrent ack leaves a valid ack and no leftover lock" "jq -e --arg id '$IDD' '.id==\$id' '$SF/state/sweeps/health/ack.json' >/dev/null && [ ! -d '$SF/state/sweeps/health/ack.lock' ]"
 
 # failure and output caps
 cat > "$SF/bin/score-summary.sh" <<'EOS'

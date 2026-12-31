@@ -647,7 +647,7 @@ offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppresse
 
 ack_cmd() { # KIND ID
   local kind=${1:-} id=${2:-} dir ack lock i=0 f rid outcome fp tmp t
-  local acquired=0 owner_pid owner_at now_s lock_mtime stale
+  local acquired=0 owner_pid owner_at now_s lock_mtime stale quar qpid qat tries
   valid_kind "$kind" || { usage; exit 1; }
   [ -n "$id" ] || { usage; exit 1; }
   dir="$SWEEP_ROOT/$kind"
@@ -669,6 +669,7 @@ ack_cmd() { # KIND ID
       ''|*[!0-9]*) owner_pid="";;
     esac
     if [ -n "$owner_pid" ]; then
+      # A live owner keeps its lock regardless of the recorded age: only a dead pid is stale.
       process_alive "$owner_pid" || stale=1
     else
       lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || stat -c '%Y' "$lock" 2>/dev/null || true)
@@ -676,13 +677,36 @@ ack_cmd() { # KIND ID
         ''|*[!0-9]*) ;;
         *) [ $(( now_s - lock_mtime )) -lt 10 ] || stale=1;;
       esac
+      case "$owner_at" in
+        ''|*[!0-9]*) ;;
+        *) [ $(( now_s - owner_at )) -lt 60 ] || stale=1;;
+      esac
     fi
-    case "$owner_at" in
-      ''|*[!0-9]*) ;;
-      *) [ $(( now_s - owner_at )) -lt 60 ] || stale=1;;
-    esac
     if [ "$stale" = 1 ]; then
-      mv "$lock" "$lock.stale.$$" 2>/dev/null && rm -rf "$lock.stale.$$" 2>/dev/null || true
+      quar="$lock.stale.$$.$i"
+      if mv "$lock" "$quar" 2>/dev/null; then
+        qpid=""; qat=""
+        if [ -f "$quar/owner" ]; then
+          read -r qpid qat < "$quar/owner" 2>/dev/null || true
+        fi
+        case "$qpid" in
+          ''|*[!0-9]*) qpid="";;
+        esac
+        if [ "$qpid" = "$owner_pid" ] && [ "$qat" = "$owner_at" ]; then
+          rm -rf "$quar" 2>/dev/null || true
+        else
+          # We moved a newer lock created after our read: put it back without clobbering another.
+          tries=0
+          while [ -e "$quar" ] && [ "$tries" -lt 200 ]; do
+            if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+              mv "$quar" "$lock" 2>/dev/null || true
+            fi
+            [ -e "$quar" ] || break
+            sleep 0.05 2>/dev/null || sleep 1
+            tries=$((tries+1))
+          done
+        fi
+      fi
       i=$((i+1))
       continue
     fi
