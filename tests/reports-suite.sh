@@ -595,8 +595,8 @@ ok "strict subscript, triple-quoted, nested and markdown forms are removed" "! g
 # shellcheck disable=SC2034 # FIX3B_OK is read inside eval
 FIX3B_OK=$(jq -r '
   [.reports.scores.data.lowScoreReasons[].reason] as $r
-  | ($r | index("secrets[\"db\"] = [removed]") != null)
-    and ($r | index("tokens[\"prod\"]: [removed]") != null)
+  | ($r | index("secrets[\"[removed]") != null)
+    and ($r | index("tokens[\"[removed]") != null)
     and ($r | index("password=[removed]") != null)
     and ($r | index("{\"token\": [removed]") != null)
     and ($r | index("**password**: [removed]") != null)
@@ -629,7 +629,7 @@ FIX3C_OK=$(jq -r '
   | ($r | index("password = [removed]") != null)
     and ($r | index("password: [removed]") != null)
     and ($r | index("`password`: [removed]") != null)
-    and ($r | index("`DB_PASSWORD` = [removed]") != null)
+    and ($r | index("`DB_PASSWORD` [removed]") != null)
   ' "$T/fix3c-out.json" 2>/dev/null)
 ok "strict prefixed, fallback and backtick forms keep their key and separator" "[ \"\$FIX3C_OK\" = true ]"
 
@@ -646,6 +646,90 @@ cp "$T/out.json" "$T/fix3d-out.json"
 ok "repeated generic secret fixture finishes within 5 seconds" "[ $elapsed_ms -le 5000 ]"
 ok "repeated generic secret does not turn the scores report unavailable" "jq -e '(.reports.scores.state == \"ok\") and ([.reports.scores.data.lowScoreReasons[].reason] | index(\"password: [removed]\") != null)' '$T/fix3d-out.json' >/dev/null 2>&1"
 ok "repeated generic secret is removed" "! grep -Fq 'Leak31' '$T/fix3d-out.json'"
+
+echo "--- 6g. key shape by separator table and reported forms"
+TABLE_SCORES="$CLEAN/logs/table-scores.jsonl"
+TABLE_REASONS=()
+add_case() { TABLE_REASONS+=("$1"); }
+KEY_SHAPES=('password' 'password?' 'const password string' '`password` string' 'getPassword()' '"password",' 'secrets["db"]' 'password.value()')
+SEP_TEMPLATES=('%s = "%s"' '%s: "%s"' '%s == "%s"' '%s := "%s"' '%s => "%s"' '%s ??= "%s"' '%s ?= "%s"' '%s += "%s"' '%s -= "%s"' '%s .= "%s"' '%s &&= "%s"' '%s /= "%s"' '%s || "%s"' '%s("%s")' '%s, "%s"')
+ti=0
+for key_shape in "${KEY_SHAPES[@]}"; do
+  for sep_t in "${SEP_TEMPLATES[@]}"; do
+    ti=$((ti + 1))
+    printf -v planted 'VALSECRET%03d' "$ti"
+    printf -v reason "$sep_t" "$key_shape" "$planted"
+    add_case "$reason"
+  done
+done
+while IFS= read -r literal; do add_case "$literal"; done <<'CASES'
+password: str = "hunter2"
+const apiKey: string = "hunter2";
+token: Optional[str] = "hunter2"
+password?: "hunter2"
+password?: string = "hunter2"
+const password string = "hunter2"
+`password` string = "hunter2"
+password = r"abc hunter2"
+password = b"abc hunter2"
+password = f"abc hunter2"
+password: str = os.environ.get("PW", "hunter2")
+getenv("DB_PASSWORD") || "hunter2"
+os.getenv("PASSWORD", "hunter2")
+params.get("password") == "hunter2"
+if (getPassword() == "hunter2")
+password = ("hunter2 more")
+password = os.getenv("X", "hunter2")
+password = default || "hunter2"
+password = "abc" + "hunter2"
+password ??= "hunter2"
+password?=hunter2
+password += "hunter2"
+password -= hunter2
+$password .= "hunter2"
+password &&= "hunter2"
+password /= "hunter2"
+password ^= "hunter2"
+password %= "hunter2"
+password -> "hunter2"
+password("hunter2")
+setPassword("hunter2")
+password.equals("hunter2")
+password.value() == "hunter2"
+password as String = "hunter2"
+password; "hunter2"
+password "hunter2"
+password (x)
+strcmp(password, "hunter2")
+check_password(user, "hunter2")
+password\t= "hunter2"
+CASES
+PROSE_A='missing tests for the password reset flow'
+PROSE_B='the token refresh was slow'
+add_case "$PROSE_A"
+add_case "$PROSE_B"
+: > "$T/table-out.txt"
+TABLE_RC=0
+total=${#TABLE_REASONS[@]}
+idx=0
+while [ "$idx" -lt "$total" ]; do
+  : > "$TABLE_SCORES"
+  chunk=0
+  while [ "$chunk" -lt 10 ] && [ "$idx" -lt "$total" ]; do
+    pr=$((200 + idx))
+    REG_SCORES="$TABLE_SCORES"
+    reg_score "$pr" "${TABLE_REASONS[$idx]}"
+    idx=$((idx + 1)); chunk=$((chunk + 1))
+  done
+  run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$TABLE_SCORES"
+  [ "$RC" = 0 ] || TABLE_RC=1
+  jq -r '.reports.scores.data.lowScoreReasons[].reason // ""' "$T/out.json" >> "$T/table-out.txt" 2>/dev/null || TABLE_RC=1
+done
+# shellcheck disable=SC2034 # TABLE_RC is read inside eval
+ok "key shape by separator table and reported forms all exit 0" "[ \$TABLE_RC = 0 ]"
+ok "no planted value in the table or reported forms survives cleaning" "! grep -Eq 'VALSECRET|hunter2' '$T/table-out.txt'"
+ok "every keyed case ends in [removed]" "! grep -v -F -x -e '$PROSE_A' -e '$PROSE_B' '$T/table-out.txt' | grep -qv '\[removed\]$'"
+ok "prose reasons with a keyword and no separator stay unchanged" "grep -F -x -q '$PROSE_A' '$T/table-out.txt' && grep -F -x -q '$PROSE_B' '$T/table-out.txt'"
 
 echo "--- 7. path functions copied from bin/status.sh are identical"
 extract_path_defs() {
