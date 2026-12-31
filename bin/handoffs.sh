@@ -69,29 +69,6 @@ claim_unlock() { # FILE KEY
   proj=$(project_for_claim_file "$file")
   FACTORY_PROJECT="$proj" "$SF/bin/claimctl.sh" unlock "$key" >/dev/null 2>&1 || true
 }
-pending_questions_json() { # DISPATCH -> matching unanswered question messages as a JSON array
-  local d=$1 out
-  out=$(orca orchestration inbox --pending-questions --json 2>/dev/null) || return 1
-  printf '%s' "$out" | jq -c --arg d "$d" '
-    if (.result.messages? | type) != "array" then error("unreadable") else
-      [.result.messages[] | select(type == "object" and ((.questionStatus // "pending") == "pending") and (
-        ((.from // "") | type) == "string" and (((.from // "") == $d) or ((.from // "") == ("dispatch:" + $d)) or ((.from // "") | endswith(":" + $d)) or ((.from // "") | contains($d)))
-        or ((.dispatchId // "") == $d)
-        or ((.fromDispatch // "") == $d)
-        or ((.fromDispatchId // "") == $d)
-        or ((.fromHandle // "") == $d)
-        or ((.from_handle // "") == $d)
-        or ((.dispatch // "") == $d)
-      ))]
-    end
-  ' 2>/dev/null
-}
-question_signal() { # DISPATCH -> question:<count>:<message ids or fallbacks>
-  local arr
-  arr=$(pending_questions_json "$1") || return 1
-  printf '%s' "$arr" | jq -r 'map((.id // .messageId // .createdAt // .body // "") | tostring) | "question:" + (length | tostring) + ":" + join(",")'
-}
-is_question_signal() { case "${1:-}" in question:0:) return 1;; question:*) return 0;; *) return 1;; esac; }
 taken_recent() { # TAKEN_ISO NOW_EPOCH
   local ep
   [ -n "${1:-}" ] || return 1

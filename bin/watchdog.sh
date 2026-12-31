@@ -317,31 +317,35 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     HANDOFF_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
     HANDOFF_READY=$(jq -r '.leadReadyAt // empty' "$F" 2>/dev/null)
     HANDOFF_DONE=0
-    if [ -n "$HANDOFF_READY" ]; then
-      LR_EP=$(iso_to_epoch "$HANDOFF_READY" 2>/dev/null) || LR_EP=""
-      if [ -n "$LR_EP" ]; then
-        LR_AGE=$(( ( $(now_epoch) - LR_EP ) / 60 ))
-        if [ "$LR_AGE" -le "$LIMIT" ]; then
-          echo "ok $K: waiting for a session handoff (${LR_AGE}m of ${LIMIT}m)"
-          [ $DRY = 1 ] || log "$K" watchdog "kept: script-started worker $HANDOFF_D is waiting for a session handoff (${LR_AGE}m of ${LIMIT}m)"
-          unlock_claim; continue
-        fi
-        if [ "$AGE_NOHB" -le "$WORKER_HARD_CAP" ]; then
-          if [ $DRY = 1 ]; then
-            echo "WOULD release $K: script-started worker $HANDOFF_D waited ${LR_AGE}m for a session handoff (limit ${LIMIT}m)"
-          else
-            release_needs_human "$K" "script-started worker $HANDOFF_D waited ${LR_AGE} minutes for a session handoff (limit ${LIMIT})"
-            echo "released $K: script-started worker $HANDOFF_D waited ${LR_AGE}m for a session handoff"
+    # Only a settled worker or one with a pending question waits for a session handoff. A live
+    # worker with no question keeps the usual live-worker checks and stage timeout below.
+    if [ -n "$HANDOFF_READY" ] || lead_handoff_ready "$HANDOFF_D"; then
+      if [ -n "$HANDOFF_READY" ]; then
+        LR_EP=$(iso_to_epoch "$HANDOFF_READY" 2>/dev/null) || LR_EP=""
+        if [ -n "$LR_EP" ]; then
+          LR_AGE=$(( ( $(now_epoch) - LR_EP ) / 60 ))
+          if [ "$LR_AGE" -le "$LIMIT" ]; then
+            echo "ok $K: waiting for a session handoff (${LR_AGE}m of ${LIMIT}m)"
+            [ $DRY = 1 ] || log "$K" watchdog "kept: script-started worker $HANDOFF_D is waiting for a session handoff (${LR_AGE}m of ${LIMIT}m)"
+            unlock_claim; continue
           fi
-          HANDOFF_DONE=1
-          unlock_claim; continue
+          if [ "$AGE_NOHB" -le "$WORKER_HARD_CAP" ]; then
+            if [ $DRY = 1 ]; then
+              echo "WOULD release $K: script-started worker $HANDOFF_D waited ${LR_AGE}m for a session handoff (limit ${LIMIT}m)"
+            else
+              release_needs_human "$K" "script-started worker $HANDOFF_D waited ${LR_AGE} minutes for a session handoff (limit ${LIMIT})"
+              echo "released $K: script-started worker $HANDOFF_D waited ${LR_AGE}m for a session handoff"
+            fi
+            HANDOFF_DONE=1
+            unlock_claim; continue
+          fi
         fi
       fi
-    fi
-    if [ "$HANDOFF_DONE" = 0 ] && [ "$AGE_NOHB" -le "$WORKER_HARD_CAP" ]; then
-      echo "ok $K: waiting for a script-started worker to finish and a session handoff (hard cap ${WORKER_HARD_CAP}m)"
-      [ $DRY = 1 ] || log "$K" watchdog "kept: script-started worker $HANDOFF_D is waiting for a handoff (before hard cap)"
-      unlock_claim; continue
+      if [ "$HANDOFF_DONE" = 0 ] && [ "$AGE_NOHB" -le "$WORKER_HARD_CAP" ]; then
+        echo "ok $K: waiting for a script-started worker to finish and a session handoff (hard cap ${WORKER_HARD_CAP}m)"
+        [ $DRY = 1 ] || log "$K" watchdog "kept: script-started worker $HANDOFF_D is waiting for a handoff (before hard cap)"
+        unlock_claim; continue
+      fi
     fi
   fi
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F")

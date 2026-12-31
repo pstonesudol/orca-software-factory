@@ -2843,6 +2843,43 @@ ci_wait_info() {
   if [ "$CI_AGE" -le "$CI_WAIT_MAX" ]; then return 0; fi
   return 10
 }
+# pending_questions_json DISPATCH -> matching unanswered question messages as a JSON array
+pending_questions_json() { # DISPATCH
+  local d=$1 out
+  out=$(orca orchestration inbox --pending-questions --json 2>/dev/null) || return 1
+  printf '%s' "$out" | jq -c --arg d "$d" '
+    if (.result.messages? | type) != "array" then error("unreadable") else
+      [.result.messages[] | select(type == "object" and ((.questionStatus // "pending") == "pending") and (
+        ((.from // "") | type) == "string" and (((.from // "") == $d) or ((.from // "") == ("dispatch:" + $d)) or ((.from // "") | endswith(":" + $d)) or ((.from // "") | contains($d)))
+        or ((.dispatchId // "") == $d)
+        or ((.fromDispatch // "") == $d)
+        or ((.fromDispatchId // "") == $d)
+        or ((.fromHandle // "") == $d)
+        or ((.from_handle // "") == $d)
+        or ((.dispatch // "") == $d)
+      ))]
+    end
+  ' 2>/dev/null
+}
+question_signal() { # DISPATCH -> question:<count>:<message ids or fallbacks>
+  local arr
+  arr=$(pending_questions_json "$1") || return 1
+  printf '%s' "$arr" | jq -r 'map((.id // .messageId // .createdAt // .body // "") | tostring) | "question:" + (length | tostring) + ":" + join(",")'
+}
+is_question_signal() { case "${1:-}" in question:0:) return 1;; question:*) return 0;; *) return 1;; esac; }
+# lead_handoff_ready DISPATCH: 0 when the script-started worker, following a handover chain, has
+# settled, is gone or has an unanswered question matched to its dispatch, so a session handoff is
+# what the claim waits for. A live worker with no pending question is not ready.
+lead_handoff_ready() { # DISPATCH
+  local d=$1 crc sig
+  [ -n "$d" ] || return 1
+  worker_chain_fields "$d"; crc=$?
+  [ "$crc" = 0 ] || return 1
+  if [ "$WORKER_GONE" = 1 ]; then return 0; fi
+  if worker_state_settled; then return 0; fi
+  sig=$(question_signal "$d" 2>/dev/null) || return 1
+  is_question_signal "$sig"
+}
 # lead_handoff_waiting FILE_OR_KEY: 0 when a script-started worker's result is waiting for a
 # Factory Lead session on this claim. A claim with leadPending equal to its current dispatchId
 # was started by bin/sweep.sh through the caller terminal; its worker_done or question is
