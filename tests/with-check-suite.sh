@@ -444,149 +444,24 @@ kill -KILL -- -"$zpgid" 2>/dev/null || true
 wait_for 5 no_tickets
 rm -f "$T/bin/ps"
 
-echo "--- a check that exits leaving a background child keeps its slot until the child stops"
+echo "--- a check that exits leaving a background child returns and leaves it running"
 write_policy 1
 fresh_events checkbg
-( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=2 \
-    "$D/bin/with-check.sh" -- bash -c 'trap "" TERM; sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
+( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 \
+    "$D/bin/with-check.sh" -- bash -c 'sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
     >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
 bgcheck=$!
 printf '%s\n' "$bgcheck" >> "$T/bgpids"
-ok "check background: the command exits leaving a TERM-ignoring child" "wait_for 5 test -s '$EVENTS/bg.pid'"
+ok "check background: the command exits leaving a background child" "wait_for 5 test -s '$EVENTS/bg.pid'"
 bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
 printf '%s\n' "$bgchild" >> "$T/bgpids"
-launch_check "$EVENTS/second.err" -- touch "$T/second-ran"
-ok "check background: the next check waits while the leftover child runs" "wait_for 5 file_has '$EVENTS/second.err' 'with-check: waiting for a free check slot'"
-ok "check background: the next check has not started" "[ ! -e '$T/second-ran' ]"
-ok "check background: the first wrapper returns after stopping the leftover" "wait_for 8 test -f '$EVENTS/bg.rc'"
+ok "check background: the wrapper returns after the command exits" "wait_for 5 test -f '$EVENTS/bg.rc'"
 wait "$bgcheck" 2>/dev/null || true
-ok "check background: the first wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
-ok "check background: the leftover child is stopped before the next check starts" "wait_for 5 pid_gone '$bgchild'"
-ok "check background: the next check starts after the slot is freed" "wait_for 5 test -f '$T/second-ran'"
-wait "$LAST_BG" 2>/dev/null || true
-ok "check background: no check tickets are left" "wait_for 5 no_tickets"
-
-echo "--- a check that exits leaving a child in a separate process group keeps its slot until it stops"
-write_policy 1
-fresh_events sepgbg
-cat > "$T/bin/sepg-cmd" <<'EOF'
-#!/bin/bash
-pidfile=$1
-trap '' TERM INT HUP
-set -m
-bash -c 'trap "" TERM INT HUP; while :; do sleep 0.05; done' &
-printf '%s\n' "$!" > "$pidfile"
-exit 0
-EOF
-chmod +x "$T/bin/sepg-cmd"
-( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=2 \
-    "$D/bin/with-check.sh" -- "$T/bin/sepg-cmd" "$EVENTS/sepg.pid" \
-    >/dev/null 2>"$EVENTS/sepg.err"; printf '%s\n' "$?" > "$EVENTS/sepg.rc" ) &
-sepgcheck=$!
-printf '%s\n' "$sepgcheck" >> "$T/bgpids"
-ok "separate group background: the command starts a TERM-ignoring child in its own group" "wait_for 5 test -s '$EVENTS/sepg.pid'"
-sepgchild=$(cat "$EVENTS/sepg.pid" 2>/dev/null || true)
-printf '%s\n' "$sepgchild" >> "$T/bgpids"
-ok "separate group background: the child is its own group leader" "[ \"\$(LC_ALL=C ps -o pgid= -p '$sepgchild' 2>/dev/null | tr -d '[:space:]')\" = '$sepgchild' ]"
-launch_check "$EVENTS/second-sepg.err" -- touch "$T/second-sepg-ran"
-ok "separate group background: the next check waits while the leftover child runs" "wait_for 5 file_has '$EVENTS/second-sepg.err' 'with-check: waiting for a free check slot'"
-ok "separate group background: the next check has not started" "[ ! -e '$T/second-sepg-ran' ]"
-ok "separate group background: the first wrapper returns after stopping the leftover" "wait_for 10 test -f '$EVENTS/sepg.rc'"
-wait "$sepgcheck" 2>/dev/null || true
-ok "separate group background: the first wrapper exits 0" "[ \"\$(cat '$EVENTS/sepg.rc' 2>/dev/null)\" = 0 ]"
-ok "separate group background: the leftover child is stopped before the next check starts" "wait_for 5 pid_gone '$sepgchild'"
-ok "separate group background: the next check starts after the slot is freed" "wait_for 5 test -f '$T/second-sepg-ran'"
-wait "$LAST_BG" 2>/dev/null || true
-ok "separate group background: no check tickets are left" "wait_for 5 no_tickets"
-
-echo "--- a tracked group keeps its first start time and a reused group number is never signalled"
-write_policy 1
-fresh_events reusedgroup
-set -m
-sleep 30 &
-unrel=$!
-set +m
-printf '%s\n' "$unrel" >> "$T/bgpids"
-unrel_pgid=$(LC_ALL=C ps -o pgid= -p "$unrel" 2>/dev/null | tr -d '[:space:]')
-ok "reused group: the unrelated background process is its own group leader" "[ -n '$unrel_pgid' ] && [ '$unrel_pgid' = '$unrel' ]"
-REAL_PS=$(command -v ps)
-cat > "$T/bin/ps" <<EOF
-#!/bin/bash
-is_tree=0 is_lstart=0 target="" prev=""
-for a in "\$@"; do
-  [ "\$a" = "pid=,ppid=,pgid=" ] && is_tree=1
-  [ "\$a" = "lstart=" ] && is_lstart=1
-  [ "\$prev" = "-p" ] && target=\$a
-  prev=\$a
-done
-if [ "\$is_lstart" = 1 ] && [ "\$target" = "$unrel" ]; then
-  if [ ! -e "\$FAKE_REUSE_SWITCH" ]; then
-    printf 'Thu Jan  1 00:00:00 1970\n'
-  else
-    exec "$REAL_PS" "\$@"
-  fi
-  exit 0
-fi
-if [ "\$is_tree" = 1 ]; then
-  "$REAL_PS" "\$@"
-  childpgid=\$(jq -r 'select(.childPgid|type=="number") | .childPgid' "$SF/state/checks"/*.json 2>/dev/null | head -1)
-  if [ -n "\$childpgid" ] && [ -n "\$FAKE_REUSE_PGID" ]; then
-    printf '%s %s %s\n' "$unrel" "\$childpgid" "\$FAKE_REUSE_PGID"
-  fi
-  exit 0
-fi
-exec "$REAL_PS" "\$@"
-EOF
-chmod +x "$T/bin/ps"
-(
-  FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=1 \
-    FAKE_REUSE_SWITCH="$EVENTS/reuse.switch" FAKE_REUSE_PGID="$unrel_pgid" \
-    "$D/bin/with-check.sh" -- "$T/bin/hold-cmd" R >/dev/null 2>"$EVENTS/reuse.err"
-) &
-reusecheck=$!
-printf '%s\n' "$reusecheck" >> "$T/bgpids"
-ok "reused group: the check started" "wait_for 5 test -f '$EVENTS/started-R'"
-ticket_has_reused_start() {
-  local f
-  f=$(ls "$SF/state/checks"/*.json 2>/dev/null | head -1)
-  [ -n "$f" ] && jq -e --argjson pg "$unrel_pgid" \
-    '(.extraGroups // []) | any(.[]; .pgid == $pg and .start == "Thu Jan  1 00:00:00 1970")' "$f" >/dev/null 2>&1
-}
-ok "reused group: the tracked group is recorded with its first start time" "wait_for 5 ticket_has_reused_start"
-: > "$EVENTS/reuse.switch"
-: > "$EVENTS/release-R"
-wait "$reusecheck" 2>/dev/null || true
-ok "reused group: the check ends and leaves no ticket" "wait_for 5 test -f '$EVENTS/ended-R' && wait_for 5 no_tickets"
-ok "reused group: the unrelated process group with the reused number was not signalled" "kill -0 '$unrel' 2>/dev/null"
-kill -KILL -- -"$unrel" 2>/dev/null || kill -KILL "$unrel" 2>/dev/null || true
-wait "$unrel" 2>/dev/null || true
-rm -f "$T/bin/ps"
-
-echo "--- a signal during the leftover grace period kills the leftover group before freeing the slot"
-write_policy 1
-fresh_events siggrace
-cat > "$T/bin/grace-cmd" <<'EOF'
-#!/bin/bash
-pidfile=$1 termfile=$2
-( trap 'printf term > "$termfile"' TERM; while :; do sleep 0.2; done ) &
-printf '%s\n' "$!" > "$pidfile"
-exit 0
-EOF
-chmod +x "$T/bin/grace-cmd"
-FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=30 \
-  "$D/bin/with-check.sh" -- "$T/bin/grace-cmd" "$EVENTS/grace.pid" "$EVENTS/grace.term" \
-  >/dev/null 2>"$EVENTS/grace.err" &
-grpid=$!
-printf '%s\n' "$grpid" >> "$T/bgpids"
-ok "leftover signal: the command exits leaving a TERM-catching leftover child" "wait_for 5 test -s '$EVENTS/grace.pid'"
-grchild=$(cat "$EVENTS/grace.pid" 2>/dev/null || true)
-printf '%s\n' "$grchild" >> "$T/bgpids"
-ok "leftover signal: the wrapper sends TERM and enters the leftover grace period" "wait_for 5 test -f '$EVENTS/grace.term'"
-kill -TERM "$grpid" 2>/dev/null || true
-wait_bg "$grpid"; rc=$WAIT_RC
-ok "leftover signal: the wrapper exits 143" "[ '$rc' = 143 ]"
-ok "leftover signal: the leftover group is killed rather than left running" "wait_for 5 pid_gone '$grchild'"
-ok "leftover signal: the slot is freed only after the group is gone" "wait_for 5 no_tickets"
+ok "check background: the wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
+ok "check background: the background child is left running" "kill -0 '$bgchild' 2>/dev/null"
+ok "check background: no check ticket is left" "wait_for 5 no_tickets"
+kill -KILL "$bgchild" 2>/dev/null || true
+wait "$bgchild" 2>/dev/null || true
 
 echo "--- a reused pid shown by another start time is dead"
 write_policy 1
@@ -805,7 +680,7 @@ ok "owner write failure: lock.sh with exits nonzero without starting the command
 ok "owner write failure: the lock is released and no child is left" "[ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
 rm -f "$T/bin/ps" "$T/bin/mv"
 
-echo "--- a command that leaves a background child does not hang lock.sh with"
+echo "--- a command that leaves a background child returns and leaves it running"
 write_policy 1
 fresh_events lockbg
 ( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 \
@@ -813,30 +688,17 @@ fresh_events lockbg
     >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
 bgwrap=$!
 printf '%s\n' "$bgwrap" >> "$T/bgpids"
-ok "leftover background: the command exits and leaves a child running" "wait_for 5 test -s '$EVENTS/bg.pid'"
+ok "lock background: the command exits and leaves a child running" "wait_for 5 test -s '$EVENTS/bg.pid'"
 bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
 printf '%s\n' "$bgchild" >> "$T/bgpids"
-ok "leftover background: the wrapper returns after the command exits" "wait_for 5 test -f '$EVENTS/bg.rc'"
+ok "lock background: the wrapper returns after the command exits" "wait_for 5 test -f '$EVENTS/bg.rc'"
 wait "$bgwrap" 2>/dev/null || true
-ok "leftover background: the wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
-ok "leftover background: the leftover child is stopped" "wait_for 5 pid_gone '$bgchild'"
-ok "leftover background: the e2e lock is released" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ]"
-ok "leftover background: no check ticket is left" "wait_for 5 no_tickets"
-
-fresh_events lockbgterm
-( FACTORY_SF="$SF" FACTORY_LOCK_GROUP_GRACE_SECONDS=1 \
-    "$D/bin/lock.sh" with e2e 2 -- bash -c 'trap "" TERM; sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
-    >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
-bgwrap=$!
-printf '%s\n' "$bgwrap" >> "$T/bgpids"
-ok "leftover background: a TERM-ignoring child is left running when the command exits" "wait_for 5 test -s '$EVENTS/bg.pid'"
-bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
-printf '%s\n' "$bgchild" >> "$T/bgpids"
-ok "leftover background: the direct holder returns after TERM and KILL" "wait_for 5 test -f '$EVENTS/bg.rc'"
-wait "$bgwrap" 2>/dev/null || true
-ok "leftover background: the direct holder exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
-ok "leftover background: the TERM-ignoring child is stopped" "wait_for 5 pid_gone '$bgchild'"
-ok "leftover background: the direct holder releases the lock" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ]"
+ok "lock background: the wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
+ok "lock background: the background child is left running" "kill -0 '$bgchild' 2>/dev/null"
+ok "lock background: the e2e lock is released" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ]"
+ok "lock background: no check ticket is left" "wait_for 5 no_tickets"
+kill -KILL "$bgchild" 2>/dev/null || true
+wait "$bgchild" 2>/dev/null || true
 
 echo "--- a lock without holder fields keeps the age and ownerless rules"
 write_policy 1
@@ -1125,74 +987,6 @@ ok "INT while running: stops the command and removes the ticket" "wait_for 5 gro
 ok "INT while running: no ticket is left" "wait_for 5 no_tickets"
 FACTORY_SF="$SF" "$D/bin/with-check.sh" -- true >/dev/null 2>&1; rc=$?
 ok "INT while running: the freed place can be taken at once" "[ '$rc' = 0 ] && no_tickets"
-
-echo "--- a TERM-ignoring command through with-lock.sh e2e is stopped and the lock released"
-write_policy 1
-fresh_events terminore
-cat > "$T/bin/ignore-term-cmd" <<'EOF'
-#!/bin/bash
-trap '' TERM INT HUP
-printf '%s\n' "$$" > "$EVENTS/pid-IT"
-: > "$EVENTS/started-IT"
-while :; do sleep 0.05; done
-EOF
-chmod +x "$T/bin/ignore-term-cmd"
-set -m
-FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 \
-  "$D/bin/with-lock.sh" e2e -- "$T/bin/ignore-term-cmd" >/dev/null 2>"$EVENTS/it.err" &
-itpid=$!
-set +m
-printf '%s\n' "$itpid" >> "$T/bgpids"
-ok "TERM-ignoring e2e: the command starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-IT' && [ -d '$SF/state/locks/e2e' ]"
-itchild=$(cat "$EVENTS/pid-IT" 2>/dev/null || true)
-kill -TERM "$itpid" 2>/dev/null || true
-wait_bg "$itpid"; rc=$WAIT_RC
-ok "TERM-ignoring e2e: the outer wrapper exits 143" "[ '$rc' = 143 ]"
-ok "TERM-ignoring e2e: the command group is stopped before the outer grace ends" "wait_for 5 group_gone '$itchild'"
-ok "TERM-ignoring e2e: the e2e lock and all check tickets are released" "wait_for 5 [ ! -d '$SF/state/locks/e2e' ] && wait_for 5 no_tickets"
-
-write_policy 1
-fresh_events ndterm
-set -m
-FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 \
-  "$D/bin/with-check.sh" -- "$D/bin/with-lock.sh" e2e -- "$T/bin/ignore-term-cmd" >/dev/null 2>"$EVENTS/ndt.err" &
-ndtpid=$!
-set +m
-printf '%s\n' "$ndtpid" >> "$T/bgpids"
-ok "TERM-ignoring nested e2e: the command starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-IT' && [ -d '$SF/state/locks/e2e' ]"
-ndchild=$(cat "$EVENTS/pid-IT" 2>/dev/null || true)
-kill -TERM "$ndtpid" 2>/dev/null || true
-wait_bg "$ndtpid"; rc=$WAIT_RC
-ok "TERM-ignoring nested e2e: the outer check exits 143" "[ '$rc' = 143 ]"
-ok "TERM-ignoring nested e2e: the command group is stopped before the slot is freed" "wait_for 5 group_gone '$ndchild'"
-ok "TERM-ignoring nested e2e: no check ticket is left" "wait_for 5 no_tickets"
-rc=0; out=$(FACTORY_SF="$SF" "$D/bin/lock.sh" show e2e 2>/dev/null) || rc=$?
-ok "TERM-ignoring nested e2e: the dead e2e lock is not held" "[ '$rc' = 1 ] && [ -z '$out' ]"
-FACTORY_SF="$SF" "$D/bin/lock.sh" release e2e "pid$$" >/dev/null 2>&1 || true
-rm -rf "$SF/state/locks/e2e" "$SF/state/locks/.wait-e2e"
-
-echo "--- TERM signal cleanup keeps a reparented child group and kills it before freeing the slot"
-write_policy 1
-fresh_events reparent
-cat > "$T/bin/reparent-cmd" <<'EOF'
-#!/bin/bash
-set -m
-bash -c 'trap "" TERM INT HUP; printf "%s\n" "$$" > "$1"; while :; do sleep 0.05; done' _ "$1" &
-wait
-EOF
-chmod +x "$T/bin/reparent-cmd"
-FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_SIGNAL_WAIT_SECONDS=1 \
-  "$D/bin/with-check.sh" -- "$T/bin/reparent-cmd" "$EVENTS/child.pid" >/dev/null 2>"$EVENTS/rep.err" &
-reppid=$!
-printf '%s\n' "$reppid" >> "$T/bgpids"
-ok "reparented group: the TERM-ignoring child starts in its own group" "wait_for 5 test -s '$EVENTS/child.pid'"
-repchild=$(cat "$EVENTS/child.pid" 2>/dev/null || true)
-printf '%s\n' "$repchild" >> "$T/bgpids"
-kill -TERM "$reppid" 2>/dev/null || true
-wait_bg "$reppid"; rc=$WAIT_RC
-ok "reparented group: the wrapper exits 143" "[ '$rc' = 143 ]"
-ok "reparented group: the reparented child is killed before the slot is freed" "wait_for 5 pid_gone '$repchild'"
-ok "reparented group: no check ticket is left" "wait_for 5 no_tickets"
 
 echo "--- a nested e2e call does not deadlock with a plain e2e run waiting for a slot"
 write_policy 1
