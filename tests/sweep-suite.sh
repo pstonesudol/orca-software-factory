@@ -111,6 +111,23 @@ ok "missing jq respects the failure repeat window after the offer cooldown" "[ $
 jq --arg t "$(old_iso 61)" '.acknowledgedAt=$t | .ackedAt=$t' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
 run_nojq health
 ok "missing jq offers the failure again after the repeat window" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq.out'"
+reset_status; mkdir -p "$SF/state/sweeps/health"
+NOW_ISO=$(date -u +%FT%TZ)
+jq -n --arg t "$NOW_ISO" '{id:"decision-old",outcome:"decision",fingerprint:"abc",acknowledgedAt:$t,ackedAt:$t}' > "$SF/state/sweeps/health/ack.json"
+jq -n '{id:"decision-new",kind:"health",outcome:"decision",decisions:["handoff ENG-7 disp-7 settled"],decision_lines:["handoff ENG-7 disp-7 settled"],decisionLines:["handoff ENG-7 disp-7 settled"],failures:[],outputs:[],seconds:1,claimed:0,started:0,startedAt:"2026-01-01T00:00:00Z",finishedAt:"2026-01-01T00:00:00Z"}' > "$SF/state/sweeps/health/report.json"
+run_nojq health
+ok "a recent decision acknowledgement does not suppress the missing-jq failure or delete a newer pending report" "[ $rc = 0 ] && grep -q 'decision-new' '$T/nojq.out' && grep -q 'handoff ENG-7 disp-7 settled' '$T/nojq.out' && jq -e '.id==\"decision-new\" and .outcome==\"decision\"' '$SF/state/sweeps/health/report.json' >/dev/null"
+reset_status; mkdir -p "$SF/state/sweeps/health"
+NOW_ISO=$(date -u +%FT%TZ)
+jq -n --arg t "$NOW_ISO" '{id:"decision-only",outcome:"decision",fingerprint:"abc",acknowledgedAt:$t,ackedAt:$t}' > "$SF/state/sweeps/health/ack.json"
+run_nojq health
+ok "a recent decision acknowledgement alone never suppresses the missing-jq failure" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq.out' && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"sweep\")]|length)==1' '$SF/state/sweeps/health/report.json' >/dev/null"
+reset_status; mkdir -p "$SF/state/sweeps/health"
+NOW_ISO=$(date -u +%FT%TZ)
+jq -n '{id:"failure-old",kind:"health",outcome:"failure",decisions:[],failures:[{script:"recover.sh",exitCode:3,lines:["boom"]}],outputs:[],startedAt:"2026-01-01T00:00:00Z",finishedAt:"2026-01-01T00:00:00Z"}' > "$SF/state/sweeps/health/report.json"
+jq -n --arg t "$NOW_ISO" '{id:"failure-old",outcome:"failure",fingerprint:"def",acknowledgedAt:$t,ackedAt:$t}' > "$SF/state/sweeps/health/ack.json"
+run_nojq health
+ok "a recent acknowledgement of another failure does not suppress or hide the missing-jq failure" "[ $rc = 0 ] && grep -q 'jq not found' '$T/nojq.out' && jq -e '.id!=\"failure-old\" and .outcome==\"failure\" and ([.failures[]|select(.script==\"sweep\")]|length)==1' '$SF/state/sweeps/health/report.json' >/dev/null"
 jq '.enabled=false' "$P" > "$T/p" && mv "$T/p" "$P"
 reset_status
 run_nojq health

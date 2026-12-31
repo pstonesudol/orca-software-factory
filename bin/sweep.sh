@@ -588,6 +588,15 @@ plain_ack_time() { # DIR
   [ -f "$1/ack.json" ] || return 1
   command -p sed -n 's/.*"acknowledgedAt"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/ack.json" 2>/dev/null | command -p head -n 1
 }
+plain_ack_outcome() { # DIR
+  [ -f "$1/ack.json" ] || return 1
+  command -p sed -n 's/.*"outcome"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/ack.json" 2>/dev/null | command -p head -n 1
+}
+plain_report_is_missing_jq_failure() { # FILE
+  command -p grep -q '"outcome"[[:space:]]*:[[:space:]]*"failure"' "$1" 2>/dev/null &&
+    command -p grep -q '"script"[[:space:]]*:[[:space:]]*"sweep"' "$1" 2>/dev/null &&
+    command -p grep -q 'jq not found' "$1" 2>/dev/null
+}
 plain_iso_epoch() { # ISO8601Z
   command -p date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
   command -p date -u -d "$1" +%s 2>/dev/null
@@ -607,11 +616,19 @@ stamp_plain_offered() { # REPORT_JSON ISO
   return 1
 }
 offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppressed
-  local dir=$1 kind=$2 script=$3 code=$4 msg=$5 report="$1/report.json" offerf="$1/plain-offered" now last offered_at ack_at ack_ep rid aid
+  local dir=$1 kind=$2 script=$3 code=$4 msg=$5 report="$1/report.json" offerf="$1/plain-offered" now last offered_at ack_at ack_ep rid aid ack_outcome
   command -p mkdir -p "$dir" 2>/dev/null || return 1
   now=$(command -p date -u +%s)
+  rid=""
+  if [ -f "$report" ]; then rid=$(plain_report_id "$report" 2>/dev/null || true); fi
+  aid=$(plain_ack_id "$dir" 2>/dev/null || true)
+  ack_outcome=$(plain_ack_outcome "$dir" 2>/dev/null || true)
   ack_at=$(plain_ack_time "$dir" 2>/dev/null || true)
-  if [ -n "$ack_at" ]; then
+  # The failure repeat window only applies to an acknowledgement of this exact missing-jq failure
+  # report. A decision acknowledgement, another failure, or an ack for an older report never hides
+  # a newer unacknowledged report.
+  if [ -n "$ack_at" ] && [ "$ack_outcome" = failure ] && [ -n "$rid" ] && [ "$rid" = "$aid" ] \
+    && plain_report_is_missing_jq_failure "$report"; then
     ack_ep=$(plain_iso_epoch "$ack_at" 2>/dev/null) || ack_ep=0
     if [ "$ack_ep" -gt 0 ] && [ $(( now - ack_ep )) -lt "$REPEAT_FAILURE" ]; then
       command -p rm -f "$report" "$dir/report.md" 2>/dev/null || true
@@ -619,8 +636,6 @@ offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppresse
     fi
   fi
   if [ -f "$report" ]; then
-    rid=$(plain_report_id "$report" 2>/dev/null || true)
-    aid=$(plain_ack_id "$dir" 2>/dev/null || true)
     if [ -n "$rid" ] && [ "$rid" != "$aid" ]; then
       last=0
       offered_at=$(plain_offered_time "$report" 2>/dev/null || true)
