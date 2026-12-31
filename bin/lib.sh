@@ -1651,6 +1651,84 @@ record_round_start() { # KEY STAGE DISPATCH
     return 1
   fi
 }
+# round_start_record_update WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR: print the journal update JSON
+# for a started review round, shared by bin/remediate.sh and bin/review-stage.sh.
+round_start_record_update() { # WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR
+  local write_clash=${1:-0} disp=${2:-} head=${3:-} pr=${4:-}
+  if [ "$write_clash" = 1 ]; then
+    if [ -n "$disp" ]; then
+      jq -nc --arg disp "$disp" --arg sh "$head" --arg spr "$pr" '
+        {set: ({lastFixRoundKind:"clash", lastFixRoundDispatch:$disp}
+               + (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end)),
+         del: ["clashCountedHead"]}'
+    else
+      jq -nc --arg sh "$head" --arg spr "$pr" '
+        {set: ({lastFixRoundKind:"clash"}
+               + (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end)),
+         del: ["clashCountedHead", "lastFixRoundDispatch"]}'
+    fi
+  else
+    jq -nc --arg sh "$head" --arg spr "$pr" '
+      {set: (if $sh != "" then {staleReviewStartedHead:$sh, staleReviewStartedPr:$spr} else {} end),
+       del: ["clashCountedHead"]}'
+  fi
+}
+# apply_round_start_record KEY [WRITE_CLASH] [FIX_DISPATCH] [REVIEW_HEAD] [PR]: the caller holds the
+# per-ticket claim lock. Spends clashCountedHead once the review really started, records the head the
+# review started for, and for a clash round keeps the clash kind and its dispatch on the claim.
+apply_round_start_record() { # KEY [WRITE_CLASH] [FIX_DISPATCH] [REVIEW_HEAD] [PR]
+  local k=$1 write_clash=${2:-0} disp=${3:-} head=${4:-} pr=${5:-} f
+  f="$(claim_dir "$k")/state.json"
+  [ -f "$f" ] || return 1
+  if [ "$write_clash" = 1 ]; then
+    jq --arg disp "$disp" --arg sh "$head" --arg spr "$pr" '
+      del(.clashCountedHead)
+      | .lastFixRoundKind="clash"
+      | (if $disp != "" then .lastFixRoundDispatch=$disp else del(.lastFixRoundDispatch) end)
+      | (if $sh != "" then .staleReviewStartedHead=$sh | .staleReviewStartedPr=(if $spr != "" then $spr else null end) else . end)
+    ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+  else
+    jq --arg sh "$head" --arg spr "$pr" '
+      del(.clashCountedHead)
+      | (if $sh != "" then .staleReviewStartedHead=$sh | .staleReviewStartedPr=(if $spr != "" then $spr else null end) else . end)
+    ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+  fi
+}
+# set_round_start_pending KEY WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR: the caller holds the claim lock.
+# Records the round start a session must apply after it starts a review-stage request, so a
+# script-started bot review request leaves the same record as an in-sweep call.
+set_round_start_pending() { # KEY WRITE_CLASH FIX_DISPATCH REVIEW_HEAD PR
+  local k=$1 write_clash=${2:-0} disp=${3:-} head=${4:-} pr=${5:-} f at
+  f="$(claim_dir "$k")/state.json"
+  [ -f "$f" ] || return 1
+  at=$(date -u +%FT%TZ)
+  jq --arg wc "$write_clash" --arg disp "$disp" --arg sh "$head" --arg spr "$pr" --arg at "$at" '
+    .roundStartPending = {
+      head: $sh,
+      pr: $spr,
+      writeClash: ($wc == "1"),
+      clashDispatch: $disp,
+      at: $at
+    }
+  ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+}
+# apply_pending_round_start_record KEY PR ACTUAL_HEAD: the caller holds the claim lock. Applies the
+# pending round start record when this review start matches its head and pull request, and drops it
+# when the head moved or the record belongs to another pull request, leaving the clash proof untouched.
+apply_pending_round_start_record() { # KEY PR ACTUAL_HEAD
+  local k=$1 pr=$2 head=$3 f phead ppr pwc pdisp
+  f="$(claim_dir "$k")/state.json"
+  [ -f "$f" ] || return 0
+  jq -e '(.roundStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
+  phead=$(jq -r '.roundStartPending.head // empty' "$f" 2>/dev/null) || phead=""
+  ppr=$(jq -r '.roundStartPending.pr // empty' "$f" 2>/dev/null) || ppr=""
+  pwc=$(jq -r 'if .roundStartPending.writeClash == true then "1" else "0" end' "$f" 2>/dev/null) || pwc=0
+  pdisp=$(jq -r '.roundStartPending.clashDispatch // empty' "$f" 2>/dev/null) || pdisp=""
+  if [ -n "$phead" ] && [ "$phead" = "$head" ] && { [ -z "$ppr" ] || [ "$ppr" = "$pr" ]; }; then
+    apply_round_start_record "$k" "$pwc" "$pdisp" "$phead" "$pr" || return 1
+  fi
+  jq 'del(.roundStartPending)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+}
 # root_cause_note_valid FILE: 0 when FILE is readable and has non-blank text under both
 # "## Root cause" and "## Changed approach".
 root_cause_note_valid() { # FILE

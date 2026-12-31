@@ -2146,6 +2146,33 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(FACTORY_SCRIPT_START=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
 ok "bot route script start: leaves the bot review request to a session instead of starting it from the health sweep" "[ $rc = 0 ] && ! grep -q 'review-stage.sh args' '$STUB_LOG' && grep -q '^bot-review ENG-1 PR 5 project=Test App: ' '$T/log/out' && grep -q 'bot review left to a session because a script-started request would lose its reply' '$SFT/logs/factory.jsonl' && jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
 cp "$T/review-stage.sh.real" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+
+echo "--- DEV-816 F36: a script-started bot review request applies the round start record when the session starts the review"
+claim fix 3
+jq '.clashRounds=1 | .dispatchId="disp-hand" | .dispatchStage="fix" | .reviewApproved=false |
+    .clashCountedHead="oldhead" | .staleReviewPending=true | .pendingStaleReviewHead="def456" |
+    .pendingStaleReviewPr="5"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(FACTORY_SCRIPT_START=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F36 setup: script-started hand clash bot review request reaches a session with a pending round start record" "[ $rc = 0 ] && grep -q '^bot-review ENG-1 PR 5 project=Test App: ' '$T/log/out' && jq -e '.stage==\"fix\" and .roundStartPending.head==\"def456\" and .roundStartPending.pr==\"5\" and .roundStartPending.writeClash==true and .roundStartPending.clashDispatch==\"disp-hand\" and .clashCountedHead==\"oldhead\" and .staleReviewPending==true' '$F' >/dev/null"
+reset_env
+GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SFT/bin/review-stage.sh" start ENG-1 5 > "$T/log/f36-review-start" 2>&1; rrc=$?
+ok "F36: the session's real review-stage.sh start applies the round start record and spends clashCountedHead" "[ $rrc = 0 ] && jq -e '.stage==\"review\" and .reviewRoute==\"bot\" and .botHead==\"def456\" and .staleReviewStartedHead==\"def456\" and .staleReviewStartedPr==\"5\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not) and (has(\"roundStartPending\")|not)' '$F' >/dev/null"
+jq '.botSentAt="2020-01-01T00:00:00Z"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F36: a later sweep past botReplyTimeoutMinutes sees the review for this head running, asks no owner and adds no needs-human" "[ $rc = 0 ] && grep -q 'review for head def456 is running' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.attempts==3 and (.ownerAskedAt // null)==null and .needsHuman != true' '$F' >/dev/null"
+
+# A later hand-started fix on the same head must not be counted as another clash round now that the proof is spent.
+jq '.stage="fix" | .dispatchStage="fix" | .dispatchId="disp-later" | .reviewApproved=false |
+    del(.reviewRoute, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt, .lastFixRoundKind, .lastFixRoundDispatch,
+        .staleReviewPending, .staleReviewStartedHead, .staleReviewStartedPr, .roundStartPending)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F36: a later hand fix is not counted as a clash round once the proof was spent by the started bot review" "[ $rc = 0 ] && grep -q 'orca linear comment add ENG-1' '$STUB_LOG' && grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1 and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && ! grep -q 'moved ENG-1 to stage review' '$T/log/out'"
+cp "$T/review-stage.sh.real" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
 jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
