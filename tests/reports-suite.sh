@@ -808,6 +808,35 @@ run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
 ok "a broken state file gives slowReports unavailable and keeps the quick reports ok" "jq -e '.slowReports == \"unavailable\" and .reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
 cp "$T/good-state-before.json" "$GOOD/state/reports/state.json"
 
+echo "--- 7c. history query cost with 400 days and seven repositories"
+H400="$T/history400"
+mkdir -p "$H400/state/reports"
+jq -n '{repositories: {"Acme Storefront": {github: "acme/storefront", slug: "storefront"}}}' > "$H400/intake-policy.json"
+jq -n --arg today "$(date -u +%Y-%m-%d)" '
+  (($today + "T00:00:00Z") | fromdateiso8601) as $e
+  | {
+      schemaVersion: 1, note: "x",
+      factory: [range(0;400) as $i | (($e - (399 - $i) * 86400) | strftime("%Y-%m-%d")) as $d | {
+        day: $d,
+        tokens: {freshInput:1, cacheWrite:1, cacheRead:1, output:1, total:4},
+        cost: {totalUsd:1, perMergedPullRequestUsd:1, unpricedTokens:0},
+        conversationSize: {limit:200000, workers:{measured:1,overLimit:0,notMeasured:0,largest:10}, leads:{measured:1,overLimit:0,notMeasured:0,largest:10}}
+      }],
+      repositories: [range(0;400) as $i | (($e - (399 - $i) * 86400) | strftime("%Y-%m-%d")) as $d | range(0;7) as $r | {
+        day: $d, project: ("Project " + ($r | tostring)), repository: ("repo" + ($r | tostring)),
+        mergeTimes: {sampled:1, truncated:false, updatesFromMain:{mean:1,max:1}, ciRuns:{mean:1},
+          runnerQueueWaitSeconds:{mean:1,median:1,slowestTenth:1}, approvals:{kept:1,cancelled:0},
+          openToMergeSeconds:{median:1,slowestTenth:1}, approvalToMergeSeconds:{median:1,slowestTenth:1}}
+      }]
+    }
+' > "$H400/state/reports/history.json"
+start_ms=$(_now_ms)
+run_dir "$REPORTS" "$H400" "$GOOD_LOG" "$GOOD_SCORES" 30
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "400 days of history with seven repositories answers within 10 seconds" "[ $RC = 0 ] && [ \$elapsed_ms -le 10000 ]"
+ok "400 days of history with seven repositories keeps slow reports and 30 day rows" "jq -e '(.slowReports | type) == \"object\" and (.history.factory | length) == 30 and (.history.repositories | length) == 210 and ([.history.repositories[] | select(.missing == true)] | length) == 0 and (.history.repositories[-1].mergeTimes.sampled == 1)' '$T/out.json' >/dev/null 2>&1"
+
 echo "--- 8. read only"
 : > "$STUB_LOG"
 mkdir -p "$T/tmpempty"

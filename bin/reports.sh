@@ -584,8 +584,8 @@ if [ "$SLOW_MS" -gt 0 ]; then
          repository:(($row.repository // null) | clean_name($home))};
     def day_list($days; $today_ep):
       [range(0; $days) as $i | (($today_ep - (($days - 1 - $i) * 86400)) | strftime("%Y-%m-%d"))];
-    def factory_entry($hf; $day):
-      ([$hf[]? | select(type == "object" and .day == $day)] | last // null) as $e
+    def factory_entry($hf_index; $day):
+      ($hf_index[$day] // null) as $e
       | if $e != null and ($e|type) == "object" then
           {day:$day, missing:false,
            tokens:($e.tokens // null),
@@ -629,19 +629,23 @@ if [ "$SLOW_MS" -gt 0 ]; then
           end),
         history:(
           (($now_epoch | floor | todateiso8601 | split("T")[0]) + "T00:00:00Z" | fromdateiso8601) as $today_ep
-          | ($hist.factory // []) as $hf
-          | ($hist.repositories // []) as $hr
+          | day_list($days; $today_ep) as $days_list
+          | (reduce $days_list[] as $d ({}; .[$d] = true)) as $wanted_days
+          | ([$hist.factory[]? | select(type == "object" and (.day|type) == "string" and ($wanted_days[.day] // false))]
+             | reduce .[] as $e ({}; .[$e.day] = $e)) as $hf_index
+          | ([$hist.repositories[]? | select(type == "object" and (.day|type) == "string" and (.repository|type) == "string" and ($wanted_days[.day] // false))]
+             | reduce .[] as $e ({}; .[$e.day][$e.repository] = $e)) as $hr_index
           | (if ($st|type) == "object" then ($st.reports.mergeTimes.repositories // []) else [] end) as $sr
           | ([
-               ($hr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository}),
+               ($hist.repositories[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository}),
                ($sr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository})
              ] | sort_by([.repository, (.project // "")]) | unique_by(.repository)) as $repos
           | {
-              factory:[ day_list($days; $today_ep)[] as $day | factory_entry($hf; $day) ],
+              factory:[ $days_list[] as $day | factory_entry($hf_index; $day) ],
               repositories:[
-                day_list($days; $today_ep)[] as $day
+                $days_list[] as $day
                 | $repos[] as $repo
-                | ([$hr[]? | select(type == "object" and .day == $day and .repository == $repo.repository)] | last // null) as $e
+                | ($hr_index[$day][$repo.repository] // null) as $e
                 | if $e != null and ($e|type) == "object" then
                     {day:$day,
                      project:(($e.project // $repo.project // null) | clean_name($home)),
