@@ -133,4 +133,139 @@ NFJ=$(FACTORY_LOG="$T/nofix.jsonl" "$D/bin/worker-report.sh" --json)
 ok "no fix rounds shows zero fix rounds, all five zero causes and hides not recorded" "printf '%s\n' \"\$NF\" | grep -q '^fix rounds: 0$' && printf '%s\n' \"\$NF\" | grep -q '^  failed check: 0$' && printf '%s\n' \"\$NF\" | grep -q '^  unknown: 0$' && ! printf '%s\n' \"\$NF\" | grep -q 'not recorded'"
 ok "no fix rounds json still carries all five cause keys as zero" "printf '%s\n' \"\$NFJ\" | jq -e '.fix_rounds.total==0 and .fix_rounds.not_recorded==0 and (.fix_rounds.by_cause=={failed_check:0,review_finding:0,conflict:0,restart:0,unknown:0})' >/dev/null"
 
+echo "--- DEV-824: estimated cost, unpriced models, tickets and assumptions"
+c_user_dispatch() { # FILE SESSION TS CWD DISPATCH
+  jq -cn --arg s "$2" --arg t "$3" --arg c "$4" --arg d "$5" \
+    '{type:"user",sessionId:$s,timestamp:$t,cwd:$c,message:{role:"user",content:[{type:"text",text:("You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\n--dispatch-id " + $d + " --type worker_done")}]}}' >> "$1"
+}
+c_assistant() { # FILE SESSION TS CWD MID MODEL IN CW CR OUT
+  jq -cn --arg s "$2" --arg t "$3" --arg c "$4" --arg mid "$5" --arg m "$6" \
+    --argjson i "$7" --argjson cw "$8" --argjson cr "$9" --argjson o "${10}" \
+    '{type:"assistant",sessionId:$s,timestamp:$t,cwd:$c,message:{id:$mid,model:$m,usage:{input_tokens:$i,cache_creation_input_tokens:$cw,cache_read_input_tokens:$cr,output_tokens:$o}}}' >> "$1"
+}
+c_assistant_split() { # FILE SESSION TS CWD MID MODEL IN W5 W1 CR OUT
+  jq -cn --arg s "$2" --arg t "$3" --arg c "$4" --arg mid "$5" --arg m "$6" \
+    --argjson i "$7" --argjson w5 "$8" --argjson w1 "$9" --argjson cr "${10}" --argjson o "${11}" \
+    '{type:"assistant",sessionId:$s,timestamp:$t,cwd:$c,message:{id:$mid,model:$m,usage:{input_tokens:$i,cache_creation_input_tokens:($w5+$w1),cache_creation:{ephemeral_5m_input_tokens:$w5,ephemeral_1h_input_tokens:$w1},cache_read_input_tokens:$cr,output_tokens:$o}}}' >> "$1"
+}
+c_init_db() { # DB
+  sqlite3 "$1" "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, model TEXT); CREATE TABLE session_message (session_id TEXT, type TEXT, time_created INTEGER, data TEXT);"
+}
+CWS="/Users/test/orca/workspaces/repo/dev-1"
+CLEAD="/Users/test/.orca/bots/factory-lead-2"
+
+# Cost fixture A: merged priced usage, Factory Lead usage, and priced and unpriced unmatched usage.
+CDIR="$T/cost-claude"; CDB="$T/cost.db"; CLOG="$T/cost-log.jsonl"
+mkdir -p "$CDIR"; c_init_db "$CDB"
+CNOW=$(date -u +%FT%TZ)
+c_user_dispatch "$CDIR/s1.jsonl" s1 "$CNOW" "$CWS" ctx_c1
+c_assistant_split "$CDIR/s1.jsonl" s1 "$CNOW" "$CWS" m1 claude-sonnet-5 1000000 1000000 1000000 1000000 1000000
+c_assistant "$CDIR/s2.jsonl" s2 "$CNOW" "$CLEAD" m2 claude-opus-5-6 500000 0 0 0
+c_assistant "$CDIR/s3.jsonl" s3 "$CNOW" "$CWS" m3 claude-haiku-5-5 1000 0 0 0
+c_assistant "$CDIR/s4.jsonl" s4 "$CNOW" "$CWS" m4 claude-sonnet-5 500000 0 0 0
+{
+  echo '{"time":"'$CNOW'","issue":"DEV-824","stage":"dev","event":"worker_start","model":"m1","dispatch":"ctx_c1"}'
+  echo '{"time":"'$CNOW'","issue":"DEV-824","stage":"finish","event":"merged","pr":7}'
+} > "$CLOG"
+# shellcheck disable=SC2034 # CA is read inside eval
+CA=$(FACTORY_LOG="$CLOG" FACTORY_USAGE_CLAUDE_DIR="$CDIR" FACTORY_USAGE_OPENCODE_DB="$CDB" "$D/bin/worker-report.sh" 2>&1)
+# shellcheck disable=SC2034 # CAJ is read inside eval
+CAJ=$(FACTORY_LOG="$CLOG" FACTORY_USAGE_CLAUDE_DIR="$CDIR" FACTORY_USAGE_OPENCODE_DB="$CDB" "$D/bin/worker-report.sh" --json)
+ok "estimate label prints the price date and both source links" "printf '%s\n' \"\$CA\" | grep -q '^estimated cost at list price in USD, may differ from the real bill (prices from 2026-12-29)\$' && printf '%s\n' \"\$CA\" | grep -q '^price source: https://platform.claude.com/docs/en/about-claude/pricing\$' && printf '%s\n' \"\$CA\" | grep -q '^price source: https://models.dev\$'"
+ok "cost per merged pull request prints two decimals and the stage and model line" "printf '%s\n' \"\$CA\" | grep -q '^estimated cost per merged pull request: \$21.70 plus 1000 unpriced tokens\$' && printf '%s\n' \"\$CA\" | grep -q '^  dev claude-sonnet-5: \$18.70\$'"
+ok "Factory Lead and unmatched costs print by model" "printf '%s\n' \"\$CA\" | grep -q '^estimated cost per merged pull request Factory Lead: \$2.00\$' && printf '%s\n' \"\$CA\" | grep -q '^  claude-opus-5-6: \$2.00\$' && printf '%s\n' \"\$CA\" | grep -q '^estimated cost per merged pull request unmatched: \$1.00 plus 1000 unpriced tokens\$' && printf '%s\n' \"\$CA\" | grep -q '^  claude-sonnet-5: \$1.00\$'"
+ok "unpriced model is listed with its reason and no dollar zero" "printf '%s\n' \"\$CA\" | grep -q '^  claude-haiku-5-5: 1000 tokens, no rate or source was supplied; prompts over 100,000 tokens cost more, so it must be priced per request\$' && printf '%s\n' \"\$CA\" | grep -q '^  claude-haiku-5-5: unpriced (1000 tokens)\$' && ! printf '%s\n' \"\$CA\" | grep -q 'claude-haiku-5-5: \\\$0.00'"
+ok "ticket list prints the merged ticket with its pull request" "printf '%s\n' \"\$CA\" | grep -q '^ten most expensive merged tickets (estimate):\$' && printf '%s\n' \"\$CA\" | grep -q '^  1. DEV-824: \$18.70, PR 7\$'"
+ok "cost assumptions are always shown" "printf '%s\n' \"\$CA\" | grep -q '^cost assumptions:\$' && printf '%s\n' \"\$CA\" | grep -q 'cache writes of unknown type (all OpenCode usage, and Claude records without the 5 minute and 1 hour counts) are counted at the model.s normal input price, with 0 affected tokens' && printf '%s\n' \"\$CA\" | grep -q 'DeepSeek V4.1 Flash cache writes are counted at its input price, 0.15 USD per million tokens' && printf '%s\n' \"\$CA\" | grep -q 'Haiku 5.5 is unpriced, and prompts over 100,000 tokens cost more, so it needs a price per request' && printf '%s\n' \"\$CA\" | grep -q 'standard speed prices are used, and fast mode or other price changes are not included'"
+ok "json carries the same estimated cost totals" "printf '%s\n' \"\$CAJ\" | jq -e '.usage.cost.totals.all.usd == 21.7 and .usage.cost.totals.all.unpriced_tokens == 1000 and .usage.cost.per_merged_pr.all.usd == 21.7' >/dev/null"
+ok "a partial source marks the estimate incomplete" "printf '%s\n' \"\$onemiss\" | grep -q '^estimated cost: incomplete\$' && printf '%s\n' \"\$onemiss\" | grep -q 'estimated cost at list price'"
+
+# Cost fixture B: two merged pull requests divide the cost and the ticket lists both.
+BDIR="$T/cost-div-claude"; BDB="$T/cost-div.db"; BLOG="$T/cost-div.jsonl"
+mkdir -p "$BDIR"; c_init_db "$BDB"
+c_user_dispatch "$BDIR/s1.jsonl" s1 "$CNOW" "$CWS" ctx_d1
+c_assistant "$BDIR/s1.jsonl" s1 "$CNOW" "$CWS" m1 claude-sonnet-5 1000000 0 0 0
+{
+  echo '{"time":"'$CNOW'","issue":"DEV-2","stage":"dev","event":"worker_start","model":"m1","dispatch":"ctx_d1"}'
+  echo '{"time":"'$CNOW'","issue":"DEV-2","stage":"finish","event":"merged","pr":8}'
+  echo '{"time":"'$CNOW'","issue":"DEV-2","stage":"finish","event":"merged","pr":9}'
+} > "$BLOG"
+# shellcheck disable=SC2034 # CB is read inside eval
+CB=$(FACTORY_LOG="$BLOG" FACTORY_USAGE_CLAUDE_DIR="$BDIR" FACTORY_USAGE_OPENCODE_DB="$BDB" "$D/bin/worker-report.sh" 2>&1)
+ok "cost is divided over two merged pull requests" "printf '%s\n' \"\$CB\" | grep -q '^estimated cost per merged pull request: \$1.00\$' && printf '%s\n' \"\$CB\" | grep -q '^  dev claude-sonnet-5: \$1.00\$'"
+ok "ticket list shows every pull request for a ticket" "printf '%s\n' \"\$CB\" | grep -q '^  1. DEV-2: \$2.00, PR 8,9\$'"
+
+# Cost fixture C: a value above zero that rounds to zero prints less than one cent.
+EDIR="$T/cost-small-claude"; EDB="$T/cost-small.db"; ELOG="$T/cost-small.jsonl"
+mkdir -p "$EDIR"; c_init_db "$EDB"
+c_user_dispatch "$EDIR/s1.jsonl" s1 "$CNOW" "$CWS" ctx_e1
+c_assistant "$EDIR/s1.jsonl" s1 "$CNOW" "$CWS" m1 claude-sonnet-5 1000 0 0 0
+{
+  echo '{"time":"'$CNOW'","issue":"DEV-3","stage":"dev","event":"worker_start","model":"m1","dispatch":"ctx_e1"}'
+  echo '{"time":"'$CNOW'","issue":"DEV-3","stage":"finish","event":"merged","pr":10}'
+} > "$ELOG"
+# shellcheck disable=SC2034 # CC is read inside eval
+CC=$(FACTORY_LOG="$ELOG" FACTORY_USAGE_CLAUDE_DIR="$EDIR" FACTORY_USAGE_OPENCODE_DB="$EDB" "$D/bin/worker-report.sh" 2>&1)
+ok "a tiny cost prints less than one cent" "printf '%s\n' \"\$CC\" | grep -q '^estimated cost per merged pull request: less than \$0.01\$' && printf '%s\n' \"\$CC\" | grep -q '^  1. DEV-3: less than \$0.01, PR 10\$'"
+ok "token lines print n/a with nothing merged" "printf '%s\n' \"\$NOMERGE\" | grep -q '^tokens per merged pull request: n/a'"
+ok "cost lines print n/a with nothing merged" "printf '%s\n' \"\$NOMERGE\" | grep -q '^estimated cost per merged pull request: n/a (no merged changes)\$' && printf '%s\n' \"\$NOMERGE\" | grep -q '^estimated cost per merged pull request by stage and model: n/a (no merged changes)\$'"
+
+# Cost fixture D: a partly unpriced ticket ranks below priced tickets and is marked unpriced.
+FDIR="$T/cost-mix-claude"; FDB="$T/cost-mix.db"; FLOG="$T/cost-mix.jsonl"
+mkdir -p "$FDIR"; c_init_db "$FDB"
+c_user_dispatch "$FDIR/s1.jsonl" s1 "$CNOW" "$CWS" ctx_f1
+c_assistant "$FDIR/s1.jsonl" s1 "$CNOW" "$CWS" m1 claude-sonnet-5 1000000 0 0 0
+c_user_dispatch "$FDIR/s2.jsonl" s2 "$CNOW" "$CWS" ctx_f2
+c_assistant "$FDIR/s2.jsonl" s2 "$CNOW" "$CWS" m2 claude-sonnet-5 100000000 0 0 0
+c_user_dispatch "$FDIR/s3.jsonl" s3 "$CNOW" "$CWS" ctx_f3
+c_assistant "$FDIR/s3.jsonl" s3 "$CNOW" "$CWS" m3 claude-haiku-5-5 1000 0 0 0
+{
+  echo '{"time":"'$CNOW'","issue":"DEV-301","stage":"dev","event":"worker_start","model":"m1","dispatch":"ctx_f1"}'
+  echo '{"time":"'$CNOW'","issue":"DEV-302","stage":"dev","event":"worker_start","model":"m2","dispatch":"ctx_f2"}'
+  echo '{"time":"'$CNOW'","issue":"DEV-302","stage":"dev","event":"worker_start","model":"m3","dispatch":"ctx_f3"}'
+  echo '{"time":"'$CNOW'","issue":"DEV-301","stage":"finish","event":"merged","pr":31}'
+  echo '{"time":"'$CNOW'","issue":"DEV-302","stage":"finish","event":"merged","pr":32}'
+} > "$FLOG"
+# shellcheck disable=SC2034 # CD is read inside eval
+CD=$(FACTORY_LOG="$FLOG" FACTORY_USAGE_CLAUDE_DIR="$FDIR" FACTORY_USAGE_OPENCODE_DB="$FDB" "$D/bin/worker-report.sh" 2>&1)
+ok "a partly unpriced ticket is marked and ranks below priced tickets" "printf '%s\n' \"\$CD\" | grep -q '^  1. DEV-301: \$2.00, PR 31\$' && printf '%s\n' \"\$CD\" | grep -q '^  2. DEV-302: \$200.00 plus 1000 unpriced tokens, PR 32\$'"
+
+# Cost fixture E: an unpriced ticket beyond the top ten is counted.
+GDIR="$T/cost-more-claude"; GDB="$T/cost-more.db"; GLOG="$T/cost-more.jsonl"
+mkdir -p "$GDIR"; c_init_db "$GDB"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  c_user_dispatch "$GDIR/s$i.jsonl" "s$i" "$CNOW" "$CWS" "ctx_g$i"
+  c_assistant "$GDIR/s$i.jsonl" "s$i" "$CNOW" "$CWS" "m$i" claude-sonnet-5 $((i * 1000000)) 0 0 0
+  echo '{"time":"'$CNOW'","issue":"DEV-4'$i'","stage":"dev","event":"worker_start","model":"m'$i'","dispatch":"ctx_g'$i'"}' >> "$GLOG"
+  echo '{"time":"'$CNOW'","issue":"DEV-4'$i'","stage":"finish","event":"merged","pr":'$((40 + i))'}' >> "$GLOG"
+done
+c_user_dispatch "$GDIR/s11.jsonl" s11 "$CNOW" "$CWS" ctx_g11
+c_assistant "$GDIR/s11.jsonl" s11 "$CNOW" "$CWS" m11 claude-haiku-5-5 1000 0 0 0
+{
+  echo '{"time":"'$CNOW'","issue":"DEV-411","stage":"dev","event":"worker_start","model":"m11","dispatch":"ctx_g11"}'
+  echo '{"time":"'$CNOW'","issue":"DEV-411","stage":"finish","event":"merged","pr":51}'
+} >> "$GLOG"
+# shellcheck disable=SC2034 # CE is read inside eval
+CE=$(FACTORY_LOG="$GLOG" FACTORY_USAGE_CLAUDE_DIR="$GDIR" FACTORY_USAGE_OPENCODE_DB="$GDB" "$D/bin/worker-report.sh" 2>&1)
+ok "an unpriced ticket beyond the top ten is counted" "printf '%s\n' \"\$CE\" | grep -q '^  1 more merged tickets include an unpriced model\$' && ! printf '%s\n' \"\$CE\" | grep -q '^  [0-9][0-9]*\\. DEV-411:'"
+
+# Cost lines are omitted when usage is skipped or fails, and not reported when no source is readable.
+# shellcheck disable=SC2034 # NOREAD is read inside eval
+NOREAD=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$T/no-cost-claude" FACTORY_USAGE_OPENCODE_DB="$T/no-cost.db" "$D/bin/worker-report.sh" 2>&1)
+ok "no readable source prints estimated cost not reported" "printf '%s\n' \"\$NOREAD\" | grep -q '^estimated cost: not reported\$' && ! printf '%s\n' \"\$NOREAD\" | grep -q 'estimated cost at list price'"
+# shellcheck disable=SC2034 # NOUT is read inside eval
+NOUT=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$UDB" "$D/bin/worker-report.sh" --no-usage)
+ok "--no-usage prints no estimated cost lines" "printf '%s\n' \"\$NOUT\" | grep -q 'workers per merged pull request: 1' && ! printf '%s\n' \"\$NOUT\" | grep -q 'estimated cost'"
+ok "a failing usage.sh prints no estimated cost lines" "! printf '%s\n' \"\$FAILOUT\" | grep -q 'estimated cost'"
+mkdir -p "$T/nocostbin"
+cp "$D/bin/worker-report.sh" "$T/nocostbin/worker-report.sh"; chmod +x "$T/nocostbin/worker-report.sh"
+cat > "$T/nocostbin/usage.sh" <<'EOF'
+#!/bin/bash
+printf '%s\n' '{"days":7,"cutoff":"2026-01-01T00:00:00Z","sources":[],"complete":true,"totals":null,"per_merged_pr":null,"rows":[],"unmatched":[]}'
+EOF
+chmod +x "$T/nocostbin/usage.sh"
+# shellcheck disable=SC2034 # NOCOST is read inside eval
+NOCOST=$(FACTORY_LOG="$T/empty.jsonl" "$T/nocostbin/worker-report.sh" 2>&1); rc=$?
+ok "a usage document without cost prints estimated cost not reported" "[ $rc = 0 ] && printf '%s\n' \"\$NOCOST\" | grep -q '^estimated cost: not reported\$'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
