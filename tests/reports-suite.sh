@@ -477,6 +477,31 @@ ok "quoted flag values with spaces remove the whole value" "! grep -Eq 'horseTAI
 ok "quoted JSON Authorization headers are removed" "! grep -Fq 'dXNlcjpodW50ZXIy' '$T/reg2-out.json'"
 ok "cleaned round two reasons have no planted secret or path" "! grep -Eq 'cdESCTAIL|RedisPw9999|Hunter2Eq|Hunter2Go|Hunter2Rb|horseTAIL|wordsTAIL|dXNlcjpodW50ZXIy|/Users/' '$T/reg2-out.json'"
 
+echo "--- 6d. review round three cleaning cases"
+REG3_SCORES="$CLEAN/logs/reg3-scores.jsonl"
+REG_SCORES="$REG3_SCORES"
+reg_score 35 'config["password"] = "Plant01xyz"'
+reg_score 36 "os.environ['API_KEY']='Plant02xyz'"
+reg_score 37 'ENV["SECRET_TOKEN"] := "Plant03xyz"'
+PGPKEY=$(printf '%s\n%s\n%s' '-----BEGIN PGP PRIVATE KEY BLOCK-----' 'PGPSECRETBODY' '-----END PGP PRIVATE KEY BLOCK-----')
+reg_score 38 "pgp $PGPKEY"
+reg_score 39 'open \/Users\/name\/file now'
+TOKEN_BOMB=$(awk 'BEGIN { for (i = 0; i < 820; i++) printf "token" }')
+reg_score 40 "$TOKEN_BOMB"
+start_ms=$(_now_ms)
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$REG3_SCORES"
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+check_states "review round three cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/reg3-out.json"
+ok "bracket-indexed keys remove the whole quoted value" "! grep -Eq 'Plant01xyz|Plant02xyz|Plant03xyz' '$T/reg3-out.json'"
+ok "bracket-indexed keys keep their keys and replace only the value" "jq -e '[.reports.scores.data.lowScoreReasons[].reason | select(. != null and endswith(\"[removed]\"))] as \$r | (\$r | map(select(contains(\"password\"))) | length) == 1 and (\$r | map(select(contains(\"API_KEY\"))) | length) == 1 and (\$r | map(select(contains(\"SECRET_TOKEN\"))) | length) == 1' '$T/reg3-out.json' >/dev/null 2>&1"
+ok "PGP private key blocks are removed whole" "! grep -Eq 'PGPSECRETBODY|BEGIN PGP|END PGP|PRIVATE KEY' '$T/reg3-out.json'"
+ok "JSON-escaped slash paths are removed" "jq -e '[.reports.scores.data.lowScoreReasons[].reason] | index(\"open now\") != null' '$T/reg3-out.json' >/dev/null 2>&1 && ! grep -Fq 'Users' '$T/reg3-out.json'"
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "repeated keyword reason is cleaned within 5 seconds" "[ $elapsed_ms -le 5000 ]"
+ok "repeated keyword reason is capped at 200 characters" "jq -e '[.reports.scores.data.lowScoreReasons[] | select(.shortened == true and (.reason | length) == 200)] | length >= 1' '$T/reg3-out.json' >/dev/null 2>&1"
+ok "cleaned round three reasons have no planted secret or path" "! grep -Eq 'Plant01xyz|Plant02xyz|Plant03xyz|PGPSECRETBODY|BEGIN PGP|END PGP|PRIVATE KEY|Users|name' '$T/reg3-out.json'"
+
 echo "--- 7. path functions copied from bin/status.sh are identical"
 extract_path_defs() {
   awk '/^def q_regex_escape:/{on=1} on{print} on && /then split\(\$home\) \| join\(""\) else \. end\);/{exit}' "$1"
@@ -532,6 +557,9 @@ awk -v now="$BIG_NOW" 'BEGIN {
 LONG_UNBROKEN=$(REP 60000 z)
 jq -cn --arg t "$BIG_NOW" --arg e "reason $LONG_UNBROKEN" \
   '{ts:$t,repo:"acme/storefront",pr:9999,scorer:"scope-adherence",judge_model:"acme/judge-0",builder_model:"acme/dev-0",label:"weak",score:2,evidence:$e}' >> "$BIG_SCORES"
+TOKEN_UNBROKEN=$(awk 'BEGIN { for (i = 0; i < 12000; i++) printf "token" }')
+jq -cn --arg t "$BIG_NOW" --arg e "reason $TOKEN_UNBROKEN" \
+  '{ts:$t,repo:"acme/storefront",pr:10000,scorer:"scope-adherence",judge_model:"acme/judge-0",builder_model:"acme/dev-0",label:"weak",score:2,evidence:$e}' >> "$BIG_SCORES"
 start_ms=$(_now_ms)
 run_dir "$REPORTS" "$BIG" "$BIG_LOG" "$BIG_SCORES" 30
 elapsed_ms=$(( $(_now_ms) - start_ms ))

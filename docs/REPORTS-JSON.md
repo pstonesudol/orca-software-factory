@@ -222,9 +222,9 @@ Each report's `data` is limited to 300000 bytes; a larger report becomes `unavai
 Cleaning applies to `reason` and to every name that comes from a log: `stage`, `project`, `judgeModel`, `scorer` and `model`. It runs in this order:
 
 1. Control characters become spaces.
-2. Secrets become `[removed]`: every shape in `setup/lib-secret.sh`, a private key block through its END line or the end of the text, `user:password@` (with an optional user) in a URL up to the last `@` before the host, values after `token`, `password`, `secret`, `api-key`, `apikey` or `api_key` with `=`, `:` or operators such as `==`, `:=` and `=>` consumed in full (including commas, semicolons, escaped JSON and quotes), `--password`-style flags with quoted or unquoted values, and `Authorization` basic, bearer, token or API key headers.
-3. Local paths are removed with the same path functions as `bin/status.sh`, including paths after `./` and `//`, then `~/...` and `$HOME/...` paths are removed.
-4. Inputs are cut to a safe bound before the patterns, then spaces collapse, the text is trimmed, and then it is capped: 200 characters for `reason` and 100 for names. Capping is last, so a cut never hides a secret from the patterns.
+2. Secrets become `[removed]`: every shape in `setup/lib-secret.sh`, a private key block (including PGP private key blocks) through its END line or the end of the text, `user:password@` (with an optional user) in a URL up to the last `@` before the host, values after `token`, `password`, `secret`, `api-key`, `apikey` or `api_key` with `=`, `:` or operators such as `==`, `:=` and `=>` consumed in full (including bracket-indexed quoted keys, commas, semicolons, escaped JSON and quotes), `--password`-style flags with quoted or unquoted values, and `Authorization` basic, bearer, token or API key headers.
+3. Local paths are removed with the same path functions as `bin/status.sh`, including paths after `./` and `//` and paths whose slashes are JSON-escaped, then `~/...` and `$HOME/...` paths are removed.
+4. Inputs are cut to a safe bound before the patterns, the key patterns avoid quadratic backtracking on repeated keywords, then spaces collapse, the text is trimmed, and then it is capped: 200 characters for `reason` and 100 for names. Capping is last, so a cut never hides a secret from the patterns.
 
 A reason that is empty after cleaning becomes `null` and keeps its count. The answer carries no message text, no local path and no secret.
 
