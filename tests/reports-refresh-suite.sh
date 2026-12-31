@@ -356,8 +356,13 @@ cp "$SF/state/reports/state.json" "$T/state-before-broken.json"
 printf '{"broken":' > "$SF/state/reports/state.json"
 show_req
 ok "a broken state file gives slowReports unavailable and leaves the other reports ok" "jq -e '.slowReports == \"unavailable\" and .reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/show.out' >/dev/null 2>&1"
-mv "$T/state-before-broken.json" "$SF/state/reports/state.json"
+rm -f "$T/state-before-broken.json"
 unset USAGE_BEFORE
+refresh_req --json; wait_done
+ok "a broken state file is renamed to state.json.bad and a new state is started" "[ $RC = 0 ] && [ -f '$SF/state/reports/state.json.bad' ] && jq -e 'type == \"object\" and (.reports | type) == \"object\"' '$SF/state/reports/state.json' >/dev/null 2>&1"
+printf '{"not":"history"}\n' > "$SF/state/reports/history.json"
+refresh_req --json --daily; wait_done
+ok "a broken history file is renamed to history.json.bad and a new history is started" "[ $RC = 0 ] && [ -f '$SF/state/reports/history.json.bad' ] && jq -e '(.factory | type) == \"array\" and (.repositories | type) == \"array\"' '$SF/state/reports/history.json' >/dev/null 2>&1"
 
 echo "--- 10. history"
 reset_env

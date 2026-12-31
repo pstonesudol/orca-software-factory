@@ -291,7 +291,7 @@ state_update '
 ' || { echo "reports-refresh.sh: cannot write the reports state" >&2; exit 1; }
 
 if [ -e "$HISTORY_FILE" ] || [ -L "$HISTORY_FILE" ]; then
-  if [ ! -f "$HISTORY_FILE" ] || [ ! -r "$HISTORY_FILE" ] || ! jq -e 'type == "object" and ((.factory // [])|type) == "array" and ((.repositories // [])|type) == "array"' "$HISTORY_FILE" >/dev/null 2>&1; then
+  if [ ! -f "$HISTORY_FILE" ] || [ ! -r "$HISTORY_FILE" ] || ! jq -e 'type == "object" and (.factory|type) == "array" and (.repositories|type) == "array"' "$HISTORY_FILE" >/dev/null 2>&1; then
     rm -f "$HISTORY_FILE.bad" 2>/dev/null || true
     mv -f "$HISTORY_FILE" "$HISTORY_FILE.bad" 2>/dev/null || rm -rf "$HISTORY_FILE" 2>/dev/null || true
   fi
