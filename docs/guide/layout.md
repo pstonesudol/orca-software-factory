@@ -11,6 +11,9 @@ Install it at `~/.orca/software-factory/`:
 | `playbook/` | The playbook topic files that `PLAYBOOK.md` points to, installed from `docs/playbook/` |
 | `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, cleanup, watchdog, restart recovery. |
 | `precheck-intake.sh`, `precheck-health.sh`, `precheck-ideas.sh`, `precheck-approvals.sh` | Cheap deterministic gates (from `prechecks/`) that decide whether an AI sweep needs to wake at all: intake counts only unclaimed, unblocked eligible tickets, health asks the real dry-run remediation scripts and inspects `factory/*` pull requests, ideas matches real work lines, and approvals wakes only for an approval signal on an awaiting claim in a covered repository. |
+| `bin/sweep.sh <kind>` | Runs the scheduled sweep's routine scripts by script, writes `state/sweeps/<kind>/report.md` and `report.json`, offers a decision or failure report, and never exits 2. |
+| `state/sweeps/<kind>/` | Sweep job state: the report and its log, the per-kind job lock, the acknowledgement file and the `offeredAt` stamp; `state/sweeps/caller.json` holds the idle Factory script runner terminal handle. |
+| `bin/eligible.sh`, `bin/intake-start.sh`, `bin/handoffs.sh`, `bin/sweep-report.sh` | Shared eligible ticket selection, script-first claim and first stage start, handoff listing and take, and the read-only per-day sessions and tokens comparison. |
 | `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
 | `state/watch/<slug>/pr-<N>.json` | One file per watched pull request, holding its own recorded state. |
 | `state/locks/` | Lock directories: `pr-<slug>-<N>` (pass `pr-<N>` to `lock.sh`), one per repository `merge-queue-<slug>` (pass `merge-queue` to `lock.sh` with a project selected), `settings` and global `e2e`; hidden `.wait-<name>` directories hold ordered lock waiter tickets for `bin/lock.sh with`. |
