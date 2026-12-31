@@ -302,6 +302,12 @@ job_main() {
             approved\ *" via "*) ;;
             "batch merge started for "*) ;;
             "skip "*": claim busy"*|"skip "*": finish busy"*) ;;
+            "approval kept: clean merge of the base branch, no new code"|"clean merge of the base branch, no new code") ;;
+            "claim busy: "*) ;;
+            [A-Za-z0-9]*-[0-9]*" done") ;;
+            "start in progress for "*"; not touching the claim, retry next sweep") ;;
+            "restored "*" after an earlier failed add") ;;
+            "skip "*": claim is for repo "*) ;;
             *) add_decision "$line";;
           esac
         done < "$LAST_OUT"

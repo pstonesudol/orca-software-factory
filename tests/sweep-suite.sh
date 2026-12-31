@@ -477,8 +477,20 @@ reset_status; clear_stubs; export STUB_approvals_OUT='skip ENG-1: claim busy (lo
 ok "approvals: a transient busy skip starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_OUT='skip ENG-1: finish busy (per-ticket claim lock held); retry next sweep'; run approvals
 ok "approvals: a transient finish busy skip starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='claim busy: ENG-1'; run approvals
+ok "approvals: a finish claim busy line starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='approval kept: clean merge of the base branch, no new code'; run approvals
+ok "approvals: a clean base merge approval kept starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='clean merge of the base branch, no new code'; run approvals
+ok "approvals: the clean base merge diagnostic starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='ENG-1 done'; run approvals
+ok "approvals: a PR merged elsewhere and finished by finish.sh starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='start in progress for ENG-1 (live dispatch disp-1 for stage fix); not touching the claim, retry next sweep'; run approvals
+ok "approvals: a live start mark skip starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_OUT='ENG-1: no prNumber on the claim'; run approvals
 ok "approvals: a claim without a PR number is still a decision" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and .decisions==[\"ENG-1: no prNumber on the claim\"]' '$(RJ approvals)' >/dev/null"
+reset_status; clear_stubs; export STUB_approvals_OUT='PR 5 is open, not merged'; run approvals
+ok "approvals: a finish.sh failure line is still a decision" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and .decisions==[\"PR 5 is open, not merged\"]' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_OUT='waiting ENG-1 PR 5 since 2026-12-29T00:00:00Z'; run approvals
 ok "approvals: a claim that is only waiting starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_RC=2 STUB_approvals_OUT='approvals.sh: cannot read state for PR 5'; run approvals

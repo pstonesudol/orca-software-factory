@@ -489,6 +489,7 @@ cat > "$SF/bin/finish.sh" <<'EOS'
 : > "$DEV764_FINISH_ARGV"
 for a in "$@"; do printf '%s\n' "$a" >> "$DEV764_FINISH_ARGV"; done
 : > "$DEV764_FINISH_ARGV.done"
+echo "$1 done"
 exit "${DEV764_FINISH_RC:-0}"
 EOS
 chmod +x "$SF/bin/merge.sh" "$SF/bin/finish.sh"
@@ -574,6 +575,19 @@ wait_for "[ -f '$T/finish.argv.done' ]"
 sw_prep; sw_run STUB_HAS_APPROVED=0 STUB_DIFF=same
 ok "sweep: no owner approval means no merge, no label change, no comment and no session" "[ $SW_RC = 1 ] && [ ! -s '$T/sw.out' ] && no_merge && ! grep -q '^gh pr edit\|^gh pr comment\|^gh pr merge' '$STUB_LOG' && jq -e '.outcome==\"quiet\"' '$SWR' >/dev/null"
 ok "sweep: a quiet approval gate never runs approvals.sh" "! jq -e '[.outputs[]|select(.script==\"approvals.sh\")]|length>0' '$SWR' >/dev/null"
+
+sw_prep abc123
+sw_run STUB_HAS_APPROVED=1 STUB_DIFF=same STUB_PR_STATE=merged
+ok "sweep: a PR merged elsewhere that finish.sh completes starts no session" "[ $SW_RC = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$SWR' >/dev/null && jq -e '[.outputs[]|select(.script==\"approvals.sh\")|.lines[]|select(test(\"^ENG-1 done$\"))]|length==1' '$SWR' >/dev/null && [ -f '$T/finish.argv.done' ]"
+
+ap_policy_path "$APG/co"
+dev764_reset; rm -rf "$SF/state/sweeps"; : > "$SF/logs/factory.jsonl"
+claim_subj "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE" "$PLAIN_TITLE"
+echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
+sw_run STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed
+wait_for "[ -f '$T/merge.argv.done' ]"; w=$?
+ok "sweep: an approval kept across a clean base merge starts no session" "[ $SW_RC = 1 ] && [ $w = 0 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$SWR' >/dev/null && jq -e '[.outputs[]|select(.script==\"approvals.sh\")|.lines[]|select(test(\"^approval kept: clean merge of the base branch, no new code$\"))]|length==1' '$SWR' >/dev/null && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
+ap_policy_path "$T/co"
 
 sw_prep def456; sw_run STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed
 ok "sweep: an approval on a changed diff is cancelled and nothing is merged" "no_merge && [ \$(grep -c -- 'pr edit 5 -R acme/test-app --add-label awaiting-merge-approval --remove-label merge-approved' '$STUB_LOG') = 1 ] && grep -q '^gh pr comment 5 ' '$STUB_LOG' && grep -q 'changed after approval' '$STUB_LOG' && grep -q 'approval cleared: PR diff changed' '$SF/logs/factory.jsonl' && ! grep -qx merge-approved '$STUB_LABELS_FILE'"
