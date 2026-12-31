@@ -34,6 +34,16 @@ REPEAT_FAILURE=$(env_seconds FACTORY_SWEEP_FAILURE_REPEAT_SECONDS 3600)
 case "$WAIT_SEC" in *[!0-9]*|'') WAIT_SEC=540;; esac
 case "$JOB_TIMEOUT" in *[!0-9]*|'') JOB_TIMEOUT=1800;; esac
 
+# mkdir_token_lock DIR: create DIR, then decide the one winner with an exclusive noclobber token.
+# On Linux mkdir can exit 0 for two processes creating one directory, so the token is the lock.
+# Removes nothing on failure, leaving any lock another process holds untouched.
+mkdir_token_lock() {
+  local d=$1
+  mkdir "$d" 2>/dev/null || return 1
+  ( set -C; : > "$d/token" ) 2>/dev/null || return 1
+  return 0
+}
+
 log_json() { # JSON_LINE
   mkdir -p "$SF/logs" 2>/dev/null || true
   printf '%s\n' "$1" >> "$SF/logs/factory.jsonl" 2>/dev/null || true
@@ -726,7 +736,7 @@ ack_cmd() { # KIND ID
   [ -d "$dir" ] && [ -f "$dir/report.json" ] || exit 1
   lock="$dir/ack.lock"
   while [ "$i" -lt 200 ]; do
-    if mkdir "$lock" 2>/dev/null; then
+    if mkdir_token_lock "$lock"; then
       printf '%s %s\n' "$$" "$(date -u +%s 2>/dev/null || true)" > "$lock/owner" 2>/dev/null || true
       acquired=1
       break
@@ -923,7 +933,7 @@ main() {
   if job_record_alive "$dir"; then
     exit 1
   fi
-  if ! mkdir "$dir/job.lock" 2>/dev/null; then
+  if ! mkdir_token_lock "$dir/job.lock"; then
     local lpid lproc lmt lnow
     lpid=$(cat "$dir/job.lock/pid" 2>/dev/null || true)
     lproc=$(cat "$dir/job.lock/proc" 2>/dev/null || true)
@@ -937,7 +947,7 @@ main() {
       if [ -n "$lmt" ] && [ $(( lnow - lmt )) -lt 10 ]; then exit 1; fi
     fi
     rm -rf "$dir/job.lock" 2>/dev/null || true
-    mkdir "$dir/job.lock" 2>/dev/null || exit 1
+    mkdir_token_lock "$dir/job.lock" || exit 1
   fi
   local id started_at logf pid old_m waited steps pstart
   id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
