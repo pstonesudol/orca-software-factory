@@ -2454,7 +2454,7 @@ def claim_out:
 | {
     schemaVersion: 1,
     generatedAt: $now,
-    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "actions", "questions", "owner-release", "shipped", "line-counts"],
+    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "actions", "questions", "owner-release", "reports", "shipped", "line-counts"],
     actions: {
       approve: (if $pok and $approve_script
                    and (($p.dashboard | type) == "object")

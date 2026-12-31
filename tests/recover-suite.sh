@@ -100,6 +100,7 @@ case "$1 $2" in
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
   "orchestration worker-list")
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
+    echo "worker-list-term ${ORCA_TERMINAL_HANDLE:-unset}" >> "$STUB_LOG"
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
     [ "${STUB_WORKER_LIST_EMPTY:-0}" = 1 ] && exit 0
     if [ "${STUB_WORKER_LIST_RAW+set}" = set ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
@@ -1411,6 +1412,9 @@ seed_marked "$WT" dev
 LIST_NEW="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-new), $(marker_row "repo-id::${WT}" live disp-old), $(marker_row "repo-id::${WT}" exited disp-gone)]")"
 out=$( export ORCA_AGENT_SESSION_ID=bound-chat STUB_WORKER_LIST="$LIST_NEW"; direct_probe )
 ok "probe live: newest live row in the claim worktree wins and ORCA_AGENT_SESSION_ID is unset for the call" "[ \"\$out\" = 'live|disp-new' ] && grep -qx 'worker-list-env unset' '$STUB_LOG' && ! grep -q 'bound-chat' '$STUB_LOG' && grep -q 'orca orchestration worker-list --terminal-state active --json --limit 100' '$STUB_LOG'"
+: > "$STUB_LOG"
+out=$( export ORCA_TERMINAL_HANDLE=term_runner FACTORY_SCRIPT_START=1 STUB_WORKER_LIST="$LIST_NEW"; direct_probe )
+ok "probe live from a script start: ORCA_TERMINAL_HANDLE is unset for the worker-list call too (DEV-816)" "[ \"\$out\" = 'live|disp-new' ] && grep -qx 'worker-list-term unset' '$STUB_LOG' && ! grep -q 'term_runner' '$STUB_LOG'"
 LIST_BARE="$(marker_list "[$(marker_row "$WT" live disp-bare)]")"
 out=$( export STUB_WORKER_LIST="$LIST_BARE"; direct_probe )
 ok "probe live: bare path workspace matches too" "[ \"\$out\" = 'live|disp-bare' ]"
@@ -1657,6 +1661,24 @@ handover_claim disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_HANDOVER_MAP="disp-1=disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho-settled" 2>&1; rc=$?
 ok "settled last worker: recover resumes the stage as today with one worker-start" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-ho-settled' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'followed handover\|handed on' '$T/log/recover-ho-settled' && ! grep -q 'followed handover' '$SFT/logs/factory.jsonl'"
+
+echo "--- DEV-816: a script-started worker waiting for a session handoff is not relaunched or charged"
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+jq '.leadPending="disp-1"' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
+cp "$HC" "$T/lead-wait.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-lead-wait" 2>&1; rc=$?
+ok "handoff waiting: recover skips the settled script-started worker and starts nothing" "[ $rc = 0 ] && grep -q 'skip ENG-1: script-started worker disp-1 is waiting for a session handoff' '$T/log/recover-lead-wait' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'resumed ENG-1' '$T/log/recover-lead-wait'"
+ok "handoff waiting: no attempt is charged and the claim is byte for byte unchanged" "cmp -s '$HC' '$T/lead-wait.before' && [ \"\$(jq -r .attempts '$HC')\" = 2 ] && grep -q 'no attempt charged' '$SFT/logs/factory.jsonl'"
+ok "handoff waiting: the claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+: > "$STUB_LOG"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-lead-wait-dry" 2>&1; rc=$?
+ok "handoff waiting: a dry run prints the same skip and writes nothing" "[ $rc = 0 ] && grep -q 'skip ENG-1: script-started worker disp-1 is waiting for a session handoff' '$T/log/recover-lead-wait-dry' && cmp -s '$HC' '$T/lead-wait.before'"
+handover_claim disp-1
+jq '.leadPending="disp-0"' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-lead-moved" 2>&1; rc=$?
+ok "a leadPending that names an older dispatch does not hold recovery back" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-lead-moved' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
 
 handover_claim disp-1 "2026-01-02T03:04:05Z"
 cp "$HC" "$T/ho-loop.before"
