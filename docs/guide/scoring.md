@@ -47,19 +47,34 @@ The ten pull request comparison is a manual step outside the code change, and th
 4. Show the owner, per pull request and score, both labels, both evidence strings, the label difference and the cost of each side.
 5. Turn the switch on only after the owner agrees, and note that repeated judge runs can differ even with the same method, so one changed label is not proof of a problem.
 
-Read-only example that joins the trial files on `repo`, `pr` and `scorer`:
+Read-only example that joins the trial files and `logs/scores.jsonl` on `repo`, `pr` and `scorer` and shows the cost of each side:
 
 ```sh
-jq -n --slurpfile c logs/score-trial-combined.jsonl --slurpfile s logs/score-trial-separate.jsonl '
-  [$s[]] as $sep
-  | [$c[] | . as $a
-      | ($sep | map(select(.repo == $a.repo and .pr == $a.pr and .scorer == $a.scorer)) | first) as $b
+jq -n \
+  --slurpfile c logs/score-trial-combined.jsonl \
+  --slurpfile s <(cat logs/score-trial-separate.jsonl 2>/dev/null) \
+  --slurpfile l <(cat logs/scores.jsonl 2>/dev/null) \
+  --slurpfile f <(cat logs/factory.jsonl 2>/dev/null) '
+  def cost_of($f; $d): ([$f[] | select(.dispatch == $d and (.cost | type) == "number") | .cost] | last) // null;
+  def pick($a; $s; $l):
+    ([$s[] | select(.repo == $a.repo and .pr == $a.pr and .scorer == $a.scorer
+                    and .label != "invalid")] | last)
+    // ([$l[] | select(.repo == $a.repo and .pr == $a.pr and .scorer == $a.scorer
+                     and .label != "invalid"
+                     and .builder_model == $a.builder_model and .judge_model == $a.judge_model)] | last);
+  [$c[] | . as $a
+      | pick($a; $s; $l) as $b
       | select($b != null)
       | {repo: $a.repo, pr: $a.pr, scorer: $a.scorer,
          combined_label: $a.label, separate_label: $b.label, label_changed: ($a.label != $b.label),
-         combined_evidence: $a.evidence, separate_evidence: $b.evidence}]
+         combined_evidence: $a.evidence, separate_evidence: $b.evidence,
+         combined_cost: cost_of($f; $a.dispatch), separate_cost: cost_of($f; $b.dispatch)}]
 '
 ```
+
+The example uses the separate trial line when one exists and otherwise reuses a `logs/scores.jsonl` line whose builder and judge models match the combined line, as in step 2.
+Cost comes from the `worker_start` lines in `logs/factory.jsonl` matched by dispatch and is null when the log has no cost for that dispatch; `bin/usage.sh` is the fuller cost report.
+A combined session shares one dispatch across both of its score rows, so do not add `combined_cost` twice when totalling a pull request.
 
 There is a weekly score summary: `bin/score-summary.sh` reads `logs/scores.jsonl` without writing anything and reports trends per judge and per developer model plus the most common reasons for low scores, and the `score-summary-sweep` automation has the Factory Lead summarize it in chat on a placeholder weekly cadence.
 
