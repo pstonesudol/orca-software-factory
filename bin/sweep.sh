@@ -104,6 +104,16 @@ write_plain_failure_report() { # DIR KIND SCRIPT EXIT_CODE MESSAGE: used when jq
   } > "$dir/report.md.tmp.$$" 2>/dev/null && command -p mv -f "$dir/report.md.tmp.$$" "$dir/report.md" 2>/dev/null || true
   return 0
 }
+stat_mtime() { # PATH -> modification time in epoch seconds, or empty when unreadable
+  local m=""
+  m=$(stat -f '%m' "$1" 2>/dev/null) || m=""
+  case "$m" in ''|*[!0-9]*) m="";; esac
+  if [ -z "$m" ]; then
+    m=$(stat -c '%Y' "$1" 2>/dev/null) || m=""
+    case "$m" in ''|*[!0-9]*) m="";; esac
+  fi
+  printf '%s' "$m"
+}
 process_alive() { # PID
   local pid=${1:-} st
   case "$pid" in ''|*[!0-9]*) return 1;; esac
@@ -708,7 +718,7 @@ ack_cmd() { # KIND ID
       read -r owner_pid owner_at < "$lock/owner" 2>/dev/null || true
     fi
     now_s=$(date -u +%s 2>/dev/null || true)
-    lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || stat -c '%Y' "$lock" 2>/dev/null || true)
+    lock_mtime=$(stat_mtime "$lock")
     stale=0
     case "$owner_pid" in
       ''|*[!0-9]*) owner_pid="";;
@@ -736,7 +746,7 @@ ack_cmd() { # KIND ID
         case "$qpid" in
           ''|*[!0-9]*) qpid="";;
         esac
-        qmtime=$(stat -f '%m' "$quar" 2>/dev/null || stat -c '%Y' "$quar" 2>/dev/null || true)
+        qmtime=$(stat_mtime "$quar")
         same_snapshot=0
         if [ -n "$owner_pid" ]; then
           [ "$qpid" = "$owner_pid" ] && [ "$qat" = "$owner_at" ] && same_snapshot=1
@@ -856,7 +866,8 @@ main() {
     jstarted=$(jq -r '.startedAt // empty' "$dir/job.json" 2>/dev/null)
     jep=$(iso_to_epoch "$jstarted" 2>/dev/null) || jep=""
     if [ -z "$jep" ]; then
-      jep=$(stat -f '%m' "$dir/job.json" 2>/dev/null || stat -c '%Y' "$dir/job.json" 2>/dev/null) || jep="$now"
+      jep=$(stat_mtime "$dir/job.json")
+      [ -n "$jep" ] || jep="$now"
     fi
     jage=$(( now - jep )); [ "$jage" -ge 0 ] || jage=0
     if process_matches "$jpid" "$jproc"; then
@@ -903,11 +914,7 @@ main() {
     fi
     if process_matches "$lpid" "$lproc"; then exit 1; fi
     if [ -z "$lpid" ]; then
-      lmt=$(stat -f '%m' "$dir/job.lock" 2>/dev/null) || lmt=""
-      case "$lmt" in
-        ''|*[!0-9]*) lmt=$(stat -c '%Y' "$dir/job.lock" 2>/dev/null) || lmt="";;
-      esac
-      case "$lmt" in ''|*[!0-9]*) lmt="";; esac
+      lmt=$(stat_mtime "$dir/job.lock")
       lnow=$(now_epoch)
       if [ -n "$lmt" ] && [ $(( lnow - lmt )) -lt 10 ]; then exit 1; fi
     fi
