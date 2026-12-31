@@ -2721,6 +2721,41 @@ docs_only() { # KEY
   return 1
 }
 # Wording shared by logs and the PR skip line.
+# The label that opts a qualifying ticket into the short plan. An empty string turns the opt-in off.
+short_plan_label() { jq -r '.stages.shortPlanLabel // "short-plan"' "$POL"; }
+# The label that always forces normal planning. An empty string turns the force off.
+normal_plan_label() { jq -r '.stages.normalPlanLabel // "normal-plan"' "$POL"; }
+# Which Architect prompt a ticket gets: short or normal. Short needs the short-plan label AND
+# shortPlan true on the claim; the normal-plan label always wins. Fail safe: an unreadable ticket
+# or claim, an empty label name or an invalid shape means normal. Cached per key so one script
+# run reads Linear at most once per ticket.
+plan_kind_for() { # KEY
+  local key=$1 short normal out labels claim
+  if [ "${SF_PLAN_KIND_KEY:-}" = "$key" ]; then printf '%s\n' "${SF_PLAN_KIND:-normal}"; return 0; fi
+  SF_PLAN_KIND_KEY=$key
+  SF_PLAN_KIND=normal
+  short=$(short_plan_label)
+  normal=$(normal_plan_label)
+  [ -n "$short" ] || [ -n "$normal" ] || { printf 'normal\n'; return 0; }
+  out=$(retry orca linear issue "$key" --json 2>/dev/null) || { printf 'normal\n'; return 0; }
+  labels=$(linear_issue_labels "$out") || { printf 'normal\n'; return 0; }
+  if [ -n "$normal" ] && printf '%s\n' "$labels" | grep -qxF -- "$normal"; then
+    printf 'normal\n'; return 0
+  fi
+  [ -n "$short" ] || { printf 'normal\n'; return 0; }
+  if ! printf '%s\n' "$labels" | grep -qxF -- "$short"; then
+    printf 'normal\n'; return 0
+  fi
+  claim="$(claim_dir "$key")/state.json"
+  if [ -r "$claim" ] && jq -e 'type=="object" and .shortPlan == true' "$claim" >/dev/null 2>&1; then
+    SF_PLAN_KIND=short
+    printf 'short\n'
+    return 0
+  fi
+  printf 'normal\n'
+  return 0
+}
+# Wording shared by logs and the PR skip line.
 skip_reason_text() { # TOKEN
   case "${1:-}" in
     docs-only) printf '%s\n' "docs-only label";;
