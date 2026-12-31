@@ -59,9 +59,9 @@ while IFS= read -r FACTORY_PROJECT; do
       # With the overlap gate switched off for this repository, or every recorded overlap
       # path matched by overlap.ignore, wake the lead so it reruns bin/overlap.sh and
       # lifts the hold instead of polling the PR.
-      if ! overlap_enabled; then wake "overlap-disabled $OVERLAP_PR"; fi
+      if ! overlap_enabled; then wake "overlap-disabled $k $OVERLAP_PR project=$FACTORY_PROJECT"; fi
       OVERLAP_FILES=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapFiles // empty) else empty end') || err "cannot read claim $k"
-      if overlap_files_ignored "$OVERLAP_FILES"; then wake "overlap-ignored $OVERLAP_PR"; fi
+      if overlap_files_ignored "$OVERLAP_FILES"; then wake "overlap-ignored $k $OVERLAP_PR project=$FACTORY_PROJECT"; fi
       CR=$(printf '%s\n' "$CLAIM" | jq -r '.repo // empty') || err "cannot read claim $k"
       FORGE=$(repo_value '.forge // "github"')
       if [ "$FORGE" = gitlab ]; then
@@ -75,7 +75,7 @@ while IFS= read -r FACTORY_PROJECT; do
         STATE_JSON=$(cr_view "$REPO" "$OVERLAP_PR" state 2>"$ERRF"); RC=$?
         [ $RC -eq 0 ] || err "cannot read PR state for $REPO#$OVERLAP_PR (exit $RC): $(head -c 300 "$ERRF")"
         STATE=$(printf '%s\n' "$STATE_JSON" | jq -er .state) || err "cannot parse PR state for $REPO#$OVERLAP_PR"
-        case "$STATE" in merged|closed) wake "overlap-settled $OVERLAP_PR";; esac
+        case "$STATE" in merged|closed) wake "overlap-settled $k $OVERLAP_PR project=$FACTORY_PROJECT";; esac
       fi
       bump
       continue
@@ -83,10 +83,10 @@ while IFS= read -r FACTORY_PROJECT; do
     if [ -n "$OVERLAP_ISSUE" ]; then
       # Same wake rules as an overlapPr hold: gate off or ignore rules covering every
       # recorded overlap path release the parked claim to bin/overlap.sh.
-      if ! overlap_enabled; then wake "overlap-disabled $OVERLAP_ISSUE"; fi
+      if ! overlap_enabled; then wake "overlap-disabled $k $OVERLAP_ISSUE project=$FACTORY_PROJECT"; fi
       OVERLAP_FILES=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapFiles // empty) else empty end') || err "cannot read claim $k"
-      if overlap_files_ignored "$OVERLAP_FILES"; then wake "overlap-ignored $OVERLAP_ISSUE"; fi
-      printf '%s\n' "$KEYS" | grep -qxF "$OVERLAP_ISSUE" || wake "overlap-settled $OVERLAP_ISSUE"
+      if overlap_files_ignored "$OVERLAP_FILES"; then wake "overlap-ignored $k $OVERLAP_ISSUE project=$FACTORY_PROJECT"; fi
+      printf '%s\n' "$KEYS" | grep -qxF "$OVERLAP_ISSUE" || wake "overlap-settled $k $OVERLAP_ISSUE project=$FACTORY_PROJECT"
       bump
       continue
     fi

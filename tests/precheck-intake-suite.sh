@@ -103,11 +103,11 @@ ok "parked overlap claim with its PR open exits 1 (no wake)" "[ $rc = 1 ] && [ !
 
 defaults; parked
 run STUB_STATE=merged
-ok "parked overlap claim wakes when its PR merged" "[ $rc = 0 ]"
+ok "parked overlap claim wakes when its PR merged, naming the held key and project" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = 'overlap-settled ENG-1 7 project=Test App' ]"
 
 defaults; parked
 run STUB_STATE=closed
-ok "parked overlap claim wakes when its PR closed" "[ $rc = 0 ]"
+ok "parked overlap claim wakes when its PR closed, naming the held key and project" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = 'overlap-settled ENG-1 7 project=Test App' ]"
 
 defaults; parked_issue
 run
@@ -116,14 +116,14 @@ ok "parked overlap claim with its blocking ticket active exits 1 (no wake)" "[ $
 defaults; parked_issue
 rm -rf "$SF/state/claims/test-app/ENG-2"
 run
-ok "parked overlap claim wakes when its blocking ticket is no longer active" "[ $rc = 0 ]"
+ok "parked overlap claim wakes when its blocking ticket is no longer active, naming the held key and project" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = 'overlap-settled ENG-1 ENG-2 project=Test App' ]"
 
 # DEV-551: with the overlap gate off for the repository the precheck wakes a parked
 # claim at once so the lead reruns bin/overlap.sh and lifts the hold.
 defaults; parked
 jq '.overlap={enabled:false,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
 run STUB_STATE=open
-ok "parked overlap claim exits 0 (wake) when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "parked overlap claim exits 0 (wake) when overlap.enabled is false, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \"\$(cat '$T/out')\" = 'overlap-disabled ENG-1 7 project=Test App' ]"
 defaults; parked
 jq '.overlap={enabled:true,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
 run STUB_STATE=open
@@ -133,7 +133,7 @@ ok "parked overlap claim still exits 1 when overlap.enabled is true" "[ $rc = 1 
 # claim, and overlap.enabled false handles the overlapIssue branch the same way.
 defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
 run STUB_STATE=open
-ok "parked overlap PR claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG'"
+ok "parked overlap PR claim wakes when ignore covers every recorded overlapFiles path, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG' && [ \"\$(cat '$T/out')\" = 'overlap-ignored ENG-1 7 project=Test App' ]"
 
 defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
 printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7,"overlapFiles":"bin/merge.sh,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
@@ -152,7 +152,7 @@ ok "parked claim without recorded overlapFiles is not woken by ignore rules" "[ 
 
 defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
 run
-ok "parked overlap issue claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "parked overlap issue claim wakes when ignore covers every recorded overlapFiles path, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \"\$(cat '$T/out')\" = 'overlap-ignored ENG-1 ENG-2 project=Test App' ]"
 
 defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/*.sh"]}'
 run
@@ -165,7 +165,7 @@ ok "parked overlap issue claim still waits when ignore covers only part of overl
 
 defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]}'
 run
-ok "parked overlap issue claim wakes when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "parked overlap issue claim wakes when overlap.enabled is false, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \"\$(cat '$T/out')\" = 'overlap-disabled ENG-1 ENG-2 project=Test App' ]"
 
 defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]} | .repositories["Test App"].overlap={enabled:true}'
 run
