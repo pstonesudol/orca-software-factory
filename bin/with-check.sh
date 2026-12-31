@@ -56,6 +56,7 @@ CHECKS_DIR="$SF/state/checks"
 TICKET=""
 CHILD_PID=""
 CHILD_GROUP=""
+TRACKED_GROUPS=""
 STOPPING_LEFTOVER=0
 RUNNER_PID=$$
 RUNNER_START=$(_factory_process_start "$$")
@@ -190,22 +191,40 @@ update_lock_child() { # PGID
 }
 
 stop_leftover_group() {
-  # After the command exits on its own, stop any background child left in its process group before
-  # freeing the slot, using TERM then KILL after a grace period.
-  local grace=${FACTORY_CHECK_GROUP_GRACE_SECONDS:-5} max_ticks n=0
+  # After the command exits on its own, stop any background children left in its group or in any
+  # descendant group tracked while it ran before freeing the slot, using TERM then KILL.
+  local grace=${FACTORY_CHECK_GROUP_GRACE_SECONDS:-5} max_ticks n=0 alive groups g
   case "$grace" in ''|*[!0-9]*) grace=5;; esac
-  _factory_check_group_gone "$CHILD_GROUP" && return 0
-  kill -TERM -- -"$CHILD_GROUP" 2>/dev/null || true
+  groups=${TRACKED_GROUPS:-$CHILD_GROUP}
+  [ -n "$groups" ] || return 0
+  alive=0
+  for g in $groups; do
+    _factory_check_group_gone "$g" || { alive=1; break; }
+  done
+  [ "$alive" = 0 ] && return 0
+  for g in $groups; do
+    _factory_check_group_gone "$g" || kill -TERM -- -"$g" 2>/dev/null || true
+  done
   max_ticks=$((grace * 10))
   while [ "$n" -lt "$max_ticks" ]; do
-    _factory_check_group_gone "$CHILD_GROUP" && return 0
+    alive=0
+    for g in $groups; do
+      _factory_check_group_gone "$g" || { alive=1; break; }
+    done
+    [ "$alive" = 0 ] && return 0
     sleep 0.1
     n=$((n + 1))
   done
-  kill -KILL -- -"$CHILD_GROUP" 2>/dev/null || true
+  for g in $groups; do
+    _factory_check_group_gone "$g" || kill -KILL -- -"$g" 2>/dev/null || true
+  done
   n=0
   while [ "$n" -lt 10 ]; do
-    _factory_check_group_gone "$CHILD_GROUP" && return 0
+    alive=0
+    for g in $groups; do
+      _factory_check_group_gone "$g" || { alive=1; break; }
+    done
+    [ "$alive" = 0 ] && return 0
     sleep 0.1
     n=$((n + 1))
   done
@@ -276,14 +295,20 @@ record_extra_groups() { # GROUPS...
 }
 on_signal() { # EXIT_CODE
   local code=$1 wait_s=${FACTORY_CHECK_SIGNAL_WAIT_SECONDS:-10} deadline group=${CHILD_GROUP:-} keep=0
-  local seen="" groups="" new="" g
+  local seen="" groups="" new="" g n all_gone
   case "$wait_s" in ''|*[!0-9]*) wait_s=10;; esac
   trap '' TERM INT HUP
   if [ -n "${CHILD_PID:-}" ]; then
     [ -n "$group" ] || group=$CHILD_PID
     groups=$(signal_process_groups)
+    seen=""
+    if [ -n "${TRACKED_GROUPS:-}" ]; then
+      # shellcheck disable=SC2086
+      seen=$(groups_add "" $TRACKED_GROUPS)
+    fi
     # shellcheck disable=SC2086
-    seen=$(groups_add "" $group $groups)
+    seen=$(groups_add "$seen" $group $groups)
+    TRACKED_GROUPS=$seen
     record_extra_groups $seen
     for g in $seen; do
       kill -TERM -- -"$g" 2>/dev/null || { [ "$g" = "$group" ] && kill -TERM "$CHILD_PID" 2>/dev/null; } || true
@@ -296,6 +321,7 @@ on_signal() { # EXIT_CODE
       if [ -n "$new" ]; then
         # shellcheck disable=SC2086
         seen=$(groups_add "$seen" $new)
+        TRACKED_GROUPS=$seen
         record_extra_groups $seen
         for g in $new; do
           kill -TERM -- -"$g" 2>/dev/null || true
@@ -311,6 +337,7 @@ on_signal() { # EXIT_CODE
     if [ -n "$new" ]; then
       # shellcheck disable=SC2086
       seen=$(groups_add "$seen" $new)
+      TRACKED_GROUPS=$seen
       record_extra_groups $seen
     fi
     for g in $seen; do
@@ -325,6 +352,7 @@ on_signal() { # EXIT_CODE
       if [ -n "$new" ]; then
         # shellcheck disable=SC2086
         seen=$(groups_add "$seen" $new)
+        TRACKED_GROUPS=$seen
         record_extra_groups $seen
         for g in $new; do
           kill -KILL -- -"$g" 2>/dev/null || true
@@ -340,6 +368,7 @@ on_signal() { # EXIT_CODE
     if [ -n "$new" ]; then
       # shellcheck disable=SC2086
       seen=$(groups_add "$seen" $new)
+      TRACKED_GROUPS=$seen
       record_extra_groups $seen
       for g in $new; do
         kill -KILL -- -"$g" 2>/dev/null || true
@@ -347,13 +376,25 @@ on_signal() { # EXIT_CODE
     fi
     # shellcheck disable=SC2086
     signal_groups_gone $seen || keep=1
-  elif [ "${STOPPING_LEFTOVER:-0}" = 1 ] && [ -n "$group" ]; then
-    # A signal during the leftover grace period must still KILL the leftover group before the slot
+  elif [ "${STOPPING_LEFTOVER:-0}" = 1 ] && [ -n "${TRACKED_GROUPS:-${group:-}}" ]; then
+    # A signal during the leftover grace period must still KILL every leftover group before the slot
     # can be freed; otherwise the wrapper exits leaving the leftover running.
-    kill -KILL -- -"$group" 2>/dev/null || true
+    groups=${TRACKED_GROUPS:-$group}
+    for g in $groups; do
+      kill -KILL -- -"$g" 2>/dev/null || true
+    done
     n=0
-    while [ "$n" -lt 10 ] && ! _factory_check_group_gone "$group"; do sleep 0.1; n=$((n + 1)); done
-    _factory_check_group_gone "$group" || keep=1
+    all_gone=0
+    while [ "$n" -lt 10 ]; do
+      all_gone=1
+      for g in $groups; do
+        _factory_check_group_gone "$g" || { all_gone=0; break; }
+      done
+      [ "$all_gone" = 1 ] && break
+      sleep 0.1
+      n=$((n + 1))
+    done
+    [ "$all_gone" = 1 ] || keep=1
   fi
   if [ -n "${TICKET:-}" ] && [ "$keep" = 0 ]; then rm -f "$TICKET" 2>/dev/null || true; fi
   exit "$code"
@@ -542,6 +583,21 @@ if ! record_child "$CHILD_GROUP" || ! update_lock_child "$CHILD_GROUP" || ! : > 
 fi
 
 rc=0
+TRACKED_GROUPS=$CHILD_GROUP
+track_ticks=0
+while :; do
+  groups=$(signal_process_groups)
+  # shellcheck disable=SC2086
+  new=$(groups_new "$TRACKED_GROUPS" $groups)
+  if [ -n "$new" ]; then
+    # shellcheck disable=SC2086
+    TRACKED_GROUPS=$(groups_add "$TRACKED_GROUPS" $new)
+    record_extra_groups $TRACKED_GROUPS
+  fi
+  kill -0 "$CHILD_PID" 2>/dev/null || break
+  if [ "$track_ticks" -lt 20 ]; then sleep 0.05; else sleep 0.25; fi
+  track_ticks=$((track_ticks + 1))
+done
 wait "$CHILD_PID" || rc=$?
 CHILD_PID=""
 STOPPING_LEFTOVER=1

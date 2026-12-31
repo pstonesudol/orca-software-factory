@@ -466,6 +466,39 @@ ok "check background: the next check starts after the slot is freed" "wait_for 5
 wait "$LAST_BG" 2>/dev/null || true
 ok "check background: no check tickets are left" "wait_for 5 no_tickets"
 
+echo "--- a check that exits leaving a child in a separate process group keeps its slot until it stops"
+write_policy 1
+fresh_events sepgbg
+cat > "$T/bin/sepg-cmd" <<'EOF'
+#!/bin/bash
+pidfile=$1
+trap '' TERM INT HUP
+set -m
+bash -c 'trap "" TERM INT HUP; printf "%s\n" "$$" > "$1"; while :; do sleep 0.05; done' _ "$pidfile" &
+sleep 0.3
+exit 0
+EOF
+chmod +x "$T/bin/sepg-cmd"
+( FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_CHECK_GROUP_GRACE_SECONDS=2 \
+    "$D/bin/with-check.sh" -- "$T/bin/sepg-cmd" "$EVENTS/sepg.pid" \
+    >/dev/null 2>"$EVENTS/sepg.err"; printf '%s\n' "$?" > "$EVENTS/sepg.rc" ) &
+sepgcheck=$!
+printf '%s\n' "$sepgcheck" >> "$T/bgpids"
+ok "separate group background: the command starts a TERM-ignoring child in its own group" "wait_for 5 test -s '$EVENTS/sepg.pid'"
+sepgchild=$(cat "$EVENTS/sepg.pid" 2>/dev/null || true)
+printf '%s\n' "$sepgchild" >> "$T/bgpids"
+ok "separate group background: the child is its own group leader" "[ \"\$(LC_ALL=C ps -o pgid= -p '$sepgchild' 2>/dev/null | tr -d '[:space:]')\" = '$sepgchild' ]"
+launch_check "$EVENTS/second-sepg.err" -- touch "$T/second-sepg-ran"
+ok "separate group background: the next check waits while the leftover child runs" "wait_for 5 file_has '$EVENTS/second-sepg.err' 'with-check: waiting for a free check slot'"
+ok "separate group background: the next check has not started" "[ ! -e '$T/second-sepg-ran' ]"
+ok "separate group background: the first wrapper returns after stopping the leftover" "wait_for 10 test -f '$EVENTS/sepg.rc'"
+wait "$sepgcheck" 2>/dev/null || true
+ok "separate group background: the first wrapper exits 0" "[ \"\$(cat '$EVENTS/sepg.rc' 2>/dev/null)\" = 0 ]"
+ok "separate group background: the leftover child is stopped before the next check starts" "wait_for 5 pid_gone '$sepgchild'"
+ok "separate group background: the next check starts after the slot is freed" "wait_for 5 test -f '$T/second-sepg-ran'"
+wait "$LAST_BG" 2>/dev/null || true
+ok "separate group background: no check tickets are left" "wait_for 5 no_tickets"
+
 echo "--- a signal during the leftover grace period kills the leftover group before freeing the slot"
 write_policy 1
 fresh_events siggrace
