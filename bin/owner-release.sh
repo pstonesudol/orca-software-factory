@@ -885,6 +885,15 @@ run_release() {
   need_plan=0; [ "$init_plan" = 1 ] && need_plan=1
   need_agent=0; [ "$init_agent" = 1 ] || need_agent=1
 
+  # Re-check the claim right before the first write so a worker that claimed the ticket after the
+  # first check is not moved.
+  claim_state_check "$REL_PROJECT" "$KEY"; rc=$?
+  if [ "$rc" = 2 ]; then
+    emit_release 3 false false claim-unreadable "The claim for $KEY cannot be read." "$REL_PROJECT" not-tried not-tried not-tried "$init_remaining"
+  elif [ "$rc" = 1 ]; then
+    emit_release 4 false false already-started "The ticket $KEY has an active claim and is already started." "$REL_PROJECT" not-tried not-tried not-tried "$init_remaining"
+  fi
+
   if [ "$need_state" = 1 ]; then
     trap '' TERM INT HUP
     WRITE_STARTED=1

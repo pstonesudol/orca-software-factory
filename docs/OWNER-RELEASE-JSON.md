@@ -121,7 +121,7 @@ Example success answer:
 8. Refuse `unknown-project` when the project is not configured, `finished` when the ticket is finished, `idea` when it has the idea or spec-ready label, and `needs-human` when it has `needs-human`.
 9. Confirm the key is in the owner list read for that project the same way `list` reads it, otherwise `not-owner-ticket`. A failed list read gives `linear-unreadable`.
 10. When the ticket has `agent-ready`, no plan label and a state that is eligible or of type `started`, answer `already-released` with exit 0 and no writes.
-11. If work remains and an active claim exists (stage not `released` or `done`), or the ticket has `agent-ready` and is of type `started`, refuse with `already-started`. An unreadable claim gives `claim-unreadable`.
+11. If work remains and an active claim exists (stage not `released` or `done`), or the ticket has `agent-ready` and is of type `started`, refuse with `already-started`. An unreadable claim gives `claim-unreadable`. The claim is checked again right before the first write, and a claim that appeared meanwhile refuses with `already-started` before anything is written.
 12. Write only what is needed, stopping at the first failure: move the state to `linear.eligibleStates[0]` when the state is not eligible, remove the plan approval label (`ideas.labels.childPlanLabel`, default `plan-approval-required`), then add `agent-ready` last.
 13. Read the ticket again and report from what Linear shows, not from the write exit codes, because a failed or timed out write may still have applied.
 
