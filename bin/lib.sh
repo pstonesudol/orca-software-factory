@@ -425,7 +425,8 @@ owner_ask_signal() { # FILE -> 0 when the claim had been left with the owner
     or ((.factoryReleaseReason // "") != "")' "$1" >/dev/null 2>&1
 }
 # fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta, clashRoundsDelta,
-# extraReviewRoundsDelta and set fields) from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
+# extraReviewRoundsDelta, set fields and del field names) from DIR/*.json into FILE, then remove the
+# journal files. Caller holds the claim lock.
 fold_pending_updates() { # DIR FILE
   local dir=$1 file=$2
   [ -d "$dir" ] || return 0
@@ -437,9 +438,11 @@ fold_pending_updates() { # DIR FILE
       | (.[1:] | map(.clashRoundsDelta // 0) | add // 0) as $clash_delta
       | (.[1:] | map(.extraReviewRoundsDelta // 0) | add // 0) as $review_delta
       | (.[1:] | map(.set // {}) | add // {}) as $sets
-      | ($s | .attempts = ((.attempts // 0) + $delta)
+      | (.[1:] | map(.del // []) | add // []) as $dels
+      | (($s | .attempts = ((.attempts // 0) + $delta)
             | .clashRounds = ((.clashRounds // 0) + $clash_delta)
-            | .extraReviewRounds = ((.extraReviewRounds // 0) + $review_delta)) + $sets
+            | .extraReviewRounds = ((.extraReviewRounds // 0) + $review_delta)) + $sets)
+      | reduce $dels[] as $k (.; del(.[$k]))
     ' "$file" "${files[@]}" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"; then
     rm -f "${files[@]}"
     return 0
@@ -700,6 +703,45 @@ finished_fix_round_kind() {
   else
     printf 'real\n'
   fi
+}
+# hand_clash_round FILE REPO HEAD: 0 only for a hand-started fix after a proven clash, that is a claim
+# whose dispatchStage is fix with neither lastFixRoundKind nor lastFixRoundDispatch recorded, a
+# non-empty string clashCountedHead, and a current head that is clashCountedHead or descends from it
+# (one read-only merge-base compare). Any other dispatchStage (a finished root-cause step, say), an
+# unreadable or mismatching read returns 1, so an unproven case stays a real-problem round.
+hand_clash_round() { # FILE REPO HEAD
+  local file=$1 repo=$2 head=${3:-} counted mb
+  [ -n "$head" ] || return 1
+  jq -e '((.dispatchStage // "") == "fix") and ((.lastFixRoundKind // "") == "") and ((.lastFixRoundDispatch // "") == "")' "$file" >/dev/null 2>&1 || return 1
+  counted=$(jq -r 'if (.clashCountedHead | type) == "string" then .clashCountedHead else "" end' "$file" 2>/dev/null) || return 1
+  [ -n "$counted" ] || return 1
+  mb=$(retry cr_merge_base "$repo" "$counted" "$head" 2>/dev/null) || return 1
+  [ -n "$mb" ] && [ "$mb" = "$counted" ]
+}
+# count_round FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD] [SPEND_RECORD] [CURRENT_HEAD]: count one
+# round of KIND in the claim's matching counter in one atomic write. Unless SPEND_RECORD=0, spend the
+# finished round record (lastFixRoundKind and lastFixRoundDispatch) in that same write, so no later
+# sweep can count that finished round again; a failed-start retry charge keeps the record so the same
+# finished round still knows its kind on the next sweep. When CLASH_HEAD is non-empty on a clash
+# round, record it in clashCountedHead. CLEAR_CLASH_HEAD=1 removes clashCountedHead; a real round
+# keeps it only when CURRENT_HEAD is non-empty and equals the recorded head, so a transient read
+# failure on the same proven head does not drop the proof, and removes it on any other or unreadable
+# head so an old proof never covers a later unrelated fix.
+count_round() { # FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD] [SPEND_RECORD] [CURRENT_HEAD]
+  local file=$1 kind=${2:-real} clear=${3:-0} head=${4:-} spend=${5:-1} cur=${6:-} field
+  field=$(round_counter_field "$kind")
+  [[ "$clear" =~ ^[01]$ ]] || clear=0
+  [[ "$spend" =~ ^[01]$ ]] || spend=1
+  jq --arg f "$field" --arg k "$kind" --arg h "$head" --argjson clear "$clear" --argjson spend "$spend" --arg cur "$cur" '
+    .[$f]=((.[$f]//0)+1)
+    | (if $spend == 1 then del(.lastFixRoundKind, .lastFixRoundDispatch) else . end)
+    | (if $k == "clash" and $h != "" then .clashCountedHead=$h
+       elif $clear == 1 then del(.clashCountedHead)
+       elif $k == "real" then
+         (if $cur != "" and ((.clashCountedHead | type) == "string") and .clashCountedHead == $cur
+          then . else del(.clashCountedHead) end)
+       else . end)
+  ' "$file" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"
 }
 # round_budget_ok FILE KIND [EXTRA_USED]: 0 when a round of KIND may start, 1 when its own limit is
 # reached. A real round is gated only by limits.maxRemediationAttempts, a clash round only by
@@ -1696,6 +1738,7 @@ apply_fix_start_update() { # KEY STAGE [DISPATCH]
     | .lastFixRoundKind = $kind
     | (if $kind == "review" then .extraReviewRetries = 0 else . end)
     | (if $disp != "" then .lastFixRoundDispatch = $disp else del(.lastFixRoundDispatch) end)
+    | (if $kind == "real" then del(.clashCountedHead) else . end)
     | (if ($p.staleReviewPending // false) == true
        then .staleReviewPending = true
           | .pendingStaleReviewHead = ($p.pendingStaleReviewHead // null)
