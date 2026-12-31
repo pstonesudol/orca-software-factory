@@ -428,6 +428,16 @@ ok "opencode start: run.sh exits 0" "[ $rc = 0 ]"
 ok "opencode start: sends --agent opencode --model stub/a" "grep -q '^orca orchestration worker-start .* --agent opencode --model stub/a ' '$STUB_LOG'"
 ok "opencode start: never sends --agent claude" "! grep -q -- '--agent claude' '$STUB_LOG'"
 
+echo "--- DEV-816: only script starts pass --from, native chat starts keep the default caller"
+new_claim ENG-180
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; env -u FACTORY_SCRIPT_START ORCA_TERMINAL_HANDLE=term_chat "$SFT/bin/run.sh" ENG-180 dev stub/a > "$T/run180.out" 2>&1 || rc=$?
+ok "chat start: run.sh exits 0 and sends no --from" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q -- '--from' '$STUB_LOG'"
+new_claim ENG-181
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; env FACTORY_SCRIPT_START=1 ORCA_TERMINAL_HANDLE=term_runner "$SFT/bin/run.sh" ENG-181 dev stub/a > "$T/run181.out" 2>&1 || rc=$?
+ok "script start: run.sh exits 0 and passes --from the script runner handle" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start .* --from term_runner ' '$STUB_LOG'"
+
 # 3. First model fails with a clear error; the second policy entry is used.
 new_claim ENG-103
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"

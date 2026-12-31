@@ -104,6 +104,7 @@ ok "doc says places count per repository and several entries can be merging" "gr
 ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead processes are left out' '$DOC'"
 ok "doc documents dashboard.actions.approve and links OWNER-APPROVE-JSON.md" "grep -Fq 'dashboard.actions.approve' '$DOC' && grep -Fq '[OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md)' '$DOC'"
 ok "doc documents the owner-release feature and links OWNER-RELEASE-JSON.md" "grep -Fq 'owner-release' '$DOC' && grep -Fq '[OWNER-RELEASE-JSON.md](OWNER-RELEASE-JSON.md)' '$DOC'"
+ok "doc documents the reports feature and links REPORTS-JSON.md" "grep -Fq 'reports' '$DOC' && grep -Fq '[REPORTS-JSON.md](REPORTS-JSON.md)' '$DOC'"
 
 echo "--- contract document questions and ownerQueue corrections"
 ok "doc removes the Orca item claim from ownerQueue" "! grep -Fq 'Orca item' '$DOC'"
@@ -195,8 +196,8 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions and owner-release" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions, owner-release and reports" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null) and (index(\"reports\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"actions\",\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"questions\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: questions sits between ownerQueue and mergeLine" \

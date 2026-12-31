@@ -159,6 +159,8 @@ case "$1 $2" in
     [ "${STUB_LINEAR_STATE_MISSING:-0}" = 1 ] && STATE_JSON='"state":null'
     echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]'),$STATE_JSON}}}"
     exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_r","connected":true,"writable":true}}}'; exit 0;;
+  "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_r"}}}'; exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
   "orchestration send") echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}'; exit 0;;
   "bot chats") echo '{"ok":true,"result":{"chats":[]}}'; exit 0;;
@@ -2137,6 +2139,39 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
 ok "F14 bot route exit 1 (clear failure): charges one attempt, the same as a failed worker review start" "[ $rc = 0 ] && grep -q 'failed to request a bot review for ENG-1 PR 5' '$T/log/out' && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+rs_stub 0
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(FACTORY_SCRIPT_START=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "bot route script start: leaves the bot review request to a session instead of starting it from the health sweep" "[ $rc = 0 ] && ! grep -q 'review-stage.sh args' '$STUB_LOG' && grep -q '^bot-review ENG-1 PR 5 project=Test App: ' '$T/log/out' && grep -q 'bot review left to a session because a script-started request would lose its reply' '$SFT/logs/factory.jsonl' && jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
+cp "$T/review-stage.sh.real" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+
+echo "--- DEV-816 F36: a script-started bot review request applies the round start record when the session starts the review"
+claim fix 3
+jq '.clashRounds=1 | .dispatchId="disp-hand" | .dispatchStage="fix" | .reviewApproved=false |
+    .clashCountedHead="oldhead" | .staleReviewPending=true | .pendingStaleReviewHead="def456" |
+    .pendingStaleReviewPr="5"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(FACTORY_SCRIPT_START=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F36 setup: script-started hand clash bot review request reaches a session with a pending round start record" "[ $rc = 0 ] && grep -q '^bot-review ENG-1 PR 5 project=Test App: ' '$T/log/out' && jq -e '.stage==\"fix\" and .roundStartPending.head==\"def456\" and .roundStartPending.pr==\"5\" and .roundStartPending.writeClash==true and .roundStartPending.clashDispatch==\"disp-hand\" and .clashCountedHead==\"oldhead\" and .staleReviewPending==true' '$F' >/dev/null"
+reset_env
+GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SFT/bin/review-stage.sh" start ENG-1 5 > "$T/log/f36-review-start" 2>&1; rrc=$?
+ok "F36: the session's real review-stage.sh start applies the round start record and spends clashCountedHead" "[ $rrc = 0 ] && jq -e '.stage==\"review\" and .reviewRoute==\"bot\" and .botHead==\"def456\" and .staleReviewStartedHead==\"def456\" and .staleReviewStartedPr==\"5\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not) and (has(\"roundStartPending\")|not)' '$F' >/dev/null"
+jq '.botSentAt="2020-01-01T00:00:00Z"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F36: a later sweep past botReplyTimeoutMinutes sees the review for this head running, asks no owner and adds no needs-human" "[ $rc = 0 ] && grep -q 'review for head def456 is running' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.attempts==3 and (.ownerAskedAt // null)==null and .needsHuman != true' '$F' >/dev/null"
+
+# A later hand-started fix on the same head must not be counted as another clash round now that the proof is spent.
+jq '.stage="fix" | .dispatchStage="fix" | .dispatchId="disp-later" | .reviewApproved=false |
+    del(.reviewRoute, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt, .lastFixRoundKind, .lastFixRoundDispatch,
+        .staleReviewPending, .staleReviewStartedHead, .staleReviewStartedPr, .roundStartPending)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F36: a later hand fix is not counted as a clash round once the proof was spent by the started bot review" "[ $rc = 0 ] && grep -q 'orca linear comment add ENG-1' '$STUB_LOG' && grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1 and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && ! grep -q 'moved ENG-1 to stage review' '$T/log/out'"
 cp "$T/review-stage.sh.real" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
 jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
@@ -3748,6 +3783,40 @@ rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HANDOVER_MAP="dis
 ok "F5 handed-on fix: latest dispatch disp-2 finished before the review, so it restarts the fix" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && grep -q 'unaddressed factory review findings' '$T/log/out'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-816: a script-started worker waiting for a session handoff gets no fix round"
+claim fix 1
+jq '.dispatchId="disp-lead" | .leadPending="disp-lead"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/lead.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "handoff waiting: remediate exits 0, prints the skip and starts no fix worker" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: script-started worker disp-lead is waiting for a session handoff' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "handoff waiting: no round is charged, no label or comment is written and the claim is unchanged" "cmp -s '$F' '$T/lead.before' && grep -q 'no round charged' '$SFT/logs/factory.jsonl' && ! grep -q 'linear comment add\|linear label add\|pr comment\|add-label' '$STUB_LOG'"
+ok "handoff waiting: the claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run_dry)
+ok "handoff waiting: a dry run prints the same skip and writes nothing" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: script-started worker disp-lead is waiting for a session handoff' '$T/log/out' && cmp -s '$F' '$T/lead.before'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-816: a held pr-<N> lock still blocks the fix worker when bin/sweep.sh runs the health sweep"
+# The real precheck-health.sh gate and the real health scripts run under bin/sweep.sh against the stubs above.
+SWR="$SFT/state/sweeps/health/report.json"
+SWEEP_HEALTH_RC=0
+sweep_health() { reset_env; rm -rf "$SFT/state/sweeps"; env GH_TRY_FAST=1 "$@" "$SFT/bin/sweep.sh" health > "$T/log/sweep.out" 2> "$T/log/sweep.err" </dev/null; SWEEP_HEALTH_RC=$?; }
+claim released 0
+cp "$F" "$T/sweep-lock.before"
+"$SFT/bin/lock.sh" acquire pr-5 "fix-OTHER" 90
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+sweep_health STUB_UNRESOLVED_THREADS=1
+ok "sweep with pr-5 held: remediate.sh ran and reported the held lock" "jq -e '[.outputs[]|select(.script==\"remediate.sh\")|.lines[]|select(test(\"report ENG-1 PR 5: the pr-5 lock is held\"))]|length==1' '$SWR' >/dev/null"
+ok "sweep with pr-5 held: no worker is started, no label is written and the claim is unchanged" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear label add\|--add-label' '$STUB_LOG' && cmp -s '$F' '$T/sweep-lock.before' && [ \"\$('$SFT/bin/lock.sh' show pr-5)\" = fix-OTHER ]"
+"$SFT/bin/lock.sh" release pr-5
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+sweep_health STUB_UNRESOLVED_THREADS=1
+ok "sweep with pr-5 free: the same blocker gets its one fix worker by script, as before" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+ok "sweep with pr-5 free: the script-started fix worker waits for one session handoff" "jq -e '.leadPending==\"disp-1\" and .dispatchId==\"disp-1\"' '$F' >/dev/null && grep -q -- '--from term_r' '$STUB_LOG'"
+ok "sweep with pr-5 free: no session starts after remediate.sh starts the worker" "[ $SWEEP_HEALTH_RC = 1 ] && [ ! -s '$T/log/sweep.out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$SWR' >/dev/null && ! jq -e '.decisions|tostring|test(\"pr-threads\")' '$SWR' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+rm -rf "$SFT/state/sweeps"
 echo "--- DEV-818: root-cause step, exit 8 and exit 9 behaviour"
 jq '.limits.maxRemediationAttempts=2 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=0 | .limits.maxReviewRounds=3 | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 rm -f "$STUB_LINEAR_LABELS_FILE" "$SFT/state/claims/test-app/ENG-1/root-cause.md" "$SFT/tmp/ENG-1-root-cause.md"

@@ -358,7 +358,8 @@ case "$CMD" in
     )
     | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now
        then .onHold = true | .updatedAt = $now
-            | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+            | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue,
+                  .leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor)
        else . end)
   ' "$F" > "$F.tmp.$$" || { rm -f "$F.tmp.$$"; exit 1; }
   mv "$F.tmp.$$" "$F" || exit 1
@@ -495,7 +496,8 @@ case "$CMD" in
        else . end)
     | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now
        then .onHold = true | .updatedAt = $now
-            | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+            | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue,
+                  .leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor)
        else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
   OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F" 2>/dev/null) || OQ=""
   if [ -z "$OLD_OQ" ] && [ -n "$OQ" ] && [ "$OQ" = "$NOW" ]; then
@@ -541,7 +543,8 @@ case "$CMD" in
       | .reviewRounds.stopReason = $reason
       | .onHold = true
       | .updatedAt = $now
-      | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+      | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue,
+            .leadPending, .leadReadyAt, .leadTakenAt, .leadTakenFor)
     else . end' "$F" > "$F.tmp.$$" || { rm -f "$F.tmp.$$"; exit 1; }
   mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
   NEW_OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F" 2>/dev/null) || NEW_OQ=""

@@ -376,6 +376,7 @@ stageRouting.codeReviewer
 ideas.output
 modelNotes.architect
 scoring.note
+promptCache.note
 EOF
 }
 
@@ -391,6 +392,7 @@ limits
 heldAnswers
 reconciliation
 models
+promptCache
 prComments
 merge
 watch
@@ -514,7 +516,7 @@ structure_problems() { # PAGE
     }
   ' "$page"
   hcount=$(grep -Fxc -- '| Key | Type | Default | What it does | Read by | Validated |' "$page" || true)
-  want=17
+  want=18
   [ "$hcount" = "$want" ] || echo "expected $want six-column policy table headers, found $hcount"
   return 0
 }
@@ -782,6 +784,7 @@ fixture_section_for_key() {
     heldAnswers.*) echo "heldAnswers" ;;
     reconciliation.*) echo "reconciliation" ;;
     models.*) echo "models" ;;
+    promptCache.*) echo "promptCache" ;;
     prComments.*) echo "prComments" ;;
     merge.*) echo "merge" ;;
     watch.*) echo "watch" ;;

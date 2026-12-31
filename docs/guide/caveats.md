@@ -45,6 +45,12 @@
 - Cheap prechecks keep the AI sweeps from waking when there is nothing to do: intake checks enabled, free non-held slots, the held cap (`limits.maxHeldClaims`), eligible tickets with the right assignee, active and held claims, and blockers; health asks the real remediation scripts with `--dry` and inspects only `factory/*` pull requests; ideas matches real work lines.
 - Keep a dry-run mode and a single-ticket allowlist (`onlyIssues`) for every new behavior.
 
+## Script-first scheduled checks (DEV-816)
+Scheduled sweeps now run `bin/sweep.sh <kind>` as the precheck; exit 0 starts a Factory Lead session for a decision or failure report, exit 1 is quiet, and the script itself never exits 2.
+A missing `jq` or unreadable policy prints the reason and exits 0, while a script failure, a gate that exits 2 twice, a dead job or a job over 30 minutes always produces a failure report and a session.
+The session reads `state/sweeps/<kind>/report.md` and acknowledges it once with `bin/sweep.sh ack <kind> <id>`; it does not rerun the sweep.
+Event automations keep their AI session and prompts, and `precheck-conflicts.sh` is live only and not in this repository.
+
 Authored by AI
 
 <!-- Claude review trial: safe to close without merging. -->

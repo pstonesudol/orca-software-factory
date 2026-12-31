@@ -49,3 +49,11 @@ This covers the "waits for pull request 144, then gets a conflict fix" case, and
 - Release is refused unless `dashboard.actions.release` is the JSON boolean `true`; the switch is `false` by default, and `list` still works while it is off and reports `releaseEnabled`.
 - Bots may run `bin/owner-release.sh list`, but bots must never run `bin/owner-release.sh release`; only the owner runs release.
   The release answer is described in [docs/OWNER-RELEASE-JSON.md](../OWNER-RELEASE-JSON.md).
+
+## Script-first prechecks and handoffs
+The intake and health prechecks still exit 0 for work, 1 for nothing and 2 for a broken read, and every exit 0 prints one `wake` line naming a reason and the key or pull request, such as `eligible KEY`.
+`bin/sweep.sh` never exits 2: a missing `jq` or unreadable policy prints the reason and exits 0 so a session sees it, and a script failure becomes a report with the script name, exit code and last 20 lines.
+A script-started worker with `leadPending` equal to its dispatch waits for one session; `bin/recover.sh` and `bin/remediate.sh` skip it with no attempt charged, and once the worker has settled or asked a question, `bin/watchdog.sh` keeps it for `limits.stageTimeoutMinutes` from `leadReadyAt`, or from `leadTakenAt` when a session took that same signal later (recorded in `leadTakenFor`), or until the hard cap before releasing it with needs-human, while a live worker with no pending question keeps the usual live-worker checks.
+An unreadable worker in `bin/handoffs.sh list` is reported as kept, never as settled, and `bin/handoffs.sh take` fails when the claim moved on or that same handoff signal was taken less than 30 minutes ago.
+A `question` handoff tells the session to find the pending question with `orca orchestration inbox --pending-questions --json` and answer it with `orca orchestration reply --id <message id> --body '<answer>'`.
+`bin/handoffs.sh take` records the signal in `leadTakenFor`, so a later result or a second question is listed again without waiting 30 minutes.
