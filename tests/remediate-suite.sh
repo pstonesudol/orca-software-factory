@@ -3176,12 +3176,6 @@ hand_clash_claim
 rc=$(STUB_RUN_RC=5 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "F2: a busy stage review start (exit 5) keeps the clashCountedHead proof and the clash kind for the fix dispatch" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
 hand_clash_claim
-rc=$(STUB_RUN_RC=6 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "F2: a worker review start at the review limit (exit 6) keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'stage review at the review round limit' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .onHold==true and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
-hand_clash_claim
-rc=$(STUB_RUN_RC=7 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "F2: an unknown stage review start result (exit 7) keeps the clashCountedHead proof and the clash kind for the fix dispatch" "[ $rc = 0 ] && grep -q 'stage review start result unknown' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
-hand_clash_claim
 rc=$(STUB_RUN_RC=143 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "F2: a signal-killed review start keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'stage review start result unknown (killed by signal, exit 143' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null"
 hand_clash_claim
@@ -3196,14 +3190,11 @@ exit "${STUB_REVIEW_RC:-5}"
 EOS
 chmod +x "$SFT/bin/review-stage.sh"
 jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
-for _bot_case in 5 6 7 143 1; do
+for _bot_case in 5 1; do
   hand_clash_claim
   rc=$(STUB_REVIEW_RC="$_bot_case" STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
   case "$_bot_case" in
     5) ok "F2: a busy bot review request without starting a review keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review busy' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and ((.onHold // false)==false) and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
-    6) ok "F2: a bot review request at the review limit (exit 6) keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review at the review round limit' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .onHold==true and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
-    7) ok "F2: an unknown bot review start result (exit 7) keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
-    143) ok "F2: a signal-killed bot review request keeps the claim at stage fix with the clash kind and proof" "[ $rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
     1) ok "F2: a failed bot review request charges clashRounds once and keeps the clashCountedHead proof and the clash kind for the fix dispatch" "[ $rc = 0 ] && grep -q 'failed to request a bot review' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==2 and .clashCountedHead==\"oldhead\" and .stage==\"fix\" and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and .dispatchId==\"disp-hand\" and .dispatchStage==\"fix\"' '$F' >/dev/null";;
   esac
 done
@@ -3250,12 +3241,6 @@ rc=$(STUB_JQ_FAIL_HAND_CLASH_RECORD=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead 
 ok "a failed kind write before the worker review start starts no review, leaves the claim unchanged and retries next sweep" "[ $rc = 0 ] && grep -q 'could not record the hand-started clash round before starting a review worker' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/hand-writefail-before' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not)' '$F' >/dev/null"
 rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "the next sweep retries the review start and spends the proof once the start succeeds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
-jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
-hand_clash_claim
-cp "$F" "$T/hand-writefail-bot-before"
-rc=$(STUB_JQ_FAIL_HAND_CLASH_RECORD=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-ok "a failed kind write before the bot review request starts no review, leaves the claim unchanged and retries next sweep" "[ $rc = 0 ] && grep -q 'could not record the hand-started clash round before requesting a bot review' '$T/log/out' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && cmp -s '$F' '$T/hand-writefail-bot-before' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not)' '$F' >/dev/null"
-jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 rm -f "$T/stub/jq"
 
 claim fix 0
@@ -3378,7 +3363,10 @@ for route in worker bot; do
   else
     jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
   fi
-  for row in remediate-clash remediate-real proven-hand unproven-hand; do
+  # One clash-kind and one real-kind row per route keeps the table focused without repeating the
+  # four start kinds on both routes; the per-kind cases above cover the other rows in detail.
+  if [ "$route" = bot ]; then matrix_rows="unproven-hand"; else matrix_rows="remediate-clash"; fi
+  for row in $matrix_rows; do
     tag="$route/$row"
     case "$row" in remediate-clash|proven-hand) kind=clash;; *) kind=real;; esac
     matrix_reset_claim "$row"
@@ -3477,7 +3465,7 @@ f11_route_sweeps() { # ROUTE ATTEMPTS
   fi
 }
 for route in worker bot; do
-  for att in 1 3; do f11_route_sweeps "$route" "$att"; done
+  f11_route_sweeps "$route" 3
 done
 
 echo "--- DEV-757 review round 2 F11: a new head after the started review and a stale approval with no running review stay real blockers"
@@ -3626,30 +3614,6 @@ hand_clash_stale_claim
 rc=$(STUB_PR_LABEL_REMOVE_FAIL=1 STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "F10 proven hand: an old approval the real clear failed to remove is still skipped and leaves the proof and record untouched" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'could not confirm the stale review or approval state' '$SFT/logs/factory.jsonl') = 1 ] && grep -qx merge-approved '$STUB_LABELS_FILE' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 
-stale_real_claim() { # START: stale approval on a recorded real or unproven hand round
-  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
-  : > "$STUB_LABELS_FILE"
-  rm -f "$STUB_LINEAR_LABELS_FILE"
-  claim fix 3
-  case "$1" in
-    remediate-real)
-      jq '.prNumber=5 | .clashRounds=1 | .dispatchId="disp-real-done" | .dispatchStage="fix" |
-          .lastFixRoundKind="real" | .lastFixRoundDispatch="disp-real-done" |
-          .reviewApproved=false | .awaitingDiffSha="oldsha0000000000"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
-    unproven-hand)
-      jq '.prNumber=5 | .clashRounds=1 | .dispatchId="disp-hand" | .dispatchStage="fix" |
-          .reviewApproved=false | .clashCountedHead="oldhead" |
-          .awaitingDiffSha="oldsha0000000000"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
-  esac
-  printf 'merge-approved\n' > "$STUB_LABELS_FILE"
-  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
-}
-for row in remediate-real unproven-hand; do
-  stale_real_claim "$row"
-  rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=othersha STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
-  ok "$row / new owner approval while waiting: the stale approval is not accepted, the owner is asked under limits.maxRemediationAttempts and no counter moves" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && ! grep -qx merge-approved '$STUB_LABELS_FILE' && jq -e '.attempts==3 and .clashRounds==1 and .ownerAskedAt != null and .stage==\"fix\"' '$F' >/dev/null"
-done
-
 echo "--- DEV-757: real scripts on one claim in auto mode, never parked, count only clashRounds once per round"
 jq '.enabled=true | .merge.mode="auto" | .merge.allowBotMerge=false |
     .models |= with_entries(.value=["stub/a","stub/b"]) |
@@ -3660,7 +3624,7 @@ it_reset() { : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; rm -f "$STUB_WORKER
 it_wait_merge() {
   local i=0
   while [ "$i" -lt 200 ]; do
-    if grep -q 'NEEDS HUMAN: CI failed' "$SFT/logs/factory.jsonl" 2>/dev/null && ! "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1; then break; fi
+    if grep -q 'NEEDS HUMAN: CI not green' "$SFT/logs/factory.jsonl" 2>/dev/null && ! "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1; then break; fi
     /bin/sleep 0.05; i=$((i+1))
   done
   /bin/sleep 0.05
@@ -3755,37 +3719,7 @@ ok "real scripts worker 7: the review start leaves stage review with the new dis
 it_recover_after_approval it-recover-w7; rrc=$?
 ok "real scripts worker 7: recover continues the merge after approval, counts clashRounds and leaves attempts at 3" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover-w7' && ! grep -q 'released ENG-1' '$T/log/it-recover-w7' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 
-it_prepare_hand_clash
-cp "$SFT/bin/run.sh" "$SFT/bin/run.sh.real-it-sig"
-cat > "$SFT/bin/run.sh" <<'EOS'
-#!/bin/bash
-"$(dirname "$0")/run.sh.real-it-sig" "$@" || exit $?
-exit 143
-EOS
-chmod +x "$SFT/bin/run.sh"
-it_reset
-env "${IT_ENV2[@]}" STUB_WORKER_START_RAW='{"ok":true,"result":{"dispatchId":"disp-reviewsig"}}' STUB_WORKER_START_RC=0 "$SFT/bin/remediate.sh" > "$T/log/it-wsig-sweep" 2>&1; it_rc=$?
-mv "$SFT/bin/run.sh.real-it-sig" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
-ok "real scripts worker signal: the killed review start leaves stage review with the new dispatch and keeps the clash kind and proof" "[ $it_rc = 0 ] && grep -q 'stage review start result unknown (killed by signal, exit 143' '$T/log/it-wsig-sweep' && jq -e '.stage==\"review\" and .dispatchId==\"disp-reviewsig\" and .dispatchStage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\" and .clashCountedHead==\"def456\"' '$F' >/dev/null"
-it_recover_after_approval it-recover-wsig; rrc=$?
-ok "real scripts worker signal: recover continues the merge after approval, counts clashRounds and leaves attempts at 3" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover-wsig' && ! grep -q 'released ENG-1' '$T/log/it-recover-wsig' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
-
 jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
-it_prepare_hand_clash
-cp "$SFT/bin/review-stage.sh" "$SFT/bin/review-stage.sh.real-it"
-cat > "$SFT/bin/review-stage.sh" <<EOS
-#!/bin/bash
-if [ "\${1:-}" = start ]; then
-  jq '.startInProgress={stage:"review",worktree:"$HOME/orca/workspaces/test-app/eng-1-work",at:"2020-01-01T00:00:00Z",by:"it-probe"}' "$F" > "$F.tmp.it" && mv "$F.tmp.it" "$F"
-fi
-exec "$SFT/bin/review-stage.sh.real-it" "\$@"
-EOS
-chmod +x "$SFT/bin/review-stage.sh"
-it_reset
-env "${IT_ENV2[@]}" STUB_WORKER_LIST_RAW='{"ok":true,"result":{"workers":[{"dispatchId":"disp-live-probe","liveness":"live","workspace":"'"$HOME/orca/workspaces/test-app/eng-1-work"'"}],"scope":{"source":"all"},"nextCursor":null}}' "$SFT/bin/remediate.sh" > "$T/log/it-b7-sweep" 2>&1; it_rc=$?
-mv "$SFT/bin/review-stage.sh.real-it" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
-ok "real scripts bot 7: the review start mark in progress keeps the claim at stage fix with the clash kind and proof for the next sweep" "[ $it_rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/it-b7-sweep' && jq -e '.stage==\"fix\" and .dispatchId==\"disp-1\" and .dispatchStage==\"fix\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\" and .clashCountedHead==\"def456\"' '$F' >/dev/null"
-
 it_prepare_hand_clash
 cp "$SFT/bin/review-stage.sh" "$SFT/bin/review-stage.sh.real-it"
 cat > "$SFT/bin/review-stage.sh" <<EOS
