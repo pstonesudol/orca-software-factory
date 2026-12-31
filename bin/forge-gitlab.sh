@@ -160,18 +160,39 @@ _gl_build() { # FIELDS -> sets FG_JQOBJ (object-construction expression) for a c
 
 forge_gitlab_view() { # REPO NUM FIELDS
   _gl_split "$1"; _gl_build "$3"
-  local raw rc out files
+  local raw rc out files need_files=0 need_counts=0 changes_count
   raw=$(_gl_get "projects/$GL_ENC/merge_requests/$2"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read merge request $2: $raw" >&2; return 1; }
   out=$(printf '%s' "$raw" | jq -c "$FG_JQOBJ"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not map merge request $2's fields" >&2; return 1; }
-  case ",$3," in *",files,"*)
+  case ",$3," in *",files,"*) need_files=1;; esac
+  case ",$3," in *",additions,"*|*",deletions,"*) need_counts=1;; esac
+  if [ "$need_files" = 1 ] || [ "$need_counts" = 1 ]; then
     files=$(_gl_files "$2"); rc=$?
     [ $rc -eq 0 ] || return 1   # _gl_files already printed its own reason
-    out=$(printf '%s' "$out" | jq -c --argjson f "$files" '.files=$f'); rc=$?
-    [ $rc -eq 0 ] || { echo "forge-gitlab: could not attach the file list to merge request $2" >&2; return 1; }
-    ;;
-  esac
+    if [ "$need_counts" = 1 ]; then
+      # A missing changes_count or one ending in "+" means GitLab cut the diff list short, so the totals are unknown
+      # rather than a partial sum. Any per-file null count makes both totals null for the same reason: a partial sum
+      # looks like a real but too small number.
+      changes_count=$(printf '%s' "$raw" | jq -r 'if (.changes_count | type) == "string" then .changes_count else "" end'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse merge request $2's change count" >&2; return 1; }
+      out=$(printf '%s' "$out" | jq -c --argjson f "$files" --arg cc "$changes_count" '
+        def known_count: (type == "number") and . == floor and . >= 0;
+        ([ $f[].additions ]) as $a
+        | ([ $f[].deletions ]) as $d
+        | (($cc | endswith("+")) or any($a[]; known_count | not) or any($d[]; known_count | not)) as $unknown
+        | (if $unknown then null else ($a | add // 0) end) as $add
+        | (if $unknown then null else ($d | add // 0) end) as $del
+        | (if has("additions") then .additions = $add else . end)
+        | (if has("deletions") then .deletions = $del else . end)
+      '); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not attach the line counts to merge request $2" >&2; return 1; }
+    fi
+    if [ "$need_files" = 1 ]; then
+      out=$(printf '%s' "$out" | jq -c --argjson f "$files" '.files=$f'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not attach the file list to merge request $2" >&2; return 1; }
+    fi
+  fi
   printf '%s\n' "$out"
 }
 # _gl_files NUM -> [{path, previousPath, additions, deletions}]. The MR object has no file list (unlike GitHub's PR object), so this
