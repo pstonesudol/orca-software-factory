@@ -53,6 +53,15 @@ clear_backoff() { # KEY
     rm -f "$tmp" 2>/dev/null || true
   fi
 }
+INIT_LOCK_HELD=0
+INIT_LOCK_KEY=""
+INIT_LOCK_OWNER=""
+unlock_init_claim() { # release the per-ticket lock held across claim initialization, once
+  [ "$INIT_LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$INIT_LOCK_KEY" "$INIT_LOCK_OWNER" >/dev/null 2>&1 || true
+  INIT_LOCK_HELD=0
+}
+trap unlock_init_claim EXIT
 stop_requested=0
 check_stop() {
   if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
@@ -175,6 +184,21 @@ while IFS= read -r line; do
     fail "$K: claimctl.sh claim failed (exit $CRC)"
     continue
   fi
+  # Hold the per-ticket claim lock across claim initialization so a health sweep cannot recover
+  # the new claimed ticket while Linear updates or the worktree are still being set up.
+  INIT_LOCK_KEY=$K
+  INIT_LOCK_OWNER="intake-start-$K-$$"
+  CLAIM_LOCK_OWNER="$INIT_LOCK_OWNER" "$SF/bin/claimctl.sh" lock "$K"; LRC=$?
+  if [ "$LRC" != 0 ]; then
+    echo "skip $K: claim busy (lock held); leaving the claim for its current holder"
+    continue
+  fi
+  INIT_LOCK_HELD=1
+  if ! jq -e '.stage == "claimed" and ((.dispatchId // "") == "") and ((.startInProgress // null) == null)' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
+    echo "skip $K: claim changed before initialization; leaving it for its current holder"
+    unlock_init_claim
+    continue
+  fi
   echo "claimed $K"
   CLAIM_STATE=$(jq -r '.linear.claimState // "In Progress"' "$P")
   RESET_TO=$(jq -r '.linear.eligibleStates[0] // "Todo"' "$P")
@@ -184,6 +208,7 @@ Authored by AI" 2>&1); CMC=$?
   if [ "$SRC" != 0 ] || [ "$CMC" != 0 ]; then
     [ "$SRC" = 0 ] || fail "$K: could not set Linear status to $CLAIM_STATE (exit $SRC): $(printf '%s' "$STATUS_ERR" | head -c 200)"
     [ "$CMC" = 0 ] || fail "$K: could not post the claim comment (exit $CMC): $(printf '%s' "$COMMENT_ERR" | head -c 200)"
+    unlock_init_claim
     continue
   fi
   W=$(worktree_of "$K")
@@ -202,6 +227,7 @@ Authored by AI" 2>&1); CMC=$?
         fail "$K: worktree missing and could not be created; could not add needs-human, claim kept for recovery"
       fi
       set_backoff "$K" "worktree creation failed"
+      unlock_init_claim
       continue
     fi
     orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1 || true
@@ -210,20 +236,26 @@ Authored by AI" 2>&1); CMC=$?
   SKIP_ERR=$("$SF/bin/skip.sh" "$K" 2>&1); SKC=$?
   if [ "$SKC" != 0 ]; then
     fail "$K: bin/skip.sh failed (exit $SKC): $(printf '%s' "$SKIP_ERR" | head -c 200)"
+    unlock_init_claim
     continue
   fi
   STAGE=$(first_stage "$K" 2>/dev/null)
   if [ -z "$STAGE" ]; then
     fail "$K: no first stage to start"
+    unlock_init_claim
     continue
   fi
   ROLE=$(stage_role "$STAGE")
   MODEL=$(jq -r --arg r "$ROLE" '.models[$r][0] // empty' "$P" 2>/dev/null)
   if [ -z "$MODEL" ]; then
     fail "$K: no model configured for role $ROLE"
+    unlock_init_claim
     continue
   fi
-  "$SF/bin/run.sh" "$K" "$STAGE" "$MODEL"; RRC=$?
+  # Transfer the held claim lock to run.sh, which verifies the owner and releases it on every exit.
+  INIT_LOCK_HELD=0
+  RUN_SH_LOCK_OWNER="$INIT_LOCK_OWNER" "$SF/bin/run.sh" "$K" "$STAGE" "$MODEL"; RRC=$?
+  "$SF/bin/claimctl.sh" unlock "$K" "$INIT_LOCK_OWNER" >/dev/null 2>&1 || true
   if [ "$RRC" = 0 ]; then
     echo "started $K $STAGE"
   elif [ "$RRC" = 5 ]; then

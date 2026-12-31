@@ -35,6 +35,10 @@ case "$1 $2" in
     if [ "${STUB_STATUS_FAIL:-0}" = 1 ]; then echo "status write failed" >&2; exit 1; fi
     echo "Set $3 to ${5:-Done}"; exit 0;;
   "linear comment")
+    if [ "${STUB_RECOVER_ON_COMMENT:-0}" = 1 ]; then
+      SF="$HOME/.orca/software-factory"
+      "$SF/bin/recover.sh" > "${STUB_RECOVER_LOG:-/dev/null}" 2>&1 || true
+    fi
     if [ "${STUB_COMMENT_FAIL:-0}" = 1 ]; then echo "comment write failed" >&2; exit 1; fi
     exit 0;;
   "linear label")
@@ -47,6 +51,7 @@ case "$1 $2" in
     mkdir -p "$HOME/orca/workspaces/test-app/$name"; exit 0;;
   "worktree set") exit 0;;
   "orchestration worker-list") echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}'; exit 0;;
+  "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-intake-1"}}'; exit 0;;
 esac
 exit 0
 EOS
@@ -59,7 +64,10 @@ cp "$P" "$T/policy.base"
 # stub run.sh and skip.sh so no worker is really started
 cat > "$SF/bin/run.sh" <<'EOS'
 #!/bin/bash
-echo "run.sh $* rc=${STUB_RUN_RC:-0}" >> "$STUB_LOG"
+echo "run.sh $* rc=${STUB_RUN_RC:-0} handover=${RUN_SH_LOCK_OWNER:-}" >> "$STUB_LOG"
+if [ -n "${RUN_SH_LOCK_OWNER:-}" ]; then
+  "$HOME/.orca/software-factory/bin/claimctl.sh" unlock "$1" "$RUN_SH_LOCK_OWNER" >/dev/null 2>&1 || true
+fi
 exit "${STUB_RUN_RC:-0}"
 EOS
 cat > "$SF/bin/skip.sh" <<'EOS'
@@ -68,12 +76,13 @@ echo "skip.sh $*" >> "$STUB_LOG"
 exit 0
 EOS
 chmod +x "$SF/bin/run.sh" "$SF/bin/skip.sh"
+cp "$SF/bin/run.sh" "$T/run.stub"
 reset_case() {
   cp "$T/policy.base" "$P"
   rm -rf "$SF/state/claims" "$SF/state/sweeps" "$HOME/orca" "$SF/state/ideas"
   rm -f "$SF/state/intake-pause.json" "$SF/state/projects.json" "$SF/state/intake-start-backoff.json"
   export STUB_REL_DIR="$T/rels"; mkdir -p "$STUB_REL_DIR"; rm -f "$STUB_REL_DIR"/*.json
-  unset STUB_ISSUES_FILE STUB_UNREADABLE_KEY STUB_RUN_RC STUB_WORKTREE_FAIL STUB_STATUS_FAIL STUB_COMMENT_FAIL STUB_LABEL_FAIL STUB_LIST_FAIL_PROJECT
+  unset STUB_ISSUES_FILE STUB_UNREADABLE_KEY STUB_RUN_RC STUB_WORKTREE_FAIL STUB_STATUS_FAIL STUB_COMMENT_FAIL STUB_LABEL_FAIL STUB_LIST_FAIL_PROJECT STUB_RECOVER_ON_COMMENT STUB_RECOVER_LOG
   : > "$STUB_LOG"
 }
 issues() { printf '%s\n' "$1" > "$T/issues/current.json"; export STUB_ISSUES_FILE="$T/issues/current.json"; }
@@ -86,6 +95,7 @@ run
 ok "eligible tickets are ordered by priority with none last" "[ \"\$(grep '^claimed ' '$T/out' | tr '\\n' ' ')\" = 'claimed ENG-1 claimed ENG-2 ' ]"
 ok "each clear ticket gets one worktree and one first stage worker with no session" "[ $rc = 0 ] && grep -q '^orca worktree create .*--name eng-1-work .*--branch factory/ENG-1' '$STUB_LOG' && grep -q '^run.sh ENG-1 triage stub/dev rc=0' '$STUB_LOG' && grep -q '^run.sh ENG-2 triage stub/dev rc=0' '$STUB_LOG' && [ \$(grep -c '^orca linear comment add ENG-1 --body Claimed by Software Factory' '$STUB_LOG') = 1 ] && [ -d '$SF/state/claims/test-app/ENG-1' ]"
 ok "started counts are printed for the sweep log" "[ \$(grep -c '^started ' '$T/out') = 2 ]"
+ok "intake hands its per-ticket claim lock to run.sh and the start releases it" "grep -q '^run.sh ENG-1 triage stub/dev rc=0 handover=intake-start-ENG-1-' '$STUB_LOG' && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ]"
 
 reset_case; issues '{"result":{"issues":['"$ISSUE1"','"$ISSUE2"']}}'
 jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
@@ -116,6 +126,20 @@ p1=$!
 p2=$!
 wait "$p1"; wait "$p2"
 ok "two parallel runs give one claim and one worker start" "[ \$(cat '$T/par1' '$T/par2' | grep -c '^claimed ') = 1 ] && [ \$(grep -c '^run.sh ' '$STUB_LOG') = 1 ]"
+
+reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'
+export STUB_RECOVER_ON_COMMENT=1 STUB_RECOVER_LOG="$T/recover-race.log"
+run
+unset STUB_RECOVER_ON_COMMENT STUB_RECOVER_LOG
+ok "a recovery during claim initialization is blocked by the claim lock and starts no second worker" "[ $rc = 0 ] && grep -q '^claimed ENG-1' '$T/out' && grep -q 'skip ENG-1: claim busy (lock held)' '$T/recover-race.log' && [ \$(grep -c '^run.sh ' '$STUB_LOG') = 1 ] && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ]"
+
+reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'
+cp "$D/bin/run.sh" "$SF/bin/run.sh" && chmod +x "$SF/bin/run.sh"
+export STUB_RECOVER_ON_COMMENT=1 STUB_RECOVER_LOG="$T/recover-race-real.log"
+run
+cp "$T/run.stub" "$SF/bin/run.sh" && chmod +x "$SF/bin/run.sh"
+unset STUB_RECOVER_ON_COMMENT STUB_RECOVER_LOG
+ok "real run.sh with recovery during the claim comment starts one worker and records one dispatch" "[ $rc = 0 ] && grep -q 'skip ENG-1: claim busy (lock held)' '$T/recover-race-real.log' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.dispatchId==\"disp-intake-1\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ]"
 
 reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_RUN_RC=5
 run
