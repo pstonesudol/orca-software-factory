@@ -652,7 +652,7 @@ TABLE_SCORES="$CLEAN/logs/table-scores.jsonl"
 TABLE_REASONS=()
 add_case() { TABLE_REASONS+=("$1"); }
 KEY_SHAPES=('password' 'password?' 'const password string' '`password` string' 'getPassword()' '"password",' 'secrets["db"]' 'password.value()')
-SEP_TEMPLATES=('%s = "%s"' '%s: "%s"' '%s == "%s"' '%s := "%s"' '%s => "%s"' '%s ??= "%s"' '%s ?= "%s"' '%s += "%s"' '%s -= "%s"' '%s .= "%s"' '%s &&= "%s"' '%s /= "%s"' '%s || "%s"' '%s("%s")' '%s, "%s"')
+SEP_TEMPLATES=('%s = "%s"' '%s: "%s"' '%s == "%s"' '%s := "%s"' '%s => "%s"' '%s ??= "%s"' '%s ?= "%s"' '%s += "%s"' '%s -= "%s"' '%s .= "%s"' '%s &&= "%s"' '%s /= "%s"' '%s || "%s"' '%s("%s")' '%s, "%s"' '%s | "%s"' '%s > "%s"' '%s < "%s"' '%s ~ "%s"' '%s ! "%s"' '%s -> "%s"')
 ti=0
 for key_shape in "${KEY_SHAPES[@]}"; do
   for sep_t in "${SEP_TEMPLATES[@]}"; do
@@ -703,6 +703,15 @@ password (x)
 strcmp(password, "hunter2")
 check_password(user, "hunter2")
 password\t= "hunter2"
+<password>hunter2</password>
+<apiKey>abc123xyz</apiKey>
+| password | hunter2 |
+password > hunter2
+password ~ hunter2
+password -> hunter2
+PRODUCTION_PAYMENTS_SERVICE_PRIMARY_DATABASE_PASSWORD=hunterX
+spring.datasource.hikari.primary.connection.password=hunterX
+MY_VERY_LONG_SERVICE_NAME_PRODUCTION_DATABASE_PASSWORD=hunter2
 CASES
 PROSE_A='missing tests for the password reset flow'
 PROSE_B='the token refresh was slow'
@@ -728,7 +737,7 @@ while [ "$idx" -lt "$total" ]; do
 done
 # shellcheck disable=SC2034 # TABLE_RC is read inside eval
 ok "key shape by separator table and reported forms all exit 0" "[ \$TABLE_RC = 0 ]"
-ok "no planted value in the table or reported forms survives cleaning" "! grep -Eq 'VALSECRET|hunter2' '$T/table-out.txt'"
+ok "no planted value in the table or reported forms survives cleaning" "! grep -Eq 'VALSECRET|hunter2|hunterX|abc123xyz' '$T/table-out.txt'"
 ok "every keyed case ends in [removed]" "! grep -v -F -x -e '$PROSE_A' -e '$PROSE_B' '$T/table-out.txt' | grep -qv '\[removed\]$'"
 ok "prose reasons with a keyword and no separator stay unchanged" "grep -F -x -q '$PROSE_A' '$T/table-out.txt' && grep -F -x -q '$PROSE_B' '$T/table-out.txt'"
 

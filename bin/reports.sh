@@ -214,8 +214,8 @@ def secret_word:
   "(?:passwd|password|token|secret|authorization|api[-_]?key)";
 def keyed_re:
   "(?i)(?<![A-Za-z0-9_.-])(?<pre>"
-  + "[A-Za-z0-9_.-]{0,40}?" + secret_word + "[A-Za-z0-9_.-]{0,32}"
-  + "[^=:,(\"\u0027`\\n]{0,60}?[=:,(\"\u0027`][=:>~*`]{0,3}\\s?)[\\s\\S]*";
+  + "[A-Za-z0-9_.-]*?" + secret_word + "[A-Za-z0-9_.-]{0,32}"
+  + "[^=:,(\"\u0027`|><~!\\n]{0,60}?[=:,(\"\u0027`|><~!][=:>~*`|!<-]{0,3}\\s?)[\\s\\S]*";
 def strip_secrets:
   gsub("-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)"; "[removed]")
   | gsub("(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|lin_(?:api|oauth)_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,})"; "[removed]")
