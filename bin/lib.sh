@@ -2867,6 +2867,17 @@ question_signal() { # DISPATCH -> question:<count>:<message ids or fallbacks>
   printf '%s' "$arr" | jq -r 'map((.id // .messageId // .createdAt // .body // "") | tostring) | "question:" + (length | tostring) + ":" + join(",")'
 }
 is_question_signal() { case "${1:-}" in question:0:) return 1;; question:*) return 0;; *) return 1;; esac; }
+# current_handoff_signal DISPATCH -> gone|settled|live|question:<count>:<ids>
+# One handoff signal for a script-started worker, shared by bin/handoffs.sh and bin/watchdog.sh.
+current_handoff_signal() { # DISPATCH
+  local d=$1 crc sig
+  worker_chain_fields "$d"; crc=$?
+  [ "$crc" = 0 ] || return 1
+  if [ "$WORKER_GONE" = 1 ]; then printf 'gone\n'; return 0; fi
+  if worker_state_settled; then printf 'settled\n'; return 0; fi
+  sig=$(question_signal "$d" 2>/dev/null) || return 1
+  if is_question_signal "$sig"; then printf '%s\n' "$sig"; else printf 'live\n'; fi
+}
 # lead_handoff_ready DISPATCH: 0 when the script-started worker, following a handover chain, has
 # settled, is gone or has an unanswered question matched to its dispatch, so a session handoff is
 # what the claim waits for. A live worker with no pending question is not ready.

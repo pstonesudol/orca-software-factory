@@ -317,18 +317,31 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     HANDOFF_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
     HANDOFF_READY=$(jq -r '.leadReadyAt // empty' "$F" 2>/dev/null)
     HANDOFF_TAKEN=$(jq -r '.leadTakenAt // empty' "$F" 2>/dev/null)
+    HANDOFF_TAKEN_FOR=$(jq -r '.leadTakenFor // empty' "$F" 2>/dev/null)
+    HANDOFF_SIG=""
+    HANDOFF_WAITING=0
     HANDOFF_DONE=0
     # Only a settled worker or one with a pending question waits for a session handoff. A live
     # worker with no question keeps the usual live-worker checks and stage timeout below.
-    if [ -n "$HANDOFF_READY" ] || lead_handoff_ready "$HANDOFF_D"; then
+    if [ -n "$HANDOFF_READY" ]; then HANDOFF_WAITING=1; fi
+    if [ -n "$HANDOFF_TAKEN" ]; then
+      HANDOFF_SIG=$(current_handoff_signal "$HANDOFF_D" 2>/dev/null) || HANDOFF_SIG=""
+    fi
+    if [ "$HANDOFF_WAITING" = 0 ]; then
+      HANDOFF_SIG=$(current_handoff_signal "$HANDOFF_D" 2>/dev/null) || HANDOFF_SIG=""
+      case "$HANDOFF_SIG" in settled|gone|question:*) HANDOFF_WAITING=1;; esac
+    fi
+    if [ "$HANDOFF_WAITING" = 1 ]; then
       if [ -n "$HANDOFF_READY" ] || [ -n "$HANDOFF_TAKEN" ]; then
         LR_EP=""
         if [ -n "$HANDOFF_READY" ]; then
           LR_EP=$(iso_to_epoch "$HANDOFF_READY" 2>/dev/null) || LR_EP=""
         fi
         # A session that takes a late handoff gets its own stageTimeoutMinutes from leadTakenAt,
-        # so a sweep cannot release the claim while that session is still working on it.
-        if [ -n "$HANDOFF_TAKEN" ]; then
+        # but only for the signal it took (leadTakenFor). A second question is a new signal and
+        # must not be timed from the earlier take.
+        if [ -n "$HANDOFF_TAKEN" ] && [ -n "$HANDOFF_SIG" ] \
+          && { [ -z "$HANDOFF_TAKEN_FOR" ] || [ "$HANDOFF_TAKEN_FOR" = "$HANDOFF_SIG" ]; }; then
           HT_EP=$(iso_to_epoch "$HANDOFF_TAKEN" 2>/dev/null) || HT_EP=""
           if [ -n "$HT_EP" ] && { [ -z "$LR_EP" ] || [ "$HT_EP" -gt "$LR_EP" ]; }; then
             LR_EP=$HT_EP

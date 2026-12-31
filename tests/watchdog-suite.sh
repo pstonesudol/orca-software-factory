@@ -114,6 +114,7 @@ case "$*" in
     printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}\n' "$d";;
   "orchestration inbox "*)
     if [ "${STUB_QUESTION_FAIL:-0}" = 1 ]; then echo "inbox failed" >&2; exit 1; fi
+    if [ -n "${STUB_QUESTION_JSON:-}" ]; then printf '%s\n' "$STUB_QUESTION_JSON"; exit 0; fi
     if [ "${STUB_QUESTION:-0}" = 1 ]; then echo '{"ok":true,"result":{"messages":[{"id":"q1","from":"disp-1","questionStatus":"pending"}]}}'; else echo '{"ok":true,"result":{"messages":[]}}'; fi; exit 0;;
   "orchestration worker-list "*)
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
@@ -1365,6 +1366,11 @@ state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_QUESTION=1 "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-question" 2>&1; rc=$?
 ok "a live script-started worker with a pending question waits for a session handoff" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a script-started worker to finish and a session handoff (hard cap 180m)' '$T/log/wd-lead-question' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadPending==\"disp-1\"' '$F' >/dev/null"
 
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+jq --arg t "$TAKEN60" '.leadTakenAt=$t | .leadTakenFor="question:1:q1"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_QUESTION_JSON='{"ok":true,"result":{"messages":[{"id":"q2","from":"disp-1","questionStatus":"pending"}]}}' "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-second-question" 2>&1; rc=$?
+ok "a second question after an old take is not timed from the old leadTakenAt" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a script-started worker to finish and a session handoff (hard cap 180m)' '$T/log/wd-lead-second-question' && ! grep -q '^released' '$T/log/wd-lead-second-question' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadTakenAt==\"$TAKEN60\" and .leadTakenFor==\"question:1:q1\"' '$F' >/dev/null"
 state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
 cp "$F" "$T/lead.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"

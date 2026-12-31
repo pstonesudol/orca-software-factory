@@ -75,15 +75,6 @@ taken_recent() { # TAKEN_ISO NOW_EPOCH
   ep=$(iso_to_epoch "$1" 2>/dev/null) || return 0
   [ $(( $2 - ep )) -lt "$TAKE_WINDOW_SEC" ]
 }
-current_handoff_signal() { # DISPATCH -> gone|settled|live|question:<count>:<ids>
-  local d=$1 crc sig
-  worker_chain_fields "$d"; crc=$?
-  [ "$crc" = 0 ] || return 1
-  if [ "$WORKER_GONE" = 1 ]; then printf 'gone\n'; return 0; fi
-  if worker_state_settled; then printf 'settled\n'; return 0; fi
-  sig=$(question_signal "$d" 2>/dev/null) || return 1
-  if is_question_signal "$sig"; then printf '%s\n' "$sig"; else printf 'live\n'; fi
-}
 list_cmd() {
   local file key d pending taken ready taken_for on_hold now state_line crc latest proj outcome signal
   local -a files=()
