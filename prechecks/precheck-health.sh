@@ -45,7 +45,13 @@ export PATH="$PATH:${PRECHECK_EXTRA_PATH-/opt/homebrew/bin:/usr/local/bin:/Appli
 SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # shellcheck disable=SC2034 # read by the sourced project and forge helpers
 POL="$P"
-err() { echo "PRECHECK ERROR (precheck-health.sh): $1" >&2; exit 2; }
+err() {
+  local msg=$1
+  msg=${msg//$'\n'/ }
+  msg=${msg//$'\r'/ }
+  echo "PRECHECK ERROR (precheck-health.sh): $msg" >&2
+  exit 2
+}
 COLLECT=${PRECHECK_HEALTH_COLLECT:-0}
 WAKE_COUNT=0
 wake() {

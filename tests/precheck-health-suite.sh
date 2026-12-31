@@ -408,6 +408,13 @@ mv "$T/approvals.real" "$SF/bin/approvals.sh"
 ok "a dry run exiting nonzero exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated approvals failure' '$T/err'"
 
 defaults
+cp "$SF/bin/watchdog.sh" "$T/watchdog.real"
+printf '#!/bin/bash\necho "first dry run failure line" >&2\necho "second dry run failure line" >&2\nexit 1\n' > "$SF/bin/watchdog.sh"; chmod +x "$SF/bin/watchdog.sh"
+run
+mv "$T/watchdog.real" "$SF/bin/watchdog.sh"
+ok "F35: a dry run failure with several output lines is flattened into one PRECHECK ERROR line" "[ $rc = 2 ] && [ \$(wc -l < '$T/err' | tr -d ' ') = 1 ] && grep -q 'first dry run failure line' '$T/err' && grep -q 'second dry run failure line' '$T/err'"
+
+defaults
 cp "$SF/bin/release-holds.sh" "$T/release-holds.real"
 printf '#!/bin/bash\necho "WOULD release ENG-9: PR 19 settled (resume stage dev)"\nexit 0\n' > "$SF/bin/release-holds.sh"; chmod +x "$SF/bin/release-holds.sh"
 run
