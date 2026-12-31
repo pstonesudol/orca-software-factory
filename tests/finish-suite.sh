@@ -18,6 +18,11 @@ case "$*" in
   *"--json state "*) echo '{"state":"merged"}'; exit 0;;
   *"--json headRefOid "*) echo '{"headSha":"'"${STUB_PR_HEAD:-abc123}"'"}'; exit 0;;
   *"--json labels "*) echo '{"labels":[]}'; exit 0;;
+  *"--json url,mergedAt,additions,deletions "*)
+    if [ "${STUB_FACTS_FAIL:-0}" = 1 ]; then echo "simulated facts read failure" >&2; exit 1; fi
+    if [ -n "${STUB_FACTS_RAW:-}" ]; then printf '%s\n' "$STUB_FACTS_RAW"; exit 0; fi
+    echo '{"url":"'"${STUB_FACTS_URL:-https://github.com/acme/test-app/pull/5}"'","mergedAt":"'"${STUB_FACTS_MERGED_AT:-2026-01-01T00:10:00Z}"'","additions":'"${STUB_FACTS_ADDITIONS:-12}"',"deletions":'"${STUB_FACTS_DELETIONS:-3}"'}'
+    exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","title":"Test","body":"Body","state":"merged","baseBranch":"main","mergedAt":"2026-01-01T00:00:00Z","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*) echo '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; exit 0;;
   "pr list "*)
@@ -697,5 +702,30 @@ jq '.dispatchId="stub-dispatch-2" | del(.stoppedDispatchId, .workerStoppedAt)' "
 : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
 env STUB_WORKER_WORKING=1 "$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
 ok "finish leaves an unreported live worker alone and still reaches Done" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && jq -e '.stage==\"done\" and .dispatchId==\"stub-dispatch-2\" and (has(\"stoppedDispatchId\")|not)' '$CLAIM_F' >/dev/null"
+
+echo "--- DEV-882: finish records merged event facts once"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+"$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1; rc=$?
+ok "merged event has title, repository, url, mergedAt, additions and deletions" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and .[0].issue==\"ENG-1\" and (.[0].pr|type)==\"number\" and .[0].pr==5 and .[0].title==\"Test\" and .[0].repository==\"test-app\" and .[0].url==\"https://github.com/acme/test-app/pull/5\" and .[0].mergedAt==\"2026-01-01T00:10:00Z\" and .[0].additions==12 and .[0].deletions==3' '$SF/logs/factory.jsonl' >/dev/null"
+ok "finish makes exactly one best-effort facts read" "[ \$(grep -c -- '--json url,mergedAt,additions,deletions ' '$STUB_LOG') = 1 ]"
+ok "finish keeps the same Linear calls, no label calls and the final done claim" "[ \$(grep -c '^orca linear issue ENG-1 --json\$' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca linear issue ENG-1 --comments --json\$' '$STUB_LOG') = 0 ] && ! grep -qE '^orca linear label (add|remove)' '$STUB_LOG' && jq -e '.stage==\"done\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null"
+
+run_finish STUB_FACTS_ADDITIONS=0 STUB_FACTS_DELETIONS=0; rc=$?
+ok "a real 0 additions and 0 deletions stays 0 on the merged event" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and .[0].additions==0 and .[0].deletions==0' '$SF/logs/factory.jsonl' >/dev/null"
+
+run_finish STUB_FACTS_MERGED_AT="2026-01-01T00:10:00.123456Z"; rc=$?
+ok "fractional seconds are removed from mergedAt" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and .[0].mergedAt==\"2026-01-01T00:10:00Z\"' '$SF/logs/factory.jsonl' >/dev/null"
+
+run_finish STUB_FACTS_FAIL=1; rc=$?
+ok "a failed facts read still exits 0 and logs merged with numeric pr and null facts" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and .[0].issue==\"ENG-1\" and (.[0].pr|type)==\"number\" and .[0].pr==5 and .[0].title==\"Test\" and .[0].repository==\"test-app\" and .[0].url==null and .[0].mergedAt==null and .[0].additions==null and .[0].deletions==null' '$SF/logs/factory.jsonl' >/dev/null && [ \$(grep -c -- '--json url,mergedAt,additions,deletions ' '$STUB_LOG') = 1 ]"
+
+run_finish STUB_FACTS_RAW='{ not json'; rc=$?
+ok "a malformed facts response still exits 0 and logs merged with null facts" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and (.[0].pr|type)==\"number\" and .[0].pr==5 and .[0].url==null and .[0].mergedAt==null and .[0].additions==null and .[0].deletions==null' '$SF/logs/factory.jsonl' >/dev/null && [ \$(grep -c -- '--json url,mergedAt,additions,deletions ' '$STUB_LOG') = 1 ]"
+
+run_finish STUB_FACTS_RAW='{"url":"ftp://bad","mergedAt":"not-a-time","additions":-1,"deletions":4}'; rc=$?
+ok "unusable values and a negative count are logged as null without failing" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and .[0].url==null and .[0].mergedAt==null and .[0].additions==null and .[0].deletions==null' '$SF/logs/factory.jsonl' >/dev/null"
+
+run_finish STUB_FACTS_RAW='{"url":"https://github.com/acme/test-app/pull/5","mergedAt":"2026-01-01T00:10:00Z","additions":-1,"deletions":4}'; rc=$?
+ok "one invalid count makes both counts null while keeping usable url and mergedAt" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and .[0].url==\"https://github.com/acme/test-app/pull/5\" and .[0].mergedAt==\"2026-01-01T00:10:00Z\" and .[0].additions==null and .[0].deletions==null' '$SF/logs/factory.jsonl' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
