@@ -31,9 +31,9 @@ if [ "$1 $2" != "pr view" ]; then echo "UNEXPECTED gh $*" >> "$STUB_LOG"; exit 9
 num=$3; repo=$5; key="$repo#$num"
 entry=$(printf '%s' "${STUB_PR_MAP:-}" | jq -c --arg k "$key" '.[$k] // empty' 2>/dev/null)
 [ -n "$entry" ] || entry='{"state":"OPEN","isDraft":false,"statusCheckRollup":[]}'
-if [ "$JSONFIELDS" = "state,isDraft" ]; then
+if [ "$JSONFIELDS" = "state,isDraft,additions,deletions" ]; then
   if [ "${STUB_GH_FAIL_VIEW:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub view failure" >&2; exit 1; fi
-  raw=$(printf '%s' "$entry" | jq -c '{state: (.state // "OPEN"), isDraft: (.isDraft // false)}')
+  raw=$(printf '%s' "$entry" | jq -c '{state: (.state // "OPEN"), isDraft: (.isDraft // false), additions: (.additions // null), deletions: (.deletions // null)}')
 elif [ "$JSONFIELDS" = "statusCheckRollup" ]; then
   if [ "${STUB_GH_FAIL_CHECKS:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub checks failure" >&2; exit 1; fi
   raw=$(printf '%s' "$entry" | jq -c '{statusCheckRollup: (.statusCheckRollup // [])}')
@@ -142,9 +142,9 @@ run_local() { # DIR
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact fourteen top-level keys" 'type == "object" and keys == ["actions","claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact fifteen top-level keys" 'type == "object" and keys == ["actions","claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","shipped","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions and owner-release" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("owner-release") != null) and (index("actions") != null) and (index("owner-release") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions, owner-release, shipped and line-counts" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("owner-release") != null) and (index("actions") != null) and (index("shipped") != null) and (index("line-counts") != null)' "$F"
   okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions and owner-release" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("owner-release") != null)' "$F"
   okj "$L: actions keys match documented set and approve is boolean" '(.actions | type == "object" and keys == ["approve"]) and (.actions.approve | type == "boolean")' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
@@ -152,11 +152,12 @@ check_shape() { # LABEL FILE
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxClashRounds","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
   okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","clashRounds","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
-  okj "$L: blockedBy, review, pr, worker and workspace keys match documented sets" '(.claims == null) or (.claims | all(.[]; (.blockedBy | keys == ["issue","pr"]) and (.review | keys == ["approved","route","verdict","waitUntil"]) and (.pr | keys == ["checks","number","state","url"]) and (.worker | keys == ["live","model","role"]) and (.workspace | keys == ["branch","name"])))' "$F"
+  okj "$L: blockedBy, review, pr, worker and workspace keys match documented sets" '(.claims == null) or (.claims | all(.[]; (.blockedBy | keys == ["issue","pr"]) and (.review | keys == ["approved","route","verdict","waitUntil"]) and (.pr | keys == ["additions","checks","deletions","number","state","url"]) and (.worker | keys == ["live","model","role"]) and (.workspace | keys == ["branch","name"])))' "$F"
   okj "$L: ownerQueue rows match documented keys" '(.ownerQueue == null) or (.ownerQueue | type == "array" and all(.[]; type == "object" and keys == ["issue","since","title","type","url"]))' "$F"
   okj "$L: questions rows match documented keys" '(.questions == null) or (.questions | type == "array" and all(.[]; type == "object" and keys == ["askCount","asks","botId","issue","number","since","text","title"]))' "$F"
   okj "$L: sweeps rows match documented keys" '(.sweeps == null) or (.sweeps | type == "array" and length == 5 and all(.[]; type == "object" and keys == ["enabled","lastRunAt","lastStatus","name"]))' "$F"
   okj "$L: recent rows match documented keys" '(.recent == null) or (.recent | type == "array" and all(.[]; type == "object" and keys == ["issue","stage","time","type"]))' "$F"
+  okj "$L: shipped is null or rows match documented keys" '(.shipped == null) or (.shipped | type == "array" and all(.[]; type == "object" and keys == ["additions","deletions","issue","mergedAt","pr","repository","title","url"]))' "$F"
   okj "$L: sources rows match documented keys" '(.sources | type == "array" and all(.[]; type == "object" and keys == ["message","name","readAt","state"]))' "$F"
   okj "$L: every timestamp is null or UTC YYYY-MM-DDTHH:MM:SSZ" '
     def tsok: . == null or (type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
@@ -168,6 +169,7 @@ check_shape() { # LABEL FILE
     ((.mergeLine // []) | all(.[]; (.waitingSince | tsok))) and
     ((.sweeps // []) | all(.[]; (.lastRunAt | tsok))) and
     ((.recent // []) | all(.[]; (.time | tsok))) and
+    ((.shipped // []) | all(.[]; (.mergedAt | tsok))) and
     ((.sources // []) | all(.[]; (.readAt | tsok)))
   ' "$F"
   okj "$L: no integer epoch appears in the output" '[paths(scalars) as $p | getpath($p) | select(type == "number" and . > 1000000000)] | length == 0' "$F"
@@ -179,6 +181,9 @@ mk_claim test-app ENG-1 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-1",repo:"acme/
 mk_claim test-app ENG-2 "$(jq -nc --arg t "$(ago 4)" '{issue:"ENG-2",repo:"acme/test-app",stage:"awaiting-approval",stageStartedAt:$t,prNumber:2}')"
 mk_claim test-app ENG-3 "$(jq -nc --arg t "$(ago 3)" '{issue:"ENG-3",repo:"acme/test-app",stage:"awaiting-approval",stageStartedAt:$t,prNumber:3}')"
 mk_claim test-app ENG-4 "$(jq -nc --arg t "$(ago 2)" '{issue:"ENG-4",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,prNumber:4}')"
+mkdir -p "$FX/logs"
+SHP_TS=$(ago 30)
+printf '{"time":"%s","event":"merged","issue":"ENG-90","pr":90,"project":"Test App","title":"Shipped remotely","repository":"test-app","url":"https://github.com/acme/test-app/pull/90","mergedAt":"%s","additions":21,"deletions":8}\n' "$SHP_TS" "$SHP_TS" > "$FX/logs/factory.jsonl"
 STUB_LINEAR_ISSUES=$(jq -nc '{
   "ENG-1": {result:{issue:{identifier:"ENG-1",title:"First remote ticket",url:"https://linear.app/acme/issue/ENG-1",state:{name:"In Progress",type:"started"},labels:[]}}},
   "ENG-2": {result:{issue:{identifier:"ENG-2",title:"Second remote ticket",url:"https://linear.app/acme/issue/ENG-2",state:{name:"In Review",type:"started"},labels:[]}}},
@@ -186,10 +191,10 @@ STUB_LINEAR_ISSUES=$(jq -nc '{
   "ENG-4": {result:{issue:{identifier:"ENG-4",title:"Fourth remote ticket",url:"https://linear.app/acme/issue/ENG-4",state:{name:"In Progress",type:"started"},labels:[]}}}
 }')
 STUB_PR_MAP=$(jq -nc '{
-  "acme/test-app#1": {state:"MERGED", isDraft:false, statusCheckRollup:[]},
-  "acme/test-app#2": {state:"CLOSED", isDraft:false, statusCheckRollup:[{name:"build",conclusion:"FAILURE"},{name:"test",conclusion:null,status:"IN_PROGRESS"}]},
-  "acme/test-app#3": {state:"OPEN", isDraft:true, statusCheckRollup:[{name:"build",conclusion:null,status:"IN_PROGRESS"},{name:"lint",conclusion:"SKIPPED"}]},
-  "acme/test-app#4": {state:"OPEN", isDraft:false, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"},{name:"test",conclusion:"SUCCESS"}]}
+  "acme/test-app#1": {state:"MERGED", isDraft:false, additions:10, deletions:2, statusCheckRollup:[]},
+  "acme/test-app#2": {state:"CLOSED", isDraft:false, additions:0, deletions:0, statusCheckRollup:[{name:"build",conclusion:"FAILURE"},{name:"test",conclusion:null,status:"IN_PROGRESS"}]},
+  "acme/test-app#3": {state:"OPEN", isDraft:true, additions:5, statusCheckRollup:[{name:"build",conclusion:null,status:"IN_PROGRESS"},{name:"lint",conclusion:"SKIPPED"}]},
+  "acme/test-app#4": {state:"OPEN", isDraft:false, additions:12, deletions:4, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"},{name:"test",conclusion:"SUCCESS"}]}
 }')
 : > "$STUB_LOG"
 run_remote "$FX"
@@ -197,14 +202,18 @@ ok "--json --remote exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/er
 check_shape "remote" "$T/log/out"
 remote_features=$(jq -c '.features' "$T/log/out")
 remote_actions=$(jq -c '.actions' "$T/log/out")
-ok "remote mode features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, actions, questions and owner-release" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\",\"owner-approve\",\"actions\",\"questions\",\"owner-release\"]' ]"
+remote_shipped=$(jq -c '.shipped' "$T/log/out")
+ok "remote mode features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, actions, questions, owner-release, shipped and line-counts" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\",\"owner-approve\",\"actions\",\"questions\",\"owner-release\",\"shipped\",\"line-counts\"]' ]"
 okj "features sits after generatedAt" '[keys_unsorted[]] | index("features") == (index("generatedAt") + 1)' "$T/log/out"
 okj "actions follows features" '[keys_unsorted[]] | index("actions") == (index("features") + 1)' "$T/log/out"
 okj "linear and forge sources are ok with readAt equal to generatedAt" '.generatedAt as $g | (.sources | map(select(.name == "linear")) | .[0]) as $l | (.sources | map(select(.name == "forge")) | .[0]) as $f | ($l.state == "ok" and $l.readAt == $g and $l.message == null) and ($f.state == "ok" and $f.readAt == $g and $f.message == null)' "$T/log/out"
 okj "titles and issue URLs fill from the Linear reads" '.claims | (map(select(.issue == "ENG-1"))[0] | .title == "First remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-1") and (map(select(.issue == "ENG-4"))[0] | .title == "Fourth remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-4")' "$T/log/out"
 okj "pr.state maps merged, closed, draft and open" '.claims | map({key: .issue, value: .pr.state}) | from_entries as $s | $s["ENG-1"] == "merged" and $s["ENG-2"] == "closed" and $s["ENG-3"] == "draft" and $s["ENG-4"] == "open"' "$T/log/out"
 okj "pr.checks maps none, failing, pending and passing" '.claims | map({key: .issue, value: .pr.checks}) | from_entries as $s | $s["ENG-1"] == "none" and $s["ENG-2"] == "failing" and $s["ENG-3"] == "pending" and $s["ENG-4"] == "passing"' "$T/log/out"
-ok "remote calls Linear issue once per claim and forge view and checks once per PR" "[ \$(grep -c '^orca linear issue ENG-[0-9]* --json\$' '$STUB_LOG') = 4 ] && [ \$(grep -c '^gh pr view [0-9]* -R acme/test-app --json state,isDraft ' '$STUB_LOG') = 4 ] && [ \$(grep -c '^gh pr view [0-9]* -R acme/test-app --json statusCheckRollup ' '$STUB_LOG') = 4 ]"
+okj "remote fills line counts for any looked-up pull request and keeps a real 0" '.claims | (map(select(.issue == "ENG-1"))[0] | .pr.additions == 10 and .pr.deletions == 2) and (map(select(.issue == "ENG-2"))[0] | .pr.additions == 0 and .pr.deletions == 0) and (map(select(.issue == "ENG-4"))[0] | .pr.additions == 12 and .pr.deletions == 4)' "$T/log/out"
+okj "remote missing one count leaves state and checks and makes both counts null with forge ok" '(.claims | (map(select(.issue == "ENG-3"))[0] | .pr.state == "draft" and .pr.checks == "pending" and .pr.additions == null and .pr.deletions == null)) and (.sources | map(select(.name == "forge"))[0].state == "ok")' "$T/log/out"
+ok "remote calls Linear issue once per claim and forge view and checks once per PR" "[ \$(grep -c '^orca linear issue ENG-[0-9]* --json\$' '$STUB_LOG') = 4 ] && [ \$(grep -c '^gh pr view [0-9]* -R acme/test-app --json state,isDraft,additions,deletions ' '$STUB_LOG') = 4 ] && [ \$(grep -c '^gh pr view [0-9]* -R acme/test-app --json statusCheckRollup ' '$STUB_LOG') = 4 ]"
+ok "four-claim fixture makes exactly 8 gh calls and no glab call" "[ \$(grep -c '^gh ' '$STUB_LOG') = 8 ] && ! grep -q '^glab ' '$STUB_LOG'"
 
 : > "$STUB_LOG"
 run_local "$FX"
@@ -212,35 +221,36 @@ ok "plain --json exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' 
 ok "plain --json features matches remote mode" "[ \"\$(jq -c '.features' '$T/log/out')\" = '$remote_features' ]"
 ok "plain --json actions matches remote mode" "[ \"\$(jq -c '.actions' '$T/log/out')\" = '$remote_actions' ]"
 ok "plain --json makes no gh, glab or Linear call" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep -q '^orca linear ' '$STUB_LOG'"
-okj "plain --json keeps titles and URLs null and sources not-requested" '.claims | all(.[]; .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null)' "$T/log/out"
+ok "shipped is the same in both modes" "[ \"\$(jq -c '.shipped' '$T/log/out')\" = '$remote_shipped' ]"
+okj "plain --json keeps titles and URLs null and sources not-requested" '.claims | all(.[]; .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null and .pr.additions == null and .pr.deletions == null)' "$T/log/out"
 okj "plain --json keeps linear and forge not-requested with null readAt" '.sources | map(select(.name == "linear" or .name == "forge")) | all(.[]; .state == "not-requested" and .readAt == null and .message == "remote not requested")' "$T/log/out"
 
 echo "--- 5. failing Linear keeps forge data"
 new_fx
 mk_claim test-app ENG-5 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-5",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,prNumber:5}')"
-STUB_PR_MAP=$(jq -nc '{"acme/test-app#5": {state:"OPEN", isDraft:false, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]}}')
+STUB_PR_MAP=$(jq -nc '{"acme/test-app#5": {state:"OPEN", isDraft:false, additions:6, deletions:3, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]}}')
 : > "$STUB_LOG"
 STUB_LINEAR_FAIL=1 run_remote "$FX"
 ok "Linear failure still exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "Linear failure marks only the linear source failed" '.sources | (map(select(.name == "linear"))[0] | .state == "failed" and .message == "linear read failed") and (map(select(.name == "forge"))[0] | .state == "ok" and .message == null)' "$T/log/out"
-okj "Linear failure keeps forge state and checks" '.claims | any(.[]; .issue == "ENG-5" and .title == null and .issueUrl == null and .pr.state == "open" and .pr.checks == "passing")' "$T/log/out"
+okj "Linear failure keeps forge state, checks and line counts" '.claims | any(.[]; .issue == "ENG-5" and .title == null and .issueUrl == null and .pr.state == "open" and .pr.checks == "passing" and .pr.additions == 6 and .pr.deletions == 3)' "$T/log/out"
 
 echo "--- 6. failing GitHub keeps Linear data and each forge call fails alone"
 new_fx
 mk_claim test-app ENG-6 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-6",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,prNumber:6}')"
 STUB_LINEAR_ISSUES=$(jq -nc '{"ENG-6": {result:{issue:{identifier:"ENG-6",title:"Linear survives",url:"https://linear.app/acme/issue/ENG-6",state:{name:"In Progress",type:"started"},labels:[]}}}}')
-STUB_PR_MAP=$(jq -nc '{"acme/test-app#6": {state:"OPEN", isDraft:false, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]}}')
+STUB_PR_MAP=$(jq -nc '{"acme/test-app#6": {state:"OPEN", isDraft:false, additions:7, deletions:1, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]}}')
 run_remote "$FX"
 STUB_GH_FAIL_ALL=1 run_remote "$FX"
 ok "GitHub failure still exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "GitHub failure marks only the forge source failed" '.sources | (map(select(.name == "forge"))[0] | .state == "failed" and .message == "github checks read failed") and (map(select(.name == "linear"))[0] | .state == "ok" and .message == null)' "$T/log/out"
-okj "GitHub failure keeps Linear title and URL and nulls PR fields" '.claims | any(.[]; .issue == "ENG-6" and .title == "Linear survives" and .issueUrl == "https://linear.app/acme/issue/ENG-6" and .pr.state == null and .pr.checks == null)' "$T/log/out"
+okj "GitHub failure keeps Linear title and URL and nulls PR fields" '.claims | any(.[]; .issue == "ENG-6" and .title == "Linear survives" and .issueUrl == "https://linear.app/acme/issue/ENG-6" and .pr.state == null and .pr.checks == null and .pr.additions == null and .pr.deletions == null)' "$T/log/out"
 STUB_GH_FAIL_VIEW=1 run_remote "$FX"
 okj "cr_view failure keeps successful cr_checks" '.sources | map(select(.name == "forge"))[0].state == "failed"' "$T/log/out"
-okj "cr_view failure leaves state null and checks passing" '.claims | any(.[]; .issue == "ENG-6" and .pr.state == null and .pr.checks == "passing")' "$T/log/out"
+okj "cr_view failure leaves state and counts null and checks passing" '.claims | any(.[]; .issue == "ENG-6" and .pr.state == null and .pr.checks == "passing" and .pr.additions == null and .pr.deletions == null)' "$T/log/out"
 STUB_GH_FAIL_CHECKS=1 run_remote "$FX"
 okj "cr_checks failure marks forge failed" '.sources | map(select(.name == "forge"))[0].state == "failed"' "$T/log/out"
-okj "cr_checks failure keeps successful cr_view state and checks null" '.claims | any(.[]; .issue == "ENG-6" and .pr.state == "open" and .pr.checks == null)' "$T/log/out"
+okj "cr_checks failure keeps successful cr_view state, counts and checks null" '.claims | any(.[]; .issue == "ENG-6" and .pr.state == "open" and .pr.checks == null and .pr.additions == 7 and .pr.deletions == 1)' "$T/log/out"
 
 echo "--- 7. both sources failing"
 new_fx
@@ -249,6 +259,7 @@ STUB_LINEAR_FAIL=1 STUB_GH_FAIL_ALL=1 run_remote "$FX"
 ok "both failing still exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "both failing marks both sources failed with fixed messages" '.sources | (map(select(.name == "linear"))[0] | .state == "failed" and .message == "linear read failed") and (map(select(.name == "forge"))[0] | .state == "failed" and .message == "github checks read failed")' "$T/log/out"
 okj "both failing still keeps the claims list" '.claims | type == "array" and length == 1 and .[0].issue == "ENG-7"' "$T/log/out"
+okj "both failing leaves line counts null" '.claims | all(.[]; .pr.additions == null and .pr.deletions == null)' "$T/log/out"
 
 echo "--- 8. remote timeout is a failed source, not a hang"
 new_fx
@@ -259,7 +270,7 @@ STUB_GH_SLEEP=5 FACTORY_STATUS_REMOTE_TIMEOUT=1 run_remote "$FX"
 end_s=$(date +%s); elapsed=$((end_s - start_s))
 ok "timed-out remote job exits 0 with empty stderr in under 4 seconds" "[ $RC = 0 ] && [ ! -s '$T/log/err' ] && [ $elapsed -lt 4 ]"
 okj "timed-out forge job marks forge failed and keeps Linear data" '.sources | (map(select(.name == "forge"))[0] | .state == "failed" and .message == "github checks read failed") and (map(select(.name == "linear"))[0] | .state == "ok")' "$T/log/out"
-okj "timed-out forge job leaves PR fields null and claims present" '.claims | length == 1 and .[0].title == "Times out" and .[0].pr.state == null and .[0].pr.checks == null' "$T/log/out"
+okj "timed-out forge job leaves PR fields null and claims present" '.claims | length == 1 and .[0].title == "Times out" and .[0].pr.state == null and .[0].pr.checks == null and .[0].pr.additions == null and .[0].pr.deletions == null' "$T/log/out"
 
 echo "--- 9. released claim rules"
 new_fx
@@ -316,7 +327,7 @@ STUB_LINEAR_ISSUES=$(jq -nc '{"ENG-30": {result:{issue:{identifier:"ENG-30",titl
 : > "$STUB_LOG"
 run_remote "$FX"
 ok "GitLab claim remote run exits 0" "[ $RC = 0 ]"
-okj "GitLab claim keeps pr.state and pr.checks null" '.claims | any(.[]; .issue == "ENG-30" and .title == "GitLab ticket" and .pr.number == 30 and .pr.url == null and .pr.state == null and .pr.checks == null)' "$T/log/out"
+okj "GitLab claim keeps pr.state, pr.checks and line counts null" '.claims | any(.[]; .issue == "ENG-30" and .title == "GitLab ticket" and .pr.number == 30 and .pr.url == null and .pr.state == null and .pr.checks == null and .pr.additions == null and .pr.deletions == null)' "$T/log/out"
 ok "GitLab claim triggers no glab or gh call" "! grep -q '^glab ' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG'"
 okj "GitLab claim leaves forge source ok because nothing was read" '.sources | map(select(.name == "forge"))[0] | .state == "ok" and .message == null' "$T/log/out"
 
@@ -371,7 +382,7 @@ new_fx
 mk_claim test-app ENG-40 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-40",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,prNumber:40}')"
 STUB_LINEAR_ISSUES=$(jq -nc '{"ENG-40": {result:{issue:{identifier:"ENG-40",title:"Read only ticket",url:"https://linear.app/acme/issue/ENG-40",state:{name:"In Progress",type:"started"},labels:[]}}}}')
 STUB_NEEDS_MAP=$(jq -nc '{"ENG": [{identifier:"ENG-41",title:"Read only queue",url:"https://linear.app/acme/issue/ENG-41",project:null,labels:[{name:"needs-human"}]}]}')
-STUB_PR_MAP=$(jq -nc '{"acme/test-app#40": {state:"OPEN", isDraft:false, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]}}')
+STUB_PR_MAP=$(jq -nc '{"acme/test-app#40": {state:"OPEN", isDraft:false, additions:3, deletions:1, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]}}')
 : > "$STUB_LOG"
 before_fx=$(snapshot "$FX")
 before_home=$(snapshot "$HOME")
@@ -381,7 +392,7 @@ after_home=$(snapshot "$HOME")
 ok "read-only remote run exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "fixture snapshot is byte-identical before and after a remote run" "[ '$before_fx' = '$after_fx' ]"
 ok "HOME snapshot is byte-identical before and after a remote run" "[ '$before_home' = '$after_home' ]"
-ok "remote log has only read-only Linear and graph view calls" "grep -q '^orca linear issue ENG-40 --json\$' '$STUB_LOG' && grep -q '^gh pr view 40 -R acme/test-app --json state,isDraft ' '$STUB_LOG' && grep -q '^gh pr view 40 -R acme/test-app --json statusCheckRollup ' '$STUB_LOG' && ! grep -Eq '^orca linear (label|comment|status|create|update|assignee)|^gh (pr (merge|comment|create|edit|update-branch)|label|api graphql .*mutation)|^glab ' '$STUB_LOG'"
+ok "remote log has only read-only Linear and graph view calls" "grep -q '^orca linear issue ENG-40 --json\$' '$STUB_LOG' && grep -q '^gh pr view 40 -R acme/test-app --json state,isDraft,additions,deletions ' '$STUB_LOG' && grep -q '^gh pr view 40 -R acme/test-app --json statusCheckRollup ' '$STUB_LOG' && ! grep -Eq '^orca linear (label|comment|status|create|update|assignee)|^gh (pr (merge|comment|create|edit|update-branch)|label|api graphql .*mutation)|^glab ' '$STUB_LOG'"
 ok "no write-side cr_* call or unexpected stub call happened" "! grep -q 'UNEXPECTED' '$STUB_LOG'"
 
 echo "--- 14. lookup caps keep active claims first and leave the rest null"
@@ -397,17 +408,17 @@ STUB_LINEAR_ISSUES=$(jq -nc '{
   "ENG-43": {result:{issue:{identifier:"ENG-43",title:"Finished older",url:"https://linear.app/acme/issue/ENG-43",state:{name:"Done",type:"completed"},labels:[]}}}
 }')
 STUB_PR_MAP=$(jq -nc '{
-  "acme/test-app#40": {state:"OPEN", isDraft:false, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]},
-  "acme/test-app#41": {state:"OPEN", isDraft:false, statusCheckRollup:[{name:"build",conclusion:"FAILURE"}]},
-  "acme/test-app#42": {state:"MERGED", isDraft:false, statusCheckRollup:[]},
-  "acme/test-app#43": {state:"CLOSED", isDraft:false, statusCheckRollup:[]}
+  "acme/test-app#40": {state:"OPEN", isDraft:false, additions:4, deletions:2, statusCheckRollup:[{name:"build",conclusion:"SUCCESS"}]},
+  "acme/test-app#41": {state:"OPEN", isDraft:false, additions:5, deletions:3, statusCheckRollup:[{name:"build",conclusion:"FAILURE"}]},
+  "acme/test-app#42": {state:"MERGED", isDraft:false, additions:6, deletions:4, statusCheckRollup:[]},
+  "acme/test-app#43": {state:"CLOSED", isDraft:false, additions:7, deletions:5, statusCheckRollup:[]}
 }')
 : > "$STUB_LOG"
 FACTORY_STATUS_MAX_LINEAR_LOOKUPS=2 FACTORY_STATUS_MAX_FORGE_LOOKUPS=1 run_remote "$FX"
 ok "lookup cap fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "lookup caps keep the Linear issue calls at 2 and forge PR lookups at 1" "[ \$(grep -c '^orca linear issue ' '$STUB_LOG') = 2 ] && [ \$(grep -c '^gh pr view ' '$STUB_LOG') = 2 ]"
-okj "lookup cap: active claims keep titles and forge priority favors the active claim" '.claims | (map(select(.issue == "ENG-40"))[0] | .title == "Active newest" and .pr.state == "open" and .pr.checks == "passing") and (map(select(.issue == "ENG-41"))[0] | .title == "Active second" and .pr.state == null and .pr.checks == null)' "$T/log/out"
-okj "lookup cap: claims past the cap keep null title, issueUrl, PR state and checks" '.claims | (map(select(.issue == "ENG-42"))[0] | .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null) and (map(select(.issue == "ENG-43"))[0] | .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null)' "$T/log/out"
+okj "lookup cap: active claims keep titles and forge priority favors the active claim" '.claims | (map(select(.issue == "ENG-40"))[0] | .title == "Active newest" and .pr.state == "open" and .pr.checks == "passing" and .pr.additions == 4 and .pr.deletions == 2) and (map(select(.issue == "ENG-41"))[0] | .title == "Active second" and .pr.state == null and .pr.checks == null and .pr.additions == null and .pr.deletions == null)' "$T/log/out"
+okj "lookup cap: claims past the cap keep null title, issueUrl, PR state, checks and counts" '.claims | (map(select(.issue == "ENG-42"))[0] | .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null and .pr.additions == null and .pr.deletions == null) and (map(select(.issue == "ENG-43"))[0] | .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null and .pr.additions == null and .pr.deletions == null)' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
