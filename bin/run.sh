@@ -308,6 +308,14 @@ if [ "$START_STAGE" = fix ]; then
       fi
     fi
   fi
+elif [ "$START_STAGE" = root-cause ]; then
+  # A root-cause start is a new start after the earlier fix round and charges no round of its
+  # own, so clear that earlier round's kind record the same way a fix start does: a leftover
+  # clash or review record must never stand for this step in a later merge or remediation.
+  CLR_F="$(claim_dir "$K")/state.json"
+  if [ -f "$CLR_F" ] && jq -e 'has("lastFixRoundKind") or has("lastFixRoundDispatch")' "$CLR_F" >/dev/null 2>&1; then
+    jq 'del(.lastFixRoundKind, .lastFixRoundDispatch)' "$CLR_F" > "$CLR_F.tmp.$$" && mv "$CLR_F.tmp.$$" "$CLR_F"
+  fi
 fi
 START_MARK_JSON=$(jq -nc --arg s "$START_STAGE" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" --arg pr "$START_PR" --arg cause "$START_CAUSE" --arg head "$START_HEAD" '
   {stage:$s,worktree:$w,at:$at,by:$by}
