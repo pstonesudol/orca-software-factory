@@ -153,3 +153,9 @@ A failed listing is printed and logged as the leftover batch branches could not 
 Exit codes from bin/merge-batch.sh: 0 merged, 2 needs human (tree mismatch, unreadable tree after the merges, or only part of the tested group merged), 3 locks busy (merge queue wait timeout), 6 forge API error (retry next sweep), 8 not applicable (the caller uses the single path), 9 none merged or batch discarded or failed and the single path started.
 The switch stays off while the base branch requires branches to be up to date, and no script changes that rule or enables GitHub's merge queue.
 setup/doctor.sh --offline passes --offline to setup/validate-policy.sh and bin/validate-policy.sh, which skips the base branch rule probe and prints one WARN line that the rule was not checked because of offline mode; without --offline the probe is unchanged.
+
+## Approval sweep script gate (DEV-816)
+The approval sweep uses `bin/sweep.sh approvals` with a 600 second precheck timeout, and it runs `bin/approvals.sh` for each covered project with the gate's own exclusions.
+It starts a session only for a decision line or a failure report, and a failure note goes to the owner in chat.
+The approval sweep keeps its own owner yes before its live automation is edited, as before, and the edit changes precheck, timeout and prompt together with a rollback edit in `automations/README.md`.
+Approvals, labels, merge rules and the `merge.requires` checks are unchanged.

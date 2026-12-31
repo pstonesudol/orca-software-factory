@@ -8,7 +8,8 @@
     "owner-approve",
     "actions",
     "questions",
-    "owner-release"
+    "owner-release",
+    "reports"
   ],
   "actions": {"approve": false},
   "factory": {

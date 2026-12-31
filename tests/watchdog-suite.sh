@@ -113,6 +113,10 @@ case "$*" in
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
     printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}\n' "$d";;
+  "orchestration inbox "*)
+    if [ "${STUB_QUESTION_FAIL:-0}" = 1 ]; then echo "inbox failed" >&2; exit 1; fi
+    if [ -n "${STUB_QUESTION_JSON:-}" ]; then printf '%s\n' "$STUB_QUESTION_JSON"; exit 0; fi
+    if [ "${STUB_QUESTION:-0}" = 1 ]; then echo '{"ok":true,"result":{"messages":[{"id":"q1","from":"disp-1","questionStatus":"pending"}]}}'; else echo '{"ok":true,"result":{"messages":[]}}'; fi; exit 0;;
   "orchestration worker-list "*)
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
@@ -1359,5 +1363,76 @@ STUB_IS_DRAFT=true STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-draft-qa-cap" 2>&1; rc=$?
 ok "draft in QA past the QA worker hard cap: still WOULD release" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m; stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-draft-qa-cap'"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+echo "--- DEV-816: a script-started worker waiting for a session handoff is kept, then released"
+set_lead() { # DISPATCH [READY_AT]
+  jq --arg d "$1" --arg r "${2:-}" '.leadPending=$d | (if $r != "" then .leadReadyAt=$r else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+READY10=$(utc_ago 10 M); READY60=$(utc_ago 60 M)
+# DEV-816 F23: a live script-started worker with no pending question keeps the usual live-worker checks.
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-live-active" 2>&1; rc=$?
+ok "live active script-started worker keeps the usual live-worker check, not the handoff wait" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active' '$T/log/wd-lead-live-active' && ! grep -q 'session handoff' '$T/log/wd-lead-live-active' && jq -e '.stage==\"dev\" and .leadPending==\"disp-1\"' '$F' >/dev/null"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS90") "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-live-silent" 2>&1; rc=$?
+ok "live silent script-started worker is released at the stage timeout as today" "[ $rc = 0 ] && grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/wd-lead-live-silent' && grep -q '^released ENG-1' '$T/log/wd-lead-live-silent' && grep -q 'needs-human' '$STUB_LOG' && ! grep -q 'session handoff' '$T/log/wd-lead-live-silent'"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_QUESTION=1 "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-question" 2>&1; rc=$?
+ok "a live script-started worker with a pending question waits for a session handoff" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a script-started worker to finish and a session handoff (hard cap 180m)' '$T/log/wd-lead-question' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadPending==\"disp-1\"' '$F' >/dev/null"
+
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+jq --arg t "$TAKEN60" '.leadTakenAt=$t | .leadTakenFor="question:1:q1"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_QUESTION_JSON='{"ok":true,"result":{"messages":[{"id":"q2","from":"disp-1","questionStatus":"pending"}]}}' "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-second-question" 2>&1; rc=$?
+ok "a second question after an old take is not timed from the old leadTakenAt" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a script-started worker to finish and a session handoff (hard cap 180m)' '$T/log/wd-lead-second-question' && ! grep -q '^released' '$T/log/wd-lead-second-question' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadTakenAt==\"$TAKEN60\" and .leadTakenFor==\"question:1:q1\"' '$F' >/dev/null"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+cp "$F" "$T/lead.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-lead-dry" 2>&1; rc=$?
+ok "handoff not ready yet (dry): kept until the hard cap, nothing written" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a script-started worker to finish and a session handoff (hard cap 180m)' '$T/log/wd-lead-dry' && ! grep -q 'WOULD release' '$T/log/wd-lead-dry' && cmp -s '$F' '$T/lead.before'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-real" 2>&1; rc=$?
+ok "handoff not ready yet (real): kept past the stage timeout with no stop, no release and no label" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a script-started worker to finish and a session handoff' '$T/log/wd-lead-real' && ! grep -q 'worker-stop\|worker-release\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadPending==\"disp-1\"' '$F' >/dev/null && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY10"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-ready" 2>&1; rc=$?
+ok "handoff ready inside stageTimeoutMinutes: kept with the wait shown and logged" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a session handoff (1[0-9]m of 45m)' '$T/log/wd-lead-ready' && grep -q 'kept: script-started worker disp-1 is waiting for a session handoff' '$SFT/logs/factory.jsonl' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\"' '$F' >/dev/null"
+TAKEN10=$(utc_ago 10 M); TAKEN60=$(utc_ago 60 M)
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY60"
+jq --arg t "$TAKEN10" '.leadTakenAt=$t | .leadTakenFor="settled"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-taken-late" 2>&1; rc=$?
+ok "handoff ready an hour ago but taken 10 minutes ago: kept for the session that took it" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a session handoff (1[0-9]m of 45m)' '$T/log/wd-lead-taken-late' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadTakenAt==\"$TAKEN10\"' '$F' >/dev/null"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY60"
+jq --arg t "$TAKEN60" '.leadTakenAt=$t | .leadTakenFor="settled"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-taken-old" 2>&1; rc=$?
+ok "a taken handoff past stageTimeoutMinutes from leadTakenAt still releases with needs-human" "[ $rc = 0 ] && grep -q '^released ENG-1: script-started worker disp-1 waited 6[0-9]m for a session handoff' '$T/log/wd-lead-taken-old' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY60"
+cp "$F" "$T/lead.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-lead-late-dry" 2>&1; rc=$?
+ok "handoff ready past stageTimeoutMinutes (dry): WOULD release and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1: script-started worker disp-1 waited 6[0-9]m for a session handoff (limit 45m)' '$T/log/wd-lead-late-dry' && cmp -s '$F' '$T/lead.before' && ! grep -q 'needs-human' '$STUB_LOG'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-late" 2>&1; rc=$?
+ok "handoff ready past stageTimeoutMinutes: released with needs-human as today and the handoff fields cleared" "[ $rc = 0 ] && grep -q '^released ENG-1: script-started worker disp-1 waited 6[0-9]m for a session handoff' '$T/log/wd-lead-late' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not)' '$F' >/dev/null"
+state dev "$OLD240" "" "$OLD240"; set_dispatch disp-1; set_lead disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-cap" 2>&1; rc=$?
+ok "handoff never ready past the hard cap: released as today" "[ $rc = 0 ] && grep -q '^released ENG-1' '$T/log/wd-lead-cap' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-2; set_lead disp-1 "$READY10"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-moved" 2>&1; rc=$?
+ok "a leadPending that names an older dispatch gives no handoff wait" "[ $rc = 0 ] && ! grep -q 'session handoff' '$T/log/wd-lead-moved' && grep -q '^released ENG-1' '$T/log/wd-lead-moved'"
+state dev "$NOW" "" "$NOW"; set_dispatch disp-1; set_lead disp-1 "$READY60"
+"$SFT/bin/handoffs.sh" take ENG-1 disp-1 > "$T/log/wd-lead-take" 2>&1; rc=$?
+ok "a script-started handoff is taken under the claim lock" "[ $rc = 0 ] && jq -e '(.leadTakenAt // \"\") != \"\"' '$F' >/dev/null"
+env -u FACTORY_SCRIPT_START FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-1 qa >/dev/null 2>&1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-taken-moved" 2>&1; rc=$?
+ok "after take and a move, a handoff ready an hour ago no longer releases the claim" "[ $rc = 0 ] && ! grep -q 'session handoff' '$T/log/wd-lead-taken-moved' && ! grep -q 'worker-release\|needs-human' '$STUB_LOG' && jq -e '.stage==\"qa\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
