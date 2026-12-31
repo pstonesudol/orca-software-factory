@@ -266,8 +266,13 @@ else
   run_sql() { # SQL OUT
     sqlite3 -readonly -json -cmd '.timeout 5000' "$OPENCODE_DB" "$1" > "$2" 2>"$TMP/oc-err"
   }
+  # Older OpenCode schemas have no model column on session_v2, and models live in message data.
+  SESSION_SQL="SELECT id, parent_id, directory FROM session_v2;"
+  if sqlite3 -readonly -cmd '.timeout 5000' "$OPENCODE_DB" "SELECT model FROM session_v2 LIMIT 0;" >/dev/null 2>&1; then
+    SESSION_SQL="SELECT id, parent_id, directory, model FROM session_v2;"
+  fi
   : > "$TMP/oc-dispatch.jsonl"
-  if ! run_sql "SELECT id, parent_id, directory, model FROM session_v2;" "$TMP/oc-sessions.raw" \
+  if ! run_sql "$SESSION_SQL" "$TMP/oc-sessions.raw" \
      || ! run_sql "SELECT session_id, type, time_created, data FROM session_message WHERE type IN ('assistant', 'compaction') AND time_created >= $EXTRA_MS AND json_type(data, '\$.tokens') = 'object';" "$TMP/oc-rows.raw" \
      || ! sqlite3 -readonly -json -cmd '.timeout 5000' "$OPENCODE_DB" "SELECT session_id, time_created, json_extract(data, '\$.text') AS text FROM session_message WHERE type = 'user' AND data LIKE '%You are a dispatched worker%';" 2>"$TMP/oc-err" \
         | jq -c "$TS_JQ"'

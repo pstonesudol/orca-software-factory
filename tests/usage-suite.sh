@@ -407,6 +407,28 @@ log_merged "$LOG" "$(at 20)" DEV-33 33
 OUT=$(usage_run)
 check_jq "an old parent file still supplies dispatch markers for a recent subagent" "$OUT" '.totals.total == 10 and (.rows | map(select(.group == "merged" and .stage == "dev" and .total == 10)) | length) == 1 and (.rows | map(select(.group == "unmatched")) | length) == 0'
 
+# 23. An OpenCode schema with no model column on session_v2 reads models from message data.
+new_fix t23
+rm -f "$DB"
+sqlite3 "$DB" "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT); CREATE TABLE session_message (session_id TEXT, type TEXT, time_created INTEGER, data TEXT);"
+sqlite3 "$DB" "INSERT INTO session_v2(id,parent_id,directory) VALUES ('s1', NULL, '$(sql_quote "$WS")');"
+oc_message "$DB" s1 user "$(ms_at 0)" "$(oc_user_data "$(dispatch_text ctx_t23)")"
+oc_message "$DB" s1 assistant "$(ms_at 10)" "$(oc_data deepseek-v4.1-flash opencode-go 7 0 0 13 17)"
+log_worker_start "$LOG" "$(at 0)" DEV-34 dev ctx_t23
+log_merged "$LOG" "$(at 20)" DEV-34 34
+OUT=$(usage_run)
+check_jq "session_v2 without a model column reads models from message data" "$OUT" '.sources[1].status == "ok" and .complete == true and .totals.total == 37 and (.rows | map(select(.group == "merged" and .stage == "dev" and .model == "deepseek-v4.1-flash" and .total == 37)) | length) == 1'
+
+# 24. When session_v2 has a model column and a message row has no model, the session model is used.
+new_fix t24
+oc_session "$DB" s1 "" "$WS" '{"id":"session-model","providerID":"opencode-go"}'
+oc_message "$DB" s1 user "$(ms_at 0)" "$(oc_user_data "$(dispatch_text ctx_t24)")"
+oc_message "$DB" s1 assistant "$(ms_at 10)" "$(oc_data '' '' 5 0 0 15 0)"
+log_worker_start "$LOG" "$(at 0)" DEV-35 dev ctx_t24
+log_merged "$LOG" "$(at 20)" DEV-35 35
+OUT=$(usage_run)
+check_jq "session model is the fallback when a message row has none" "$OUT" '.sources[1].status == "ok" and .totals.total == 20 and (.rows | map(select(.group == "merged" and .stage == "dev" and .model == "session-model" and .total == 20)) | length) == 1'
+
 # Bad arguments exit 2.
 rc=0; usage_run --days x >/dev/null 2>&1 || rc=$?
 ok "bad --days exits 2" "[ $rc = 2 ]"
