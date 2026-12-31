@@ -250,8 +250,10 @@ CE=$(FACTORY_LOG="$GLOG" FACTORY_USAGE_CLAUDE_DIR="$GDIR" FACTORY_USAGE_OPENCODE
 ok "an unpriced ticket beyond the top ten is counted" "printf '%s\n' \"\$CE\" | grep -q '^  1 more merged tickets include an unpriced model\$' && ! printf '%s\n' \"\$CE\" | grep -q '^  [0-9][0-9]*\\. DEV-411:'"
 
 # Cost lines are omitted when usage is skipped or fails, and not reported when no source is readable.
+# shellcheck disable=SC2034 # NOREAD is read inside eval
 NOREAD=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$T/no-cost-claude" FACTORY_USAGE_OPENCODE_DB="$T/no-cost.db" "$D/bin/worker-report.sh" 2>&1)
 ok "no readable source prints estimated cost not reported" "printf '%s\n' \"\$NOREAD\" | grep -q '^estimated cost: not reported\$' && ! printf '%s\n' \"\$NOREAD\" | grep -q 'estimated cost at list price'"
+# shellcheck disable=SC2034 # NOUT is read inside eval
 NOUT=$(FACTORY_LOG="$UL" FACTORY_USAGE_CLAUDE_DIR="$UC" FACTORY_USAGE_OPENCODE_DB="$UDB" "$D/bin/worker-report.sh" --no-usage)
 ok "--no-usage prints no estimated cost lines" "printf '%s\n' \"\$NOUT\" | grep -q 'workers per merged pull request: 1' && ! printf '%s\n' \"\$NOUT\" | grep -q 'estimated cost'"
 ok "a failing usage.sh prints no estimated cost lines" "! printf '%s\n' \"\$FAILOUT\" | grep -q 'estimated cost'"
@@ -262,6 +264,7 @@ cat > "$T/nocostbin/usage.sh" <<'EOF'
 printf '%s\n' '{"days":7,"cutoff":"2026-01-01T00:00:00Z","sources":[],"complete":true,"totals":null,"per_merged_pr":null,"rows":[],"unmatched":[]}'
 EOF
 chmod +x "$T/nocostbin/usage.sh"
+# shellcheck disable=SC2034 # NOCOST is read inside eval
 NOCOST=$(FACTORY_LOG="$T/empty.jsonl" "$T/nocostbin/worker-report.sh" 2>&1); rc=$?
 ok "a usage document without cost prints estimated cost not reported" "[ $rc = 0 ] && printf '%s\n' \"\$NOCOST\" | grep -q '^estimated cost: not reported\$'"
 
