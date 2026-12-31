@@ -456,6 +456,27 @@ ok "paths after ./ and // are removed" "! grep -Eq 'bob/d|bob/e' '$T/reg-out.jso
 ok "escaped JSON keyed secrets keep the closing brace and remove only the value" "jq -e '[.reports.scores.data.lowScoreReasons[].reason | select(. != null and contains(\"token\") and endswith(\"[removed]}\"))] | length == 1' '$T/reg-out.json' >/dev/null 2>&1"
 ok "cleaned review reasons have no planted secret or path" "! grep -Eq 'defGHI123|bTAILSECRET|SECRETTAIL|ESCAPEDSECRET1|ssw0rd|zzzz9999|qqqq8888|HEADERSECRET|/Users/' '$T/reg-out.json'"
 
+echo "--- 6c. review round two cleaning cases"
+REG2_SCORES="$CLEAN/logs/reg2-scores.jsonl"
+REG_SCORES="$REG2_SCORES"
+reg_score 27 '{\"password\":\"ab\\\"cdESCTAIL\"}'
+reg_score 28 'redis://:RedisPw9999@cache.local:6379/0'
+reg_score 29 'if password == "Hunter2Eq"'
+reg_score 30 'password := "Hunter2Go"'
+reg_score 31 'password => "Hunter2Rb"'
+reg_score 32 'run --password="correct horseTAIL" now'
+reg_score 33 "--token 'two wordsTAIL'"
+reg_score 34 '"Authorization": "Basic dXNlcjpodW50ZXIy"'
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$REG2_SCORES"
+check_states "review round two cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/reg2-out.json"
+ok "escaped JSON with an escaped quote removes the whole value" "! grep -Fq 'cdESCTAIL' '$T/reg2-out.json'"
+ok "URL userinfo with an empty user is removed and the host is kept" "jq -e '[.reports.scores.data.lowScoreReasons[].reason] | index(\"redis://[removed]@cache.local:6379/0\") != null' '$T/reg2-out.json' >/dev/null 2>&1"
+ok "two-character key separators remove the whole value" "! grep -Eq 'Hunter2Eq|Hunter2Go|Hunter2Rb' '$T/reg2-out.json'"
+ok "quoted flag values with spaces remove the whole value" "! grep -Eq 'horseTAIL|wordsTAIL' '$T/reg2-out.json'"
+ok "quoted JSON Authorization headers are removed" "! grep -Fq 'dXNlcjpodW50ZXIy' '$T/reg2-out.json'"
+ok "cleaned round two reasons have no planted secret or path" "! grep -Eq 'cdESCTAIL|RedisPw9999|Hunter2Eq|Hunter2Go|Hunter2Rb|horseTAIL|wordsTAIL|dXNlcjpodW50ZXIy|/Users/' '$T/reg2-out.json'"
+
 echo "--- 7. path functions copied from bin/status.sh are identical"
 extract_path_defs() {
   awk '/^def q_regex_escape:/{on=1} on{print} on && /then split\(\$home\) \| join\(""\) else \. end\);/{exit}' "$1"
