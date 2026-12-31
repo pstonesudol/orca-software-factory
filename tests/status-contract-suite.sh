@@ -103,6 +103,7 @@ ok "doc says unreadable mergeLine is null never empty" "grep -Fq '\`mergeLine: n
 ok "doc says places count per repository and several entries can be merging" "grep -Fq 'places restart at \`1\` for each repository' '$DOC' && grep -Fq 'several entries can be merging at once' '$DOC'"
 ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead processes are left out' '$DOC'"
 ok "doc documents dashboard.actions.approve and links OWNER-APPROVE-JSON.md" "grep -Fq 'dashboard.actions.approve' '$DOC' && grep -Fq '[OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md)' '$DOC'"
+ok "doc documents the owner-release feature and links OWNER-RELEASE-JSON.md" "grep -Fq 'owner-release' '$DOC' && grep -Fq '[OWNER-RELEASE-JSON.md](OWNER-RELEASE-JSON.md)' '$DOC'"
 
 echo "--- contract document questions and ownerQueue corrections"
 ok "doc removes the Orca item claim from ownerQueue" "! grep -Fq 'Orca item' '$DOC'"
@@ -194,8 +195,8 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions and actions" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions and owner-release" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"actions\",\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"questions\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: questions sits between ownerQueue and mergeLine" \
@@ -205,7 +206,7 @@ for f in "${files[@]}"; do
   ok "$base: features is an array of strings containing merge-line" \
     "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null))' '$f' >/dev/null"
   ok "$base: features is an array of strings containing merge-line and actions" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null))' '$f' >/dev/null"
   ok "$base: actions is an object with exactly approve as a boolean" \
     "jq -e '(.actions | type == \"object\" and keys == [\"approve\"] and (.approve | type == \"boolean\"))' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \

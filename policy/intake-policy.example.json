@@ -6,7 +6,8 @@
   "dashboard": {
     "actions": {
       "settings": false,
-      "approve": false
+      "approve": false,
+      "release": false
     }
   },
   "stages": {
@@ -81,6 +82,7 @@
     "hours": "24/7",
     "maxRemediationAttempts": 3,
     "maxClashRounds": 10,
+    "maxConcurrentChecks": 4,
     "maxContextTokens": 200000,
     "maxReviewRounds": 3,
     "autoExtraReviewRounds": 0,

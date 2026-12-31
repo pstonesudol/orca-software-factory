@@ -6,6 +6,8 @@ git -C <repo.path from the policy> fetch origin <baseBranch>; orca worktree crea
 Then clear the parent Orca records when the create runs from a bot chat: orca worktree set --worktree path:<worktree path> --no-parent (the path is ~/orca/workspaces/<repo name>/<issue-lowercase>-<slug>).
 Start each stage with: bin/run.sh <ISSUE> <stage> <model> [extra-file].
 Stages are triage, architect, spec, dev, qa, review, fix.
+The extra file is added to the worker spec of every stage, and a missing, unreadable or empty file is refused with exit 1 and no worker started, so pass an absolute path.
+After `QA: FAIL`, save the QA reply to a file and pass it as the extra file when starting `dev` again, so the developer gets the findings.
 It builds the worker spec (issue text is embedded as untrusted data), starts the worker with only --worktree path:<path>, and records dispatchId and stageStartedAt in the claim.
 Never pass --repo, --name or --base-branch when reusing a worktree; Orca rejects them.
 The flag is --spec-file.
@@ -37,6 +39,7 @@ For UI changes the plan also lists screenshot targets (repo-relative svg or html
 4 developer: implement on factory/<ISSUE> with Conventional Commit messages, commit before any long test run so finished work is never stranded unpushed, and where the repository has `scripts/affected-suites.sh` run `bash scripts/affected-suites.sh --base origin/<baseBranch>` and then only the suites it prints, one at a time, report which suites ran, and leave the full suite set to the pull request checks (if the script fails, run the suites the plan names and say so).
 When the repository has no `scripts/affected-suites.sh`, run the full suite set through `scripts/shard-suites.sh` in parallel shards when the repository has it (otherwise the suite command its docs name, or say the repository has no test suites).
 Run the named pre-handoff checks in order (lint, typecheck, unit tests, the planned e2e specs, shellcheck only for a shell repository whose docs name a shellcheck command or whose diff touches .sh files or files with a shell shebang, and any extra command the plan or policy names), skip an absent check with a stated reason, and reply with one line per check giving the exact command, its result and PASS, FAIL or SKIPPED.
+Run every local check (test suites, lint, typecheck, shellcheck, actionlint, unit tests, builds used as a check and the policy test commands) as bin/with-check.sh -- <command>, with bash -c for a compound command, wrap each suite or shard on its own and never start several suites in parallel inside one wrapper, run e2e only through bin/with-lock.sh e2e -- <command>, and treat a waiting for a free check slot line as a queue wait rather than a hang so it is not stopped and restarted.
 When the repository has a `changelog.d` directory, record the user-visible change by adding `changelog.d/<ISSUE>.md` and never edit `CHANGELOG.md` directly.
 When the repository has `scripts/refresh-suite-weights.sh`, a pull request must not edit `tests/suite-weights.tsv`; a suite with no row gets the default weight of 60 seconds, and the file is refreshed separately with `scripts/refresh-suite-weights.sh`.
 5 qa-validator: same checks plus evidence per acceptance criterion: for each criterion, the exact command run, its result, and PASS or FAIL (a criterion with no command says why).

@@ -4,7 +4,27 @@
 
 Each worker start writes one `logs/factory.jsonl` line with `event:"worker_start"`, `issue`, `stage`, `model` and `dispatch`, plus a numeric `cost` only when the provider reports one (never estimated).
 The merged line from `bin/finish.sh` carries `event:"merged"` and `pr`.
-`bin/worker-report.sh [--days N] [--json]` reads the log without writing anything and prints workers per merged pull request, per ticket, per stage and fix rounds by cause (failed check, review finding, conflict, restart, unknown and not recorded fix worker starts), and the summed cost over lines that report one (or "cost: not reported").
+`bin/worker-report.sh [--days N] [--json] [--no-usage]` reads the log without writing anything and prints workers per merged pull request, per ticket, per stage and fix rounds by cause (failed check, review finding, conflict, restart, unknown and not recorded fix worker starts), and the summed cost over lines that report one (or "cost: not reported").
+By default it also reads token usage from Claude Code session records under `~/.claude/projects` and from the OpenCode database at `~/.local/share/opencode/opencode.db`, both read only.
+It prints tokens per merged pull request (fresh input, cache write, cache read, output and total) for all usage, then by stage and model for merged tickets, then one line each for tickets not merged, Factory Lead usage and unmatched usage.
+Each usage row is put in one of four groups: `merged` for a dispatch in the log whose ticket merged in the window, `not_merged` for a dispatch whose ticket did not merge in the window, `coordination` for Factory Lead chat and sweeps without a dispatch id, and `unmatched` for usage that cannot be matched to a stage.
+Unmatched usage is listed with its reason (`no-dispatch`, `unknown-dispatch` or `ambiguous`) and its place (`bot:<name>`, `workspace` or `other`).
+The report never prints prompt text, a full path or a credential.
+A Claude session that appears in both sources is counted once, and OpenCode reasoning tokens are added to output tokens.
+A missing or unreadable source is named and the totals are marked `incomplete`; with no readable source the report prints `tokens: not reported` rather than zero.
+`--no-usage` skips reading token records and leaves `.usage` null in `--json`.
+`FACTORY_USAGE_CLAUDE_DIR` and `FACTORY_USAGE_OPENCODE_DB` override the two source locations, `FACTORY_USAGE_LEAD_RE` overrides the Factory Lead bot folder pattern, and `FACTORY_LOG` and `FACTORY_SF` work as in `worker-report.sh`.
+`bin/usage.sh [--days N] [--json]` prints the token document directly, and `worker-report.sh --json` includes it as `.usage`.
+Limits: tokens used before the window are not counted for a ticket merged inside it, and follow-up chat in a worker session counts toward that session's last dispatch.
+
+`bin/usage.sh` also prices each usage row from a dated list-price table held in `bin/usage.sh`, and the report labels the result as an estimate at list price that may differ from the real bill.
+The report prints the estimated cost per merged pull request by stage and model, and by model for Factory Lead usage and unmatched usage, along with the price date and both source links.
+Update the rates, the checked date and the sources together in the one table in `bin/usage.sh`; prices go stale, so the report always prints the date they were checked.
+Where a Claude record carries the 5 minute and 1 hour cache write split, each write is priced at its own rate; all other cache writes, including all OpenCode usage and DeepSeek V4.1 Flash writes, are counted at the normal input price for that model, and the report states the affected token count.
+A model without a price is listed as unpriced with a reason and is never counted as zero; Haiku 5.5 has no rate or source in the table, so it is unpriced, and prompts over 100,000 tokens cost more, so it needs a price per request.
+The ten most expensive merged tickets are listed by estimated cost, with tickets that include an unpriced model ranked below priced tickets and marked as unpriced.
+Ticket cost covers only usage inside the window that matched a dispatch.
+The `cost` field on factory log lines is still provider-reported and never estimated, and is separate from this list-price estimate.
 
 `bin/status.sh --json` prints the version 1 status document defined in `docs/STATUS-JSON.md`.
 It is read only: it reads the policy, claim state under `state/claims` and the tail of `logs/factory.jsonl` under `~/.orca/software-factory`, plus local Orca workspace directories and read-only Orca automation and worker listings to fill `claims[].worker.live`, `claims[].workspace.name` and `sweeps[]`.

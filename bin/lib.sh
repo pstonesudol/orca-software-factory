@@ -139,6 +139,73 @@ _factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when p
   fi
   _factory_running_pid_gone "$1"
 }
+# Shared local check liveness helpers (DEV-819). A pid is dead only when _factory_running_pid_gone
+# proves it gone or ps shows another start time for it. A process group is gone only when kill -0
+# -- -pgid clearly reports no such process, its leader pid has another start time, or ps proves
+# every process in the group is a zombie. Any unclear answer counts as alive.
+_factory_check_pid_dead() { # PID [START]
+  local pid=$1 start=${2:-} live
+  _factory_running_pid_plain "$pid" || return 1
+  if _factory_running_pid_gone "$pid"; then return 0; fi
+  [ -n "$start" ] || return 1
+  live=$(_factory_process_start "$pid") || live=""
+  [ -n "$live" ] || return 1
+  [ "$live" != "$start" ] && return 0
+  return 1
+}
+_factory_check_group_gone() { # PGID [LEADER_START]
+  local pgid=$1 start=${2:-} live err rc=0 raw ps_rc=0 line pg stat found=0
+  _factory_running_pid_plain "$pgid" || return 1
+  if [ -n "$start" ]; then
+    live=$(_factory_process_start "$pgid") || live=""
+    if [ -n "$live" ] && [ "$live" != "$start" ]; then return 0; fi
+  fi
+  err=$(LC_ALL=C kill -0 -- -"$pgid" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    case "$err" in
+      *"No such process"*|*"no such process"*) return 0;;
+    esac
+    # On macOS kill -0 fails with "Operation not permitted" for a group whose only member is an
+    # unreaped zombie, so an unclear failure still needs the ps check below.
+  fi
+  # kill -0 succeeds for zombies on Linux and can fail with "Operation not permitted" on macOS. A
+  # group is gone only when ps succeeds and every member of that group has a zombie state. Live,
+  # missing, unreadable or unclear answers count as alive.
+  raw=$(LC_ALL=C ps -eo pgid=,stat= 2>/dev/null) || ps_rc=$?
+  [ "$ps_rc" = 0 ] && [ -n "$raw" ] || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    line=${line#"${line%%[![:space:]]*}"}
+    pg=${line%%[[:space:]]*}
+    [ "$pg" = "$pgid" ] || continue
+    stat=${line#"$pg"}
+    stat=${stat#"${stat%%[![:space:]]*}"}
+    case "$stat" in
+      Z*) found=1;;
+      *) return 1;;
+    esac
+  done <<< "$raw"
+  [ "$found" = 1 ] || return 1
+  return 0
+}
+# An e2e nested check request marker (DEV-819): a check already inside a live check ticket writes one
+# under state/locks/.wait-e2e/ while it asks for the e2e lock. A plain e2e run waiting for a check slot
+# yields the lock and retries instead of blocking the nested request, so the lock/slot order cannot cycle.
+_factory_e2e_nested_pending() { # LOCK_DIR
+  local dir f pid start
+  dir="${1%/*}/.wait-${1##*/}"
+  [ -d "$dir" ] || return 1
+  for f in "$dir"/.nested-*.json; do
+    [ -f "$f" ] || continue
+    pid=$(jq -r 'if (.pid|type)=="number" and .pid==(.pid|floor) and .pid>0 then (.pid|tostring) else empty end' "$f" 2>/dev/null)
+    start=$(jq -r 'if (.start|type)=="string" then .start else empty end' "$f" 2>/dev/null)
+    if [ -n "$pid" ] && [ -n "$start" ] && ! _factory_check_pid_dead "$pid" "$start"; then
+      return 0
+    fi
+    rm -f "$f" 2>/dev/null || true
+  done
+  return 1
+}
 _factory_ps_load() { # one ps call for every running process; sets _FACTORY_PS_OK and _FACTORY_PSTART_<pid>
   local raw rc=0 line pid start v
   [ "${_FACTORY_PS_LOADED:-0}" = 1 ] && return 0
@@ -460,6 +527,15 @@ max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m
 # Base branch clash repair limit: limits.maxClashRounds when it is a whole number of at least 1,
 # otherwise 10 (missing, non-numeric, fractional or below 1).
 max_clash_rounds() { policy '(.limits.maxClashRounds // 10) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 10 end'; }
+# Shared local check limit: limits.maxConcurrentChecks when it is a whole number of at least 1,
+# otherwise 4 (missing, invalid or unreadable policy).
+max_concurrent_checks() {
+  local m
+  m=$(policy '(.limits.maxConcurrentChecks // 4) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 4 end' 2>/dev/null) || m=4
+  case "$m" in ''|*[!0-9]*) m=4;; esac
+  [ "$m" -ge 1 ] || m=4
+  printf '%s\n' "$m"
+}
 # Extra review round limit: limits.autoExtraReviewRounds when it is a whole number of at least 0,
 # otherwise 0 (missing, negative, fractional, non-numeric, boolean or null).
 max_auto_extra_review_rounds() { policy '(.limits.autoExtraReviewRounds // 0) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=0 then $m else 0 end'; }
@@ -1963,6 +2039,7 @@ case "${0##*/}" in
     # Only per-repository logical names need a project; show-dir judges an on-disk directory name directly.
     [ "${1:-}" = show-dir ] && return 0
     [[ "${2:-}" =~ ^(pr-[0-9]+|merge-queue)$ ]] || return 0;;
+  with-check.sh) return 0;;
   approvals.sh|release-holds.sh|recover.sh|watchdog.sh|remediate.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do

@@ -350,6 +350,29 @@ S="$SFT/tmp/ENG-7-dev.md"
 ok "dev hung: run.sh exits 0 and the spec has no skip-docker line" "[ $rc = 0 ] && ! grep -qF 'Docker is not usable' '$S'"
 ok "dev hung: run.sh did not probe docker at all" "[ ! -s '$DOCKER_CALL_LOG' ]"
 
+echo "--- DEV-845: run.sh passes the extra file to the dev stage spec"
+"$SFT/bin/claimctl.sh" claim ENG-850 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-850-wt"
+printf 'ENG850_FINDINGS: the retry test fails after a timeout.\n' > "$T/eng850-findings.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-850 dev stub/model "$T/eng850-findings.md" > "$T/run850.out" 2>&1 || rc=$?
+ok "run.sh dev with findings file: exit 0" "[ $rc = 0 ]"
+ok "run.sh dev with findings file: starts one worker" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+ok "run.sh dev with findings file: the spec carries the findings" "grep -q 'ENG850_FINDINGS: the retry test fails after a timeout.' '$SFT/tmp/ENG-850-dev.md'"
+
+echo "--- DEV-845: a missing extra file makes run.sh refuse the dev start and release the lock"
+"$SFT/bin/claimctl.sh" claim ENG-851 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-851-wt"
+F851="$SFT/state/claims/test-app/ENG-851/state.json"
+LOCK851="$SFT/state/locks/claim-test-app-ENG-851"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-851 dev stub/model "$T/eng851-missing.md" > "$T/run851.out" 2>&1 || rc=$?
+ok "run.sh dev with missing findings file: exit 1" "[ $rc = 1 ]"
+ok "run.sh dev with missing findings file: the error is in the output" "grep -qF -- 'extra file for stage dev of ENG-851 is missing, unreadable or empty: $T/eng851-missing.md' '$T/run851.out'"
+ok "run.sh dev with missing findings file: starts no worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "run.sh dev with missing findings file: records no startInProgress on the claim" "jq -e '(.startInProgress // null)==null' '$F851' >/dev/null"
+ok "run.sh dev with missing findings file: releases the claim lock" "[ ! -d '$LOCK851' ]"
+
 echo "--- DEV-550: qa with a hung docker still starts one worker and records the dispatch"
 hung_docker
 "$SFT/bin/claimctl.sh" claim ENG-8 || exit 1

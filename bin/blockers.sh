@@ -18,7 +18,9 @@ blockers() {
         | if $kind=="blockedBy" then .relatedIssue
           elif ($kind|IN("blocks","relatedTo","related","duplicate","duplicateOf","duplicatedBy","similar")) then empty
           else error("unknown relationship") end]
-    | map({key:.identifier, state:(.state|if type=="object" then .name else . end)})
+    | map({key:.identifier,
+           state:(.state|if type=="object" then .name else . end),
+           stateType:(.state|if type=="object" then (.type // null) else null end)})
     | if all(.[]; .key|test("^[A-Za-z0-9]+-[0-9]+$")) then . else error("invalid blocker") end'
 }
 

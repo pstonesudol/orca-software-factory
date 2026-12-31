@@ -36,6 +36,7 @@ chk FAIL "dashboard, when present, is an object" '(has("dashboard")|not) or (.da
 chk FAIL "dashboard.actions, when present, is an object" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) then true else (.dashboard.actions|type=="object") end'
 chk FAIL "dashboard.actions.settings, when present, is true or false" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) or (.dashboard.actions|type!="object") or (.dashboard.actions|has("settings")|not) then true else (.dashboard.actions.settings|type=="boolean") end'
 chk FAIL "dashboard.actions.approve, when present, is true or false" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) or (.dashboard.actions|type!="object") or (.dashboard.actions|has("approve")|not) then true else (.dashboard.actions.approve|type=="boolean") end'
+chk FAIL "dashboard.actions.release, when present, is true or false" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) or (.dashboard.actions|type!="object") or (.dashboard.actions|has("release")|not) then true else (.dashboard.actions.release|type=="boolean") end'
 chk FAIL "linear.teams: a non-empty list of real team keys" '.linear.teams|'"$STRS"
 chk FAIL "linear.projects: a non-empty list of real project names" '.linear.projects|'"$STRS"
 chk FAIL "linear.eligibleStates: a non-empty list" '.linear.eligibleStates|'"$STRS"
@@ -129,6 +130,7 @@ chk WARN "if bots may merge, merge.approvedByUser holds a date, not a placeholde
 chk FAIL "limits are whole numbers of at least 1" '[.limits.maxConcurrentImplementations,.limits.maxRemediationAttempts,.limits.stageTimeoutMinutes]|all(.[]; type=="number" and .>=1 and .==floor)'
 chk FAIL "limits.ciWaitMaxMinutes, when present, is a whole number of at least 1" '(.limits|has("ciWaitMaxMinutes")|not) or (.limits.ciWaitMaxMinutes|(type=="number" and .>=1 and .==floor))'
 chk FAIL "limits.maxClashRounds, when present, is a whole number of at least 1" '(.limits|has("maxClashRounds")|not) or (.limits.maxClashRounds|(type=="number" and .>=1 and .==floor))'
+chk FAIL "limits.maxConcurrentChecks, when present, is a whole number of at least 1" '(.limits|has("maxConcurrentChecks")|not) or (.limits.maxConcurrentChecks|(type=="number" and .>=1 and .==floor))'
 chk FAIL "limits.maxContextTokens, when present, is a whole number of at least 1" '(.limits|has("maxContextTokens")|not) or (.limits.maxContextTokens|(type=="number" and .>=1 and .==floor))'
 chk WARN "limits.maxContextTokens, when present, is at least 100000" '(.limits|has("maxContextTokens")|not) or (((.limits.maxContextTokens|type)=="number" and .limits.maxContextTokens>=1 and .limits.maxContextTokens==(.limits.maxContextTokens|floor)) | not) or ((.limits.maxContextTokens|type)=="number" and .limits.maxContextTokens>=100000)'
 chk WARN "limits.autoExtraReviewRounds, when present, is a whole number of at least 0; any other value is read as 0" '(.limits|has("autoExtraReviewRounds")|not) or (.limits.autoExtraReviewRounds|(type=="number" and .>=0 and .==floor))'

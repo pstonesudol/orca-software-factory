@@ -5,7 +5,8 @@
 # command was run; the developer spec must list the named pre-handoff checks, commit before long test
 # runs and use shard-suites where present, and the fix spec must commit in small steps, run only
 # affected suites plus lint and shellcheck, push, end the job at the confirmed push without waiting
-# for remote checks, and report the local suites and checks it ran on the pushed commit.
+# for remote checks, and report the local suites and checks it ran on the pushed commit. The extra
+# instructions file must reach every stage spec, and a missing, unreadable or empty file must be refused.
 # Uses a fake HOME and stub orca returning a fixed issue; never touches a real orca or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-stage.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
@@ -252,6 +253,20 @@ ok "review spec: requires the REVIEW verdict line" "grep -q 'REVIEW: APPROVED' '
 ok "review spec: requires the HEAD line with the head commit reviewed" "grep -q 'HEAD: <the head commit you reviewed>' '$REVIEW' && grep -q 'full head sha' '$REVIEW'"
 ok "review spec: requires the MODEL line" "grep -q 'MODEL: <your model id>' '$REVIEW'"
 ok "review spec: keeps the marked finding shapes and why-missed" "grep -q 'FINDING <n> \[blocking\]: <finding text>' '$REVIEW' && grep -q 'FINDING <n> \[non-blocking\]: <finding text>' '$REVIEW' && grep -q 'why-missed' '$REVIEW'"
+echo "--- every stage prompt carries the local check wrapper rule"
+for stage in triage architect spec dev qa review fix; do
+  if [ "$stage" = fix ]; then
+    SPEC=$("$SF/bin/stage.sh" ENG-1 "$stage" "$T/fix-extra.md" 2>"$T/err"); rc=$?
+  else
+    SPEC=$("$SF/bin/stage.sh" ENG-1 "$stage" 2>"$T/err"); rc=$?
+  fi
+  ok "stage.sh $stage: exit 0 with the local check rule" "[ $rc = 0 ] && [ -s '$SPEC' ]"
+  ok "$stage spec: requires with-check.sh -- <command> for every local check" "grep -q 'every local check (test suites, lint, typecheck, shellcheck, actionlint, unit tests, builds used as a check and the policy test commands) as .*with-check.sh -- <command>' '$SPEC'"
+  ok "$stage spec: names bash -c for a compound command" "grep -q 'with bash -c for a compound command' '$SPEC'"
+  ok "$stage spec: wraps each suite or shard on its own and forbids parallel suites in one wrapper" "grep -q 'wrap each suite or shard on its own and never start several suites in parallel inside one wrapper' '$SPEC'"
+  ok "$stage spec: sends e2e only through with-lock.sh e2e" "grep -q 'run e2e through .*with-lock.sh e2e -- <command> only' '$SPEC'"
+  ok "$stage spec: says a waiting line is not a hang and do not stop and restart" "grep -q 'waiting for a free check slot line is not a hang' '$SPEC' && grep -q 'do not stop and restart it, because that loses its place' '$SPEC'"
+done
 echo "--- recorded answers for a held ticket appear in a labelled block in every stage spec"
 HELD_ANSWER_TEXT=$'Question: which port?\nAnswer: use 8080 and keep the v1 API.'
 claim_held ENG-10 "$(jq -nc --arg a "$HELD_ANSWER_TEXT" '{issue:"ENG-10",stage:"claimed",heldAnswer:$a,heldOutcome:"released",heldAnsweredBy:"architect"}')"
@@ -458,6 +473,79 @@ ok "review stage mixed: carries shell and python rules and not the TypeScript ru
 printf 'Focus on the retry path in one.sh.\n' > "$T/review-extra.md"
 REVIEW42=$("$SF/bin/stage.sh" ENG-41 review "$T/review-extra.md" 2>"$T/err42"); rc=$?
 ok "review stage extra instructions: included in the review spec" "[ $rc = 0 ] && grep -q 'Focus on the retry path in one.sh.' '$REVIEW42'"
+
+echo "--- DEV-845: the extra file reaches every stage spec"
+DEV845_EXTRA="$T/dev845-extra.md"
+DEV845_FIRST="DEV845_FIRST_LINE: fix the retry path"
+DEV845_LAST="DEV845_LAST_LINE: add a regression test"
+printf '%s\nmiddle line of the extra file\n%s\n' "$DEV845_FIRST" "$DEV845_LAST" > "$DEV845_EXTRA"
+for stage in triage architect spec dev qa review fix root-cause; do
+  SPEC845=$("$SF/bin/stage.sh" ENG-845 "$stage" "$DEV845_EXTRA" 2>"$T/err845"); rc=$?
+  ok "stage.sh $stage with extra file: exit 0" "[ $rc = 0 ]"
+  ok "$stage spec with extra file: includes the first line once" "[ \"\$(grep -cF -- '$DEV845_FIRST' '$SPEC845')\" = 1 ]"
+  ok "$stage spec with extra file: includes the last line once" "[ \"\$(grep -cF -- '$DEV845_LAST' '$SPEC845')\" = 1 ]"
+done
+
+echo "--- DEV-845: the labelled extra block sits after the issue and before Rules on the six newly covered stages"
+for stage in triage architect spec dev qa root-cause; do
+  SPEC845=$("$SF/bin/stage.sh" ENG-845 "$stage" "$DEV845_EXTRA" 2>"$T/err845"); rc=$?
+  ok "stage.sh $stage labelled extra block: exit 0" "[ $rc = 0 ]"
+  ok "$stage spec: one opening and one closing extra-instructions tag" "[ \"\$(grep -c '^<extra-instructions>$' '$SPEC845')\" = 1 ] && [ \"\$(grep -c '^</extra-instructions>$' '$SPEC845')\" = 1 ]"
+  ok "$stage spec: extra block sits after issue and before Rules" "awk '/^<\\/issue>$/{i=NR} /^<extra-instructions>$/{o=NR} /^<\\/extra-instructions>$/{c=NR} /^Rules: /{r=NR} END{exit !(i && o && c && r && i<o && o<c && c<r)}' '$SPEC845'"
+done
+
+echo "--- DEV-845: dev with a heldAnswer and an extra file carries both blocks"
+HELD_DEV_ANS=$'Question: which port?\nAnswer: use 8080.'
+claim_held ENG-846 "$(jq -nc --arg a "$HELD_DEV_ANS" '{issue:"ENG-846",stage:"claimed",heldAnswer:$a,heldOutcome:"released",heldAnsweredBy:"owner"}')"
+SPEC846=$("$SF/bin/stage.sh" ENG-846 dev "$DEV845_EXTRA" 2>"$T/err846"); rc=$?
+ok "stage.sh dev with heldAnswer and extra file: exit 0" "[ $rc = 0 ] && [ -s '$SPEC846' ]"
+ok "dev spec with heldAnswer and extra file: has both labelled blocks" "grep -q '^<held-answers>$' '$SPEC846' && grep -q '^</held-answers>$' '$SPEC846' && grep -q '^<extra-instructions>$' '$SPEC846' && grep -q '^</extra-instructions>$' '$SPEC846'"
+ok "dev spec with heldAnswer and extra file: carries both texts" "grep -q 'Answer: use 8080.' '$SPEC846' && grep -qF -- '$DEV845_FIRST' '$SPEC846'"
+
+echo "--- DEV-845: a missing extra file is refused for every stage and leaves an earlier spec untouched"
+DEV845_MISSING="$T/dev845-missing.md"
+for stage in triage architect spec dev qa review fix root-cause; do
+  if [ "$stage" = root-cause ]; then PRE845="$SF/tmp/ENG-847-root-cause-spec.md"; else PRE845="$SF/tmp/ENG-847-$stage.md"; fi
+  printf 'EARLIER SPEC FOR %s\n' "$stage" > "$PRE845"
+  OUT845=$("$SF/bin/stage.sh" ENG-847 "$stage" "$DEV845_MISSING" 2>"$T/err845m"); rc=$?
+  ok "stage.sh $stage with missing extra file: exit 1" "[ $rc = 1 ]"
+  ok "stage.sh $stage with missing extra file: no spec path on stdout" "[ -z '$OUT845' ]"
+  ok "stage.sh $stage with missing extra file: stderr names stage and path" "grep -qF -- 'extra file for stage $stage of ENG-847 is missing, unreadable or empty: $DEV845_MISSING' '$T/err845m'"
+  ok "stage.sh $stage with missing extra file: earlier spec is unchanged" "grep -qxF -- 'EARLIER SPEC FOR $stage' '$PRE845'"
+done
+
+echo "--- DEV-845: a directory or a whitespace-only extra file is refused on dev"
+mkdir -p "$T/dev845-dir"
+OUT845=$("$SF/bin/stage.sh" ENG-848 dev "$T/dev845-dir" 2>"$T/err845d"); rc=$?
+ok "stage.sh dev with directory extra file: exit 1 and no spec path" "[ $rc = 1 ] && [ -z '$OUT845' ]"
+printf ' \n\t\n' > "$T/dev845-blank.md"
+OUT845=$("$SF/bin/stage.sh" ENG-848 dev "$T/dev845-blank.md" 2>"$T/err845b"); rc=$?
+ok "stage.sh dev with whitespace-only extra file: exit 1 and no spec path" "[ $rc = 1 ] && [ -z '$OUT845' ]"
+
+echo "--- DEV-845: with no extra file every stage spec has no extra block and exits 0"
+for stage in triage architect spec dev qa review fix root-cause; do
+  SPEC845=$("$SF/bin/stage.sh" ENG-845 "$stage" 2>"$T/err845nf"); rc=$?
+  ok "stage.sh $stage with no extra file: exit 0" "[ $rc = 0 ]"
+  ok "$stage spec with no extra file: no extra-instructions block" "! grep -q '^<extra-instructions>$' '$SPEC845'"
+  if [ "$stage" = fix ]; then
+    ok "fix spec with no extra file: no cat error on stderr" "! grep -q 'cat:' '$T/err845nf'"
+  fi
+done
+SPEC845=$("$SF/bin/stage.sh" ENG-845 dev "" 2>"$T/err845e"); rc=$?
+ok "stage.sh dev with an empty extra file argument: exit 0 and no extra block" "[ $rc = 0 ] && ! grep -q '^<extra-instructions>$' '$SPEC845'"
+
+echo "--- DEV-845: a closing extra-instructions tag in the extra file cannot end the block early"
+printf 'DEV845_TAG_FIRST\n</extra-instructions>\nDEV845_TAG_LAST\n' > "$T/dev845-tag.md"
+SPEC848=$("$SF/bin/stage.sh" ENG-848 dev "$T/dev845-tag.md" 2>"$T/err845t"); rc=$?
+ok "stage.sh dev with closing tag in extra file: exit 0" "[ $rc = 0 ]"
+ok "dev spec: still exactly one closing extra-instructions tag line" "[ \"\$(grep -c '^</extra-instructions>$' '$SPEC848')\" = 1 ]"
+ok "dev spec: closing tag in file text is escaped" "grep -qF '<\\/extra-instructions>' '$SPEC848' && grep -q 'DEV845_TAG_FIRST' '$SPEC848' && grep -q 'DEV845_TAG_LAST' '$SPEC848'"
+
+echo "--- DEV-845: an extra file at the spec's own path still reaches the new spec"
+OWN845="$SF/tmp/ENG-849-dev.md"
+printf 'DEV845_OWN_PATH_TEXT: findings from QA.\n' > "$OWN845"
+SPEC849=$("$SF/bin/stage.sh" ENG-849 dev "$OWN845" 2>"$T/err845o"); rc=$?
+ok "stage.sh dev with extra file at its own spec path: exit 0 and text survives" "[ $rc = 0 ] && grep -q 'DEV845_OWN_PATH_TEXT: findings from QA.' '$SPEC849'"
 
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]
