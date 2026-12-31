@@ -548,8 +548,9 @@ bot_wait_state() { # KEY FILE
     BOTAGE=$BOTTO; BOT_WAIT=due; return 0
   fi
   BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$sent") ) / 60 ))
-  if [ "$BOTAGE" -lt "$BOTTO" ]; then BOT_WAIT=window; return 0; fi
+  # The hard limit is checked first so it stays an upper bound even when policy sets it below the reply timeout.
   if [ "$BOTAGE" -ge "$BOTCAP" ]; then BOT_WAIT=due; BOT_WAIT_REASON="hard limit"; return 0; fi
+  if [ "$BOTAGE" -lt "$BOTTO" ]; then BOT_WAIT=window; return 0; fi
   bot=$(policy '.stageRouting.codeReviewerBot // "Code Reviewer"' 2>/dev/null) || bot="Code Reviewer"
   [ -n "$bot" ] || bot="Code Reviewer"
   rc=0
