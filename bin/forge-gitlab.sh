@@ -171,16 +171,16 @@ forge_gitlab_view() { # REPO NUM FIELDS
     files=$(_gl_files "$2"); rc=$?
     [ $rc -eq 0 ] || return 1   # _gl_files already printed its own reason
     if [ "$need_counts" = 1 ]; then
-      # A missing changes_count or one ending in "+" means GitLab cut the diff list short, so the totals are unknown
-      # rather than a partial sum. Any per-file null count makes both totals null for the same reason: a partial sum
-      # looks like a real but too small number.
+      # A missing changes_count or one ending in "+" means GitLab has not reported a complete diff list, so the totals
+      # are unknown rather than a partial sum. Any per-file null count makes both totals null for the same reason: a
+      # partial sum looks like a real but too small number.
       changes_count=$(printf '%s' "$raw" | jq -r 'if (.changes_count | type) == "string" then .changes_count else "" end'); rc=$?
       [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse merge request $2's change count" >&2; return 1; }
       out=$(printf '%s' "$out" | jq -c --argjson f "$files" --arg cc "$changes_count" '
         def known_count: (type == "number") and . == floor and . >= 0;
         ([ $f[].additions ]) as $a
         | ([ $f[].deletions ]) as $d
-        | (($cc | endswith("+")) or any($a[]; known_count | not) or any($d[]; known_count | not)) as $unknown
+        | (($cc == "") or ($cc | endswith("+")) or any($a[]; known_count | not) or any($d[]; known_count | not)) as $unknown
         | (if $unknown then null else ($a | add // 0) end) as $add
         | (if $unknown then null else ($d | add // 0) end) as $del
         | (if has("additions") then .additions = $add else . end)
@@ -196,7 +196,9 @@ forge_gitlab_view() { # REPO NUM FIELDS
   printf '%s\n' "$out"
 }
 # _gl_files NUM -> [{path, previousPath, additions, deletions}]. The MR object has no file list (unlike GitHub's PR object), so this
-# reads the per-file diffs and counts added/removed lines itself (excluding the "+++"/"---" header lines of each hunk).
+# reads the per-file diffs and counts added/removed lines itself. GitLab's diffs endpoint returns only each file's hunk lines,
+# with no "+++"/"---" file headers, so every line starting with "+" or "-" is a content line, including an addition whose own
+# text starts with "++" and a removal whose own text starts with "--".
 # previousPath carries the source path of a rename (old_path != new_path), so callers that match paths, such as the
 # overlap gate, can compare a plan against both the old and the new name; it is null when the path did not change.
 # GitLab leaves "diff" empty (or short) for a file it marks collapsed or too_large, which would otherwise undercount
@@ -213,7 +215,7 @@ _gl_files() {
              previousPath: (if (.old_path // null) != null and .old_path != (.new_path // .old_path) then .old_path else null end),
              diff, collapsed: (.collapsed // false), too_large: (.too_large // false)}] |
      [.[] | if (.collapsed or .too_large) then {path, previousPath, additions: null, deletions: null}
-       else {path, previousPath, additions: ([(.diff // "")|splits("\n")|select(test("^\\+(?!\\+\\+)"))]|length), deletions: ([(.diff // "")|splits("\n")|select(test("^-(?!--)"))]|length)} end]'); rc=$?
+       else {path, previousPath, additions: ([(.diff // "")|splits("\n")|select(startswith("+"))]|length), deletions: ([(.diff // "")|splits("\n")|select(startswith("-"))]|length)} end]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the diffs of merge request $1" >&2; return 1; }
   printf '%s\n' "$out"
 }

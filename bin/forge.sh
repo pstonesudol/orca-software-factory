@@ -27,7 +27,7 @@
 #     mergedAt, createdAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
 #     previousPath is the source path for a renamed file, null otherwise), additions and deletions (the change's total
 #     lines added and removed, non-negative integers, null when unknown; on GitHub from the pull request's own totals, on
-#     GitLab summed over the per-file diffs, null when any file is unknown or changes_count ends in "+"; cr_list returns
+#     GitLab summed over the per-file diffs, null when any file is unknown or changes_count is missing or ends in "+"; cr_list returns
 #     null for both on GitLab, with no per-merge-request call)
 #   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS.
 #     --limit caps the total result count; on GitLab, where per_page is capped at 100, a limit above 100 is read across

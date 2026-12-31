@@ -251,17 +251,21 @@ OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1 
 ok "files previousPath is null when the path did not change" "echo \"\$OUT\" | jq -e '.files[0].previousPath==null' >/dev/null"
 
 echo "--- cr_view with additions and deletions: totals summed across files"
-OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n line\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"@@ -1,2 +1 @@\n-x\n-y\n+z\n"}]' run "cr_view $REPO 5 additions,deletions")
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n line\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"@@ -1,2 +1 @@\n-x\n-y\n+z\n"}]' run "cr_view $REPO 5 additions,deletions")
 ok "cr_view totals add up the per-file additions and deletions" "echo \"\$OUT\" | jq -e '.additions==3 and .deletions==2 and (has(\"files\")|not)' >/dev/null"
-OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"","collapsed":true,"too_large":false}]' run "cr_view $REPO 5 additions,deletions")
+OUT=$(STUB_CHANGES_COUNT=1 STUB_DIFFS_JSON='[{"new_path":"schema.sql","old_path":"schema.sql","diff":"@@ -1,2 +1 @@\n--- old comment\n----\n+++counter;\n"}]' run "cr_view $REPO 5 additions,deletions")
+ok "every + and - diff line is counted, including lines whose content starts with ++ or --" "echo \"\$OUT\" | jq -e '.additions==1 and .deletions==2' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"","collapsed":true,"too_large":false}]' run "cr_view $REPO 5 additions,deletions")
 ok "one collapsed file makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
-OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"","collapsed":false,"too_large":true}]' run "cr_view $REPO 5 additions,deletions")
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"","collapsed":false,"too_large":true}]' run "cr_view $REPO 5 additions,deletions")
 ok "one too_large file makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
 OUT=$(STUB_CHANGES_COUNT='1000+' STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"}]' run "cr_view $REPO 5 additions,deletions")
 ok "a changes_count ending in + makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=0 STUB_DIFFS_JSON='[]' run "cr_view $REPO 5 additions,deletions")
+ok "an empty readable diff list with a known changes_count gives zero additions and deletions" "echo \"\$OUT\" | jq -e '.additions==0 and .deletions==0' >/dev/null"
 OUT=$(STUB_DIFFS_JSON='[]' run "cr_view $REPO 5 additions,deletions")
-ok "an empty readable diff list gives zero additions and deletions" "echo \"\$OUT\" | jq -e '.additions==0 and .deletions==0' >/dev/null"
-OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"}]' run "cr_view $REPO 5 files,additions,deletions")
+ok "a missing changes_count makes both totals null even with an empty diff list" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=1 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"}]' run "cr_view $REPO 5 files,additions,deletions")
 ok "requesting files and line counts together reads the diffs once" "echo \"\$OUT\" | jq -e '.files[0].path==\"a.txt\" and .additions==2 and .deletions==0' >/dev/null && [ \"\$(grep -c 'merge_requests/5/diffs' '$STUB_LOG')\" = 1 ]"
 rc=0; STUB_DIFFS_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_view $REPO 5 additions,deletions" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed diffs read fails the view when line counts are requested" "[ $rc -ne 0 ]"
