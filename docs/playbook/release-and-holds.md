@@ -41,6 +41,15 @@ The report then shows `waiting-other-work` with reason `on hold, waiting for a r
 This covers the "waits for pull request 144, then gets a conflict fix" case, and no sweep lifts this hold, so the owner or Factory Lead does the conflict fix by hand and resumes the claim with `bin/claimctl.sh set-field <KEY> onHold false`, which deletes `waitingForPr` and `waitingForIssue` so the resumed claim is no longer reported as waiting on other work.
 - `bin/stage.sh` puts `heldAnswer` in the spec of every stage, including triage and fix, in a labelled block that wins over the ticket text where they differ but never overrides the stage instructions or the Rules line, and stops the stage with an error when the recorded answer cannot be read.
 
+## Listing and releasing owner tickets
+- `bin/owner-release.sh list --json [--sf DIR]` lists the owner's open tickets in every configured project that lack `agent-ready` and are not ideas, spec-ready or finished, with their project, state, blockers and any recorded needs-human questions.
+  It reads every page and reports a failed read as an error naming the project, never as a short list, and unreadable blockers are shown as unknown.
+- `bin/owner-release.sh release KEY --json [--sf DIR]` releases one ticket by removing `plan-approval-required`, moving it to the first `linear.eligibleStates` entry when it is not already eligible and adding `agent-ready` last.
+  It refuses ideas, `needs-human`, finished tickets, unknown projects and tickets with an active claim, never removes `needs-human`, and is safe to run again.
+- Release is refused unless `dashboard.actions.release` is the JSON boolean `true`; the switch is `false` by default, and `list` still works while it is off and reports `releaseEnabled`.
+- Bots may run `bin/owner-release.sh list`, but bots must never run `bin/owner-release.sh release`; only the owner runs release.
+  The release answer is described in [docs/OWNER-RELEASE-JSON.md](../OWNER-RELEASE-JSON.md).
+
 ## Script-first prechecks and handoffs
 The intake and health prechecks still exit 0 for work, 1 for nothing and 2 for a broken read, and every exit 0 prints one `wake` line naming a reason and the key or pull request, such as `eligible KEY`.
 `bin/sweep.sh` never exits 2: a missing `jq` or unreadable policy prints the reason and exits 0 so a session sees it, and a script failure becomes a report with the script name, exit code and last 20 lines.

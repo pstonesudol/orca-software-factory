@@ -30,6 +30,7 @@ Keys can differ between the shipped example value and the fallback a script uses
 | --- | --- | --- | --- | --- | --- |
 | `dashboard.actions.settings` | boolean | `false` | Lets the dashboard change settings through `bin/settings.sh set`; any value other than the JSON boolean `true` keeps changes off. | `bin/settings.sh`, `setup/validate-policy.sh` | yes |
 | `dashboard.actions.approve` | boolean | `false` | Lets the dashboard record the owner's approval through `bin/owner-approve.sh`, which adds the approval label to one pull request after checking the claim and the head and diff shown; any value other than the JSON boolean `true` keeps the command off. | `bin/owner-approve.sh`, `bin/validate-policy.sh` | yes |
+| `dashboard.actions.release` | boolean | `false` | Lets the owner release one ticket through `bin/owner-release.sh release`, which removes the plan approval label, moves the ticket to the first eligible state when needed and adds `agent-ready`; any value other than the JSON boolean `true` keeps the release command off while `list` still works. | `bin/owner-release.sh`, `bin/validate-policy.sh` | yes |
 
 ## stages
 

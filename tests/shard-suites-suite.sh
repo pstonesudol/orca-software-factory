@@ -28,17 +28,17 @@ EOF
 
 echo "--- real repository coverage"
 real_expected="$(cd "$D" && printf '%s\n' tests/*-suite.sh | sort)"
-real_union="$(for i in 1 2 3 4 5; do bash "$PLANNER" --shards 5 "$i"; done | sort)"
-ok "union of shards 1 to 5 equals tests/*-suite.sh exactly" '[ "$real_union" = "$real_expected" ]'
-ok "no duplicate suite path across the five shards" '[ "$(printf "%s\n" "$real_union" | wc -l | tr -d " ")" = "$(printf "%s\n" "$real_union" | sort -u | wc -l | tr -d " ")" ]'
+real_union="$(for i in 1 2 3 4 5 6 7 8; do bash "$PLANNER" --shards 8 "$i"; done | sort)"
+ok "union of shards 1 to 8 equals tests/*-suite.sh exactly" '[ "$real_union" = "$real_expected" ]'
+ok "no duplicate suite path across the eight shards" '[ "$(printf "%s\n" "$real_union" | wc -l | tr -d " ")" = "$(printf "%s\n" "$real_union" | sort -u | wc -l | tr -d " ")" ]'
 
 echo "--- default planner group count"
 default_lines="$(bash "$PLANNER" --plan | grep -c "^shard ")"
-ok "planner default --plan prints exactly five shard lines" '[ "$default_lines" = 5 ]'
-ok "planner --help says --shards 5" 'bash "$PLANNER" --help | grep -Fq -- "--shards 5"'
+ok "planner default --plan prints exactly eight shard lines" '[ "$default_lines" = 8 ]'
+ok "planner --help says --shards 8" 'bash "$PLANNER" --help | grep -Fq -- "--shards 8"'
 
 echo "--- verify"
-if bash "$PLANNER" --shards 5 --verify > "$T/verify-real.out" 2>&1; then verify_real=0; else verify_real=$?; fi
+if bash "$PLANNER" --shards 8 --verify > "$T/verify-real.out" 2>&1; then verify_real=0; else verify_real=$?; fi
 ok "--verify exits 0 on the real repository" '[ "$verify_real" = 0 ]'
 if bash "$PLANNER" --shards 4 --verify > "$T/verify-real-4.out" 2>&1; then verify_real4=0; else verify_real4=$?; fi
 ok "--shards 4 --verify still exits 0 on the real repository" '[ "$verify_real4" = 0 ]'
@@ -99,10 +99,10 @@ max_shard="$(printf '%s\n' "$real_plan" | sed -n 's/^shard [0-9][0-9]*: total \(
 total_weight="$(printf '%s\n' "$real_plan" | sed -n 's/^shard [0-9][0-9]*: total \([0-9][0-9]*\)s$/\1/p' | awk '{ s += $1 } END { print s + 0 }')"
 max_suite="$(awk -F '\t' '!/^[[:space:]]*#/ && NF >= 2 { v = $2; gsub(/[[:space:]]/, "", v); if (v ~ /^[0-9]+$/ && v > m) m = v } END { print m + 0 }' "$D/tests/suite-weights.tsv")"
 balanced=0
-if awk -v m="$max_shard" -v s="$max_suite" -v t="$total_weight" 'BEGIN { limit = 1.35 * t / 5; if (s > limit) limit = s; exit !(m > 0 && m <= limit) }'; then
+if awk -v m="$max_shard" -v s="$max_suite" -v t="$total_weight" 'BEGIN { limit = 1.35 * t / 8; if (s > limit) limit = s; exit !(m > 0 && m <= limit) }'; then
   balanced=1
 fi
-ok "heaviest shard is no more than max(heaviest suite, 1.35 * total / 5)" '[ "$balanced" = 1 ]'
+ok "heaviest shard is no more than max(heaviest suite, 1.35 * total / 8)" '[ "$balanced" = 1 ]'
 
 echo "--- macOS weights coverage and balance"
 if [ -f "$D/tests/suite-weights-macos.tsv" ]; then
@@ -150,7 +150,41 @@ job_block() { # JOB_ID
 job_block suites > "$T/job-suites.yml"
 job_block formula > "$T/job-formula.yml"
 job_block tests > "$T/job-tests.yml"
-ok "suites job declares shard matrix [1, 2, 3, 4, 5] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4, 5]" "$T/job-suites.yml"'
+matrix_shards_of() { # WORKFLOW_FILE
+  local wf="$1" line inner
+  line="$(grep -E '^[[:space:]]*shard: \[.*\]$' "$wf" | head -n 1)"
+  [ -n "$line" ] || return 1
+  inner="${line#*[}"
+  inner="${inner%]*}"
+  printf '%s\n' "$inner" | tr ',' ' '
+}
+check_matrix() { # WORKFLOW_FILE [VERIFY_COUNT]
+  local wf="$1" verify="${2:-}" entries item count=0 default_shards
+  [ -f "$wf" ] || return 1
+  entries="$(matrix_shards_of "$wf")" || return 1
+  default_shards="$(bash "$PLANNER" --plan | grep -c '^shard ')"
+  [ -n "$default_shards" ] || return 1
+  for item in $entries; do
+    case "$item" in
+      ''|*[!0-9]*) return 1;;
+    esac
+    count=$((count + 1))
+    [ "$item" -eq "$count" ] || return 1
+  done
+  [ "$count" -eq "$default_shards" ] || return 1
+  if [ -n "$verify" ]; then
+    [ "$count" -eq "$verify" ] || return 1
+  fi
+  return 0
+}
+ok "suites job declares shard matrix [1, 2, 3, 4, 5, 6, 7, 8]" 'grep -Fq "shard: [1, 2, 3, 4, 5, 6, 7, 8]" "$T/job-suites.yml"'
+verify_count="$(sed -n 's/.*shard-suites\.sh --shards \([0-9][0-9]*\) --verify.*/\1/p' "$T/job-tests.yml" | head -n 1)"
+ok "ci.yml matrix is 1..N with matching planner default and tests verify count" 'check_matrix "$ci" "$verify_count"'
+ok "release.yml matrix is 1..N with matching planner default" 'check_matrix "$D/.github/workflows/release.yml"'
+sed 's/shard: \[1, 2, 3, 4, 5, 6, 7, 8\]/shard: [1, 2, 3, 4, 5, 6, 7]/' "$ci" > "$T/ci-missing.yml"
+sed 's/shard: \[1, 2, 3, 4, 5, 6, 7, 8\]/shard: [1, 2, 3, 4, 5, 6, 7, 7]/' "$ci" > "$T/ci-duplicate.yml"
+ok "matrix helper rejects a workflow with a missing last group" '! check_matrix "$T/ci-missing.yml"'
+ok "matrix helper rejects a workflow with a duplicated group" '! check_matrix "$T/ci-duplicate.yml"'
 ok "ci.yml uses macOS only for the formula job" '[ "$(grep -v "^#" "$ci" | grep -i macos)" = "    runs-on: macos-latest" ]'
 ok "suites job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-suites.yml")" = "    runs-on: ubuntu-latest" ]'
 ok "suites job keeps the 30 minute job limit" '[ "$(grep -c -E "^    timeout-minutes:" "$T/job-suites.yml")" = 1 ] && grep -Fxq "    timeout-minutes: 30" "$T/job-suites.yml"'
@@ -162,7 +196,7 @@ ok "suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/jo
 ok "tests gate runs with if: always()" 'grep -Eq "^    if: always\(\)$" "$T/job-tests.yml"'
 ok "tests gate needs suites and formula" 'grep -Eq "^    needs: \[suites, formula\]$" "$T/job-tests.yml"'
 ok "tests gate no longer names syntax" '! grep -Eq "syntax" "$T/job-tests.yml"'
-ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 5 --verify" "$T/job-tests.yml"'
+ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 8 --verify" "$T/job-tests.yml"'
 ok "ci.yml declares no syntax job" '! grep -Eq "^  syntax:" "$ci"'
 ok "ci.yml has no job named scripts syntax" '! grep -Eq "^    name: scripts syntax[[:space:]]*$" "$ci"'
 macos_jobs="$(grep -E "^    runs-on:" "$ci" | grep -c macos || true)"
@@ -214,6 +248,8 @@ if grep -Fq 'SHARD: ${{ matrix.shard }}' "$T/job-suites.yml"; then shard_env=1; 
 run_interp=0
 if grep -Eq '^ *(run:|- run:).*matrix\.shard' "$T/job-suites.yml"; then run_interp=1; fi
 ok "suites job passes the shard through env SHARD, not run interpolation" '[ "$shard_env" = 1 ] && [ "$run_interp" = 0 ]'
+ok "suites job takes SHARD_TOTAL from strategy.job-total" 'grep -Fq "SHARD_TOTAL: \${{ strategy.job-total }}" "$T/job-suites.yml"'
+ok "suites job passes the matrix length to the planner through SHARD_TOTAL" 'grep -Fq "scripts/shard-suites.sh --shards \"\$SHARD_TOTAL\" \"\$SHARD\"" "$T/job-suites.yml"'
 matched_names="$(sed -n 's/^    name:[[:space:]]*//p' "$ci" | sed 's/[[:space:]]*$//' | grep -E '^(tests|lint|PR title|PR description)$' | sort | tr '\n' ' ')"
 ok "only tests and lint job names match the factory checksRe" '[ "$matched_names" = "lint tests " ]'
 concurrency_block="$(awk '/^jobs:$/ { exit } { print }' "$ci")"

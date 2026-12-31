@@ -103,6 +103,7 @@ ok "doc says unreadable mergeLine is null never empty" "grep -Fq '\`mergeLine: n
 ok "doc says places count per repository and several entries can be merging" "grep -Fq 'places restart at \`1\` for each repository' '$DOC' && grep -Fq 'several entries can be merging at once' '$DOC'"
 ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead processes are left out' '$DOC'"
 ok "doc documents dashboard.actions.approve and links OWNER-APPROVE-JSON.md" "grep -Fq 'dashboard.actions.approve' '$DOC' && grep -Fq '[OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md)' '$DOC'"
+ok "doc documents the owner-release feature and links OWNER-RELEASE-JSON.md" "grep -Fq 'owner-release' '$DOC' && grep -Fq '[OWNER-RELEASE-JSON.md](OWNER-RELEASE-JSON.md)' '$DOC'"
 
 echo "--- contract document questions and ownerQueue corrections"
 ok "doc removes the Orca item claim from ownerQueue" "! grep -Fq 'Orca item' '$DOC'"
@@ -140,6 +141,8 @@ block_headings=(
   '### `mergeLine[]`'
   '### `ownerQueue[]`'
   '### `questions[]`'
+  '### `questions[].asks[]`'
+  '### `questions[].asks[].choices[]`'
   '### `sweeps[]`'
   '### `recent[]`'
   '### `sources[]`'
@@ -161,7 +164,9 @@ block_fields=(
   'name branch'
   'place status issue repository pr waitingSince'
   'type issue title since url'
-  'botId number title text askCount issue since'
+  'botId number title text askCount issue since asks'
+  'id text shortened choices multiple freeText'
+  'label detail recommended shortened'
   'name enabled lastRunAt lastStatus'
   'time issue type stage'
   'name state readAt message'
@@ -190,8 +195,8 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions and actions" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions and owner-release" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"actions\",\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"questions\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: questions sits between ownerQueue and mergeLine" \
@@ -201,7 +206,7 @@ for f in "${files[@]}"; do
   ok "$base: features is an array of strings containing merge-line" \
     "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null))' '$f' >/dev/null"
   ok "$base: features is an array of strings containing merge-line and actions" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null))' '$f' >/dev/null"
   ok "$base: actions is an object with exactly approve as a boolean" \
     "jq -e '(.actions | type == \"object\" and keys == [\"approve\"] and (.approve | type == \"boolean\"))' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
@@ -227,7 +232,9 @@ for f in "${files[@]}"; do
   ok "$base: ownerQueue rows match documented keys" \
     "jq -e '(.ownerQueue == null) or (.ownerQueue | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"issue\",\"since\",\"title\",\"type\",\"url\"])))' '$f' >/dev/null"
   ok "$base: questions rows match documented keys" \
-    "jq -e '(.questions == null) or (.questions | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"askCount\",\"botId\",\"issue\",\"number\",\"since\",\"text\",\"title\"])))' '$f' >/dev/null"
+    "jq -e '(.questions == null) or (.questions | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"askCount\",\"asks\",\"botId\",\"issue\",\"number\",\"since\",\"text\",\"title\"])))' '$f' >/dev/null"
+  ok "$base: question asks and choices match documented keys" \
+    "jq -e '(.questions // []) | all(.[]; (.asks == null) or (.asks | type == \"array\" and all(.[]; (keys == [\"choices\",\"freeText\",\"id\",\"multiple\",\"shortened\",\"text\"]) and (.choices | type == \"array\" and all(.[]; keys == [\"detail\",\"label\",\"recommended\",\"shortened\"])))))' '$f' >/dev/null"
   ok "$base: questions fields have documented types and limits" \
     "jq -e '
       def str_or_null: . == null or type == \"string\";
@@ -238,8 +245,24 @@ for f in "${files[@]}"; do
         (.text | str_or_null) and ((.text == null) or (.text | length <= 500)) and
         (.askCount | type == \"number\" and . == floor and . >= 1) and
         (.issue | str_or_null) and
-        (.since == null or (.since | type == \"string\" and test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\$\")))
+        (.since == null or (.since | type == \"string\" and test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\$\"))) and
+        (.asks == null or (.asks | type == \"array\" and all(.[];
+          (.id | type == \"string\" and test(\"^[0-9a-f]{32}\$\")) and
+          (.text | str_or_null) and ((.text == null) or (.text | length <= 500)) and
+          (.shortened | type == \"boolean\") and
+          (.choices | type == \"array\" and all(.[];
+            (.label | str_or_null) and ((.label == null) or (.label | length <= 200)) and
+            (.detail | str_or_null) and ((.detail == null) or (.detail | length <= 500)) and
+            (.recommended | type == \"boolean\") and
+            (.shortened | type == \"boolean\"))) and
+          (.multiple | type == \"boolean\") and
+          (.freeText | type == \"boolean\") and (.freeText == true))))
       ))' '$f' >/dev/null"
+  ok "$base: each ask recommends at most one choice and all ask ids are unique" \
+    "jq -e '
+      ((.questions // []) | all(.[]; (.asks == null) or (.asks | all(.[]; ([.choices[] | select(.recommended == true)] | length) <= 1)))) and
+      (((.questions // []) | map(.asks // []) | flatten | map(.id) | length) == ((.questions // []) | map(.asks // []) | flatten | map(.id) | unique | length))
+    ' '$f' >/dev/null"
   ok "$base: questions botId and number pairs are unique" \
     "jq -e '((.questions // []) | map([.botId,.number]) | length) == ((.questions // []) | map([.botId,.number]) | unique | length)' '$f' >/dev/null"
   ok "$base: questions are oldest first with null since rows last" \
@@ -249,6 +272,16 @@ for f in "${files[@]}"; do
     ' '$f' >/dev/null"
   ok "$base: questions carry no control characters or absolute paths" \
     "jq -e '(.questions // []) | all(.[]; ((.title // \"\") + (.text // \"\") | test(\"[[:cntrl:]]\") | not) and (((.title // \"\") + (.text // \"\")) | contains(\"/Users/\") | not))' '$f' >/dev/null"
+  ok "$base: asks and choices carry no control characters or absolute paths" \
+    "jq -e '
+      (.questions // [])
+      | all(.[];
+          ((.asks // [])
+           | all(.[];
+               (((.text // \"\") + ([.choices[] | ((.label // \"\") + (.detail // \"\"))] | join(\"\"))) as \$t
+                | ((\$t | test(\"[[:cntrl:]]\") | not) and (\$t | contains(\"/Users/\") | not)))))
+        )
+    ' '$f' >/dev/null"
   ok "$base: sweeps rows match documented keys" \
     "jq -e '(.sweeps == null) or (.sweeps | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"enabled\",\"lastRunAt\",\"lastStatus\",\"name\"])))' '$f' >/dev/null"
   ok "$base: recent rows match documented keys" \
@@ -341,7 +374,13 @@ for f in "${files[@]}"; do
       (.questions == null or (.questions | all(.[];
         (.botId | str) and (.number | int_or_null) and
         (.title | str) and (.text | str_or_null) and
-        (.askCount | int_or_null) and (.issue | str_or_null) and (.since | str_or_null)))) and
+        (.askCount | int_or_null) and (.issue | str_or_null) and (.since | str_or_null) and
+        (.asks == null or (.asks | all(.[];
+          (.id | str) and (.text | str_or_null) and (.shortened | type == \"boolean\") and
+          (.choices | type == \"array\" and all(.[];
+            (.label | str_or_null) and (.detail | str_or_null) and
+            (.recommended | type == \"boolean\") and (.shortened | type == \"boolean\"))) and
+          (.multiple | type == \"boolean\") and (.freeText | type == \"boolean\"))))))) and
       (.mergeLine == null or (.mergeLine | all(.[];
         ((.place | type) == \"number\" and .place == (.place | floor) and .place >= 1) and
         (.status | type == \"string\" and (. == \"merging\" or . == \"waiting\")) and
