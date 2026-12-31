@@ -181,6 +181,18 @@ ok "the same acknowledged decision set stays quiet inside 4 hours" "[ $rc = 1 ] 
 jq '.acknowledgedAt="2020-01-01T00:00:00Z" | .ackedAt="2020-01-01T00:00:00Z"' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
 run health
 ok "the same acknowledged decision set is sent again after 4 hours" "[ $rc = 0 ] && [ -s '$T/out' ]"
+reset_status; run health
+IDA=$(jq -r .id "$SF/state/sweeps/health/report.json")
+mkdir -p "$SF/state/sweeps/health/ack.lock"
+touch -t 197001010000 "$SF/state/sweeps/health/ack.lock"
+"$SF/bin/sweep.sh" ack health "$IDA" >/dev/null 2>&1; aa=$?
+ok "an abandoned acknowledgement lock is recovered and ack succeeds" "[ $aa = 0 ] && [ ! -d '$SF/state/sweeps/health/ack.lock' ] && jq -e --arg id '$IDA' '.id==\$id' '$SF/state/sweeps/health/ack.json' >/dev/null"
+reset_status; run health
+IDB=$(jq -r .id "$SF/state/sweeps/health/report.json")
+mkdir -p "$SF/state/sweeps/health/ack.lock"
+printf '%s %s\n' 999999 "$(date -u +%s)" > "$SF/state/sweeps/health/ack.lock/owner"
+"$SF/bin/sweep.sh" ack health "$IDB" >/dev/null 2>&1; ab=$?
+ok "a dead acknowledgement lock owner is recovered and ack succeeds" "[ $ab = 0 ] && [ ! -d '$SF/state/sweeps/health/ack.lock' ] && jq -e --arg id '$IDB' '.id==\$id' '$SF/state/sweeps/health/ack.json' >/dev/null"
 
 # failure and output caps
 cat > "$SF/bin/score-summary.sh" <<'EOS'

@@ -647,17 +647,49 @@ offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppresse
 
 ack_cmd() { # KIND ID
   local kind=${1:-} id=${2:-} dir ack lock i=0 f rid outcome fp tmp t
+  local acquired=0 owner_pid owner_at now_s lock_mtime stale
   valid_kind "$kind" || { usage; exit 1; }
   [ -n "$id" ] || { usage; exit 1; }
   dir="$SWEEP_ROOT/$kind"
   [ -d "$dir" ] && [ -f "$dir/report.json" ] || exit 1
   lock="$dir/ack.lock"
   while [ "$i" -lt 200 ]; do
-    if mkdir "$lock" 2>/dev/null; then break; fi
+    if mkdir "$lock" 2>/dev/null; then
+      printf '%s %s\n' "$$" "$(date -u +%s 2>/dev/null || true)" > "$lock/owner" 2>/dev/null || true
+      acquired=1
+      break
+    fi
+    owner_pid=""; owner_at=""
+    if [ -f "$lock/owner" ]; then
+      read -r owner_pid owner_at < "$lock/owner" 2>/dev/null || true
+    fi
+    now_s=$(date -u +%s 2>/dev/null || true)
+    stale=0
+    case "$owner_pid" in
+      ''|*[!0-9]*) owner_pid="";;
+    esac
+    if [ -n "$owner_pid" ]; then
+      process_alive "$owner_pid" || stale=1
+    else
+      lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || stat -c '%Y' "$lock" 2>/dev/null || true)
+      case "$lock_mtime" in
+        ''|*[!0-9]*) ;;
+        *) [ $(( now_s - lock_mtime )) -lt 10 ] || stale=1;;
+      esac
+    fi
+    case "$owner_at" in
+      ''|*[!0-9]*) ;;
+      *) [ $(( now_s - owner_at )) -lt 60 ] || stale=1;;
+    esac
+    if [ "$stale" = 1 ]; then
+      mv "$lock" "$lock.stale.$$" 2>/dev/null && rm -rf "$lock.stale.$$" 2>/dev/null || true
+      i=$((i+1))
+      continue
+    fi
     sleep 0.05 2>/dev/null || sleep 1
     i=$((i+1))
   done
-  if [ "$i" -ge 200 ]; then exit 1; fi
+  if [ "$acquired" != 1 ]; then exit 1; fi
   trap 'rm -rf "$dir/ack.lock" 2>/dev/null || true' EXIT
   f="$dir/report.json"
   [ -f "$f" ] || exit 1
