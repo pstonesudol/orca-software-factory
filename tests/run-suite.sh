@@ -16,6 +16,11 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  "pr list "*)
+    [ "${STUB_PR_LIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
+    if [ -n "${STUB_PR_LIST_JSON:-}" ]; then printf '%s\n' "$STUB_PR_LIST_JSON"; exit 0; fi
+    [ -n "${STUB_PR_LIST_NUMBER:-}" ] && { printf '[{"number":%s,"state":"open"}]\n' "$STUB_PR_LIST_NUMBER"; exit 0; }
+    printf '[]\n'; exit 0;;
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
   "api graphql"*)
     [ "${STUB_THREADS_FAIL:-0}" = 1 ] && exit 1
@@ -42,9 +47,10 @@ case "$*" in
     if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"
     else printf '[{"name":"build","state":"pass"}]\n'; fi
     exit 0;;
-  *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  *"--json headRefOid"*)
+    [ "${STUB_PR_HEAD_FAIL:-0}" = 1 ] && { echo "gh: simulated head read failure" >&2; exit 1; }
+    printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-${STUB_HEAD_SHA:-def456}}"; exit 0;;
   *"--json labels "*) printf '{"labels":[]}\n'; exit 0;;
-  "pr list "*) [ "${STUB_PR_LIST_FAIL:-0}" = 1 ] && exit 1; echo "${STUB_PR_LIST_JSON:-[]}"; exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
 esac
 exit 0
@@ -920,6 +926,73 @@ rc=0; "$SFT/bin/run.sh" ENG-246 fix stub/a > "$T/run246.out" 2>&1 || rc=$?
 ok "run.sh fix exits 0 and starts one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
 ok "a new fix start clears any earlier lastFixRoundKind and lastFixRoundDispatch record" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F246' >/dev/null"
 
+echo "--- DEV-757 review round 2 F3: a hand-started fix keeps clashCountedHead only on the recorded head"
+hand_fix_claim() { # KEY HEAD_PRESENT [EXTRA_JQ]
+  local key=$1 proof=$2 extra=${3:-}
+  new_claim "$key"
+  "$SFT/bin/claimctl.sh" set-stage "$key" fix
+  local cf="$SFT/state/claims/test-app/$key/state.json"
+  jq --arg h "$proof" '.clashCountedHead=$h | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-old"' "$cf" > "$cf.tmp" && mv "$cf.tmp" "$cf"
+  if [ -n "$extra" ]; then
+    jq "$extra" "$cf" > "$cf.tmp" && mv "$cf.tmp" "$cf"
+  fi
+}
+hand_fix_claim ENG-265 oldhead
+F247="$SFT/state/claims/test-app/ENG-265/state.json"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_NUMBER=5 "$SFT/bin/run.sh" ENG-265 fix stub/a > "$T/run247.out" 2>&1 || rc=$?
+ok "F3: a hand-started fix on the recorded head keeps clashCountedHead and clears the fix round record in the same write" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F247' >/dev/null"
+hand_fix_claim ENG-266 oldhead
+F248="$SFT/state/claims/test-app/ENG-266/state.json"
+rc=0; STUB_PR_HEAD=newhead STUB_PR_LIST_NUMBER=5 "$SFT/bin/run.sh" ENG-266 fix stub/a > "$T/run248.out" 2>&1 || rc=$?
+ok "F3: a hand-started fix on a different head removes clashCountedHead and the fix round record" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not) and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F248' >/dev/null"
+hand_fix_claim ENG-267 oldhead
+F249="$SFT/state/claims/test-app/ENG-267/state.json"
+rc=0; STUB_PR_HEAD_FAIL=1 STUB_PR_LIST_NUMBER=5 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-267 fix stub/a > "$T/run249.out" 2>&1 || rc=$?
+ok "F3: a hand-started fix whose pull request head cannot be read removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F249' >/dev/null"
+hand_fix_claim ENG-268 oldhead
+F250="$SFT/state/claims/test-app/ENG-268/state.json"
+rc=0; STUB_PR_HEAD=newhead STUB_PR_LIST_NUMBER=5 WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-268 fix stub/a > "$T/run250.out" 2>&1 || rc=$?
+ok "F3: a failed hand-started fix start leaves clashCountedHead as it was" "[ $rc = 1 ] && jq -e '.clashCountedHead==\"oldhead\"' '$F250' >/dev/null"
+hand_fix_claim ENG-269 oldhead '.fixStartPending={roundKind:"clash",attemptsDelta:1,staleReviewPending:false}'
+F251="$SFT/state/claims/test-app/ENG-269/state.json"
+rc=0; STUB_PR_HEAD=newhead "$SFT/bin/run.sh" ENG-269 fix stub/a > "$T/run251.out" 2>&1 || rc=$?
+ok "F3: a fix start by bin/remediate.sh keeps its own rule and leaves clashCountedHead for its pending bookkeeping" "[ $rc = 0 ] && jq -e '.clashCountedHead==\"oldhead\" and (.fixStartPending | type)==\"object\"' '$F251' >/dev/null"
+hand_fix_claim ENG-270 oldhead
+F252="$SFT/state/claims/test-app/ENG-270/state.json"
+rc=0; STUB_PR_HEAD=newhead STUB_PR_LIST_NUMBER=5 WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-270 fix stub/a > "$T/run252.out" 2>&1 || rc=$?
+ok "F3 A3: an unknown hand-started fix start with no dispatch keeps the removed clashCountedHead removed" "[ $rc = 7 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not) and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F252' >/dev/null"
+hand_fix_claim ENG-271 oldhead
+F253="$SFT/state/claims/test-app/ENG-271/state.json"
+rc=0; STUB_PR_HEAD=newhead STUB_PR_LIST_NUMBER=5 WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-271 fix stub/a > "$T/run253.out" 2>&1 || rc=$?
+ok "F3 A3: a proven failed hand-started fix start still restores the removed clashCountedHead" "[ $rc = 1 ] && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F253' >/dev/null"
+hand_fix_claim ENG-272 oldhead
+F254="$SFT/state/claims/test-app/ENG-272/state.json"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_NUMBER=5 "$SFT/bin/run.sh" ENG-272 fix stub/a > "$T/run254.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix with no prNumber finds the PR by branch factory/ENG-272 and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr list .*--json number,state .*--head factory/ENG-272 ' '$STUB_LOG' && grep -q '^gh pr view 5 .*--json headRefOid' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F254' >/dev/null"
+hand_fix_claim ENG-273 oldhead '.reviewRounds={pr:7,stop:false,ownerQuestionAt:null,findings:[],rounds:[]}'
+F255="$SFT/state/claims/test-app/ENG-273/state.json"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-273 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix with neither prNumber nor branch list takes the first recorded review PR and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr view 7 .*--json headRefOid' '$STUB_LOG' && ! grep -q '^gh pr view 5 ' '$STUB_LOG' && ! grep -q '^gh pr list .*--json number,state' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F255' >/dev/null"
+hand_fix_claim ENG-274 oldhead
+F256="$SFT/state/claims/test-app/ENG-274/state.json"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-274 fix stub/a > "$T/run256.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix with no PR number from any source removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F256' >/dev/null"
+hand_fix_claim ENG-275 oldhead
+F257="$SFT/state/claims/test-app/ENG-275/state.json"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_FAIL=1 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-275 fix stub/a > "$T/run257.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix whose branch list cannot be read removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F257' >/dev/null"
+echo "--- DEV-757 F15: a hand-started fix folds journaled post-start updates before clearing the round record"
+new_claim ENG-276
+F276="$SFT/state/claims/test-app/ENG-276/state.json"
+jq '.stage="review" | .dispatchId="disp-clash-done" | .dispatchStage="fix" |
+    .clashRounds=1 | .reviewApproved=false | .clashCountedHead="oldhead"' "$F276" > "$F276.tmp" && mv "$F276.tmp" "$F276"
+mkdir -p "$(dirname "$F276")/pending-updates"
+printf '{"set":{"lastFixRoundKind":"clash","lastFixRoundDispatch":"disp-clash-review","staleReviewStartedHead":"oldhead"},"del":["clashCountedHead"]}\n' > "$(dirname "$F276")/pending-updates/update-clash-review.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-276 fix stub/a > "$T/run276.out" 2>&1 || rc=$?
+ok "F15: run.sh fix folds the journal, clears the folded clash record and leaves no journal to restore it" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! find '$(dirname "$F276")/pending-updates' -name '*.json' 2>/dev/null | grep -q . && jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and .clashRounds==1 and .staleReviewStartedHead==\"oldhead\" and (has(\"clashCountedHead\")|not) and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F276' >/dev/null"
 echo "--- DEV-759 F2: a hand-started fix records the review kind for an eligible extra round"
 cp "$SFT/intake-policy.json" "$T/pol.before-f2"
 jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
@@ -932,6 +1005,16 @@ eligible_review_record() { # STATE_FILE ROUNDS
     }
   ' "$1" > "$1.tmp.$$" && mv "$1.tmp.$$" "$1"
 }
+echo "--- DEV-757: a journaled fixStartPending null is folded before the extra review round is judged"
+new_claim ENG-277
+F277="$SFT/state/claims/test-app/ENG-277/state.json"
+eligible_review_record "$F277" 4
+jq '.fixStartPending={roundKind:"real",attemptsDelta:1,priorDispatchId:"disp-earlier",staleReviewPending:false}' "$F277" > "$F277.tmp" && mv "$F277.tmp" "$F277"
+mkdir -p "$(dirname "$F277")/pending-updates"
+printf '{"attemptsDelta":1,"roundKind":"real","set":{"fixStartPending":null,"lastFixRoundKind":"real","lastFixRoundDispatch":"disp-earlier"}}\n' > "$(dirname "$F277")/pending-updates/update-pending-start.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-277 fix stub/a > "$T/run277.out" 2>&1 || rc=$?
+ok "DEV-757: a journaled fixStartPending null is folded before eligibility, so the new review round charges extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! find '$(dirname "$F277")/pending-updates' -name '*.json' 2>/dev/null | grep -q . && jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and .lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-run-1\" and .extraReviewRounds==1 and .attempts==1 and (has(\"fixStartPending\")|not)' '$F277' >/dev/null"
 new_claim ENG-247
 F247="$SFT/state/claims/test-app/ENG-247/state.json"
 eligible_review_record "$F247" 4
@@ -1257,6 +1340,18 @@ F422="$SFT/state/claims/test-app/ENG-422/state.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; STUB_PR_LIST_JSON='[{"number":5}]' STUB_UNRESOLVED_THREADS=1 WORKER_DISPATCH_ID=disp-rc-5 "$SFT/bin/run.sh" ENG-422 fix stub/a > "$T/run422.out" 2>&1 || rc=$?
 ok "DEV-818 F8: with two rounds recorded for the open pull request, run.sh starts root-cause for it instead of the earlier PR" "[ $rc = 8 ] && jq -e '.rootCause.pr==5 and .rootCause.tries==1 and .rootCause.dispatch==\"disp-rc-5\" and .dispatchStage==\"root-cause\"' '$F422' >/dev/null"
+
+echo "--- DEV-757 F18: a root-cause start clears the fix round record of the earlier round"
+new_claim ENG-424
+F424="$SFT/state/claims/test-app/ENG-424/state.json"
+set_pr ENG-424 5
+"$SFT/bin/claimctl.sh" set-json ENG-424 fixRounds '[{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":5,"cause":"failed_check","head":"def456","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]'
+"$SFT/bin/claimctl.sh" set-field ENG-424 lastFixRoundKind clash
+"$SFT/bin/claimctl.sh" set-field ENG-424 lastFixRoundDispatch disp-old-clash
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' WORKER_DISPATCH_ID=disp-rc-f18 "$SFT/bin/run.sh" ENG-424 fix stub/a > "$T/run424.out" 2>&1 || rc=$?
+ok "DEV-757 F18: a root-cause start exits 8 and starts the root-cause step" "[ $rc = 8 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-rc-f18\"' '$F424' >/dev/null"
+ok "DEV-757 F18: a root-cause start clears the earlier lastFixRoundKind and lastFixRoundDispatch record" "jq -e '(has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F424' >/dev/null"
 
 cp "$T/pol.before-818" "$SFT/intake-policy.json"
 

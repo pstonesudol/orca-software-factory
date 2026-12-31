@@ -35,6 +35,8 @@ mark_stale_pending() {
   # remediate.sh cannot mistake the old head for this event and clear the new flag as already verified.
   "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
   "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
+  "$SF/bin/claimctl.sh" set-field "$K" staleReviewStartedHead null
+  "$SF/bin/claimctl.sh" set-field "$K" staleReviewStartedPr null
 }
 post_review_void_comment() {
   retry cr_comment "$R" "$PR" --body "The pull request's own code changed after the review, so the earlier review is void and a new review is needed. Authored by AI" >/dev/null 2>&1

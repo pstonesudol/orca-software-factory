@@ -14,7 +14,8 @@
 # prints no failed upgrade or rollback, and leaves no install backup. claimctl.sh claim, the intake sweep and new
 # pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while
 # the install lock is held, and an acquire re-checks the install lock after creating its directory so it yields if an
-# install started in between.
+# install started in between. The install lock is refreshed while the install runs, including while its template
+# suites wait for check queue slots, so a long wait does not make it stale.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
 # The fix may change only files the installer owns (template files that install into the live factory and ofs/ docs).
 # Every install backs up every changed live and snapshot file plus snapshot/manifest.json to backups/install-<UTC-stamp>/,
@@ -66,8 +67,68 @@ resolve_repo() {
 LOCK_BIN="$TARGET/bin/lock.sh"
 INSTALL_LOCK_OWNER=""
 INSTALL_LOCK_FALLBACK=0
+INSTALL_LOCK_REFRESH_PID=""
+INSTALLER_PID=$$
 WORK=""
+installer_process_start() { # PID
+  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+INSTALLER_START=$(installer_process_start "$$")
+installer_alive() { # PID START
+  local pid=$1 start=$2 live
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -n "$start" ] || return 0
+  live=$(installer_process_start "$pid")
+  [ -n "$live" ] || return 0
+  [ "$live" = "$start" ]
+}
+refresh_install_lock() {
+  if [ "${INSTALL_LOCK_FALLBACK:-0}" = 1 ]; then
+    local tmp
+    [ -d "$TARGET/state/locks/install" ] || return 0
+    tmp=$(mktemp "$TARGET/state/locks/install/.owner.XXXXXX" 2>/dev/null) || return 0
+    if printf '{"owner":"%s","since":"%s"}\n' "$INSTALL_LOCK_OWNER" "$(date -u +%FT%TZ)" > "$tmp" 2>/dev/null; then
+      mv -f "$tmp" "$TARGET/state/locks/install/owner.json" 2>/dev/null || rm -f "$tmp"
+    else
+      rm -f "$tmp"
+    fi
+  elif [ -n "${INSTALL_LOCK_OWNER:-}" ] && [ -x "${LOCK_BIN:-}" ]; then
+    FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" refresh install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
+  fi
+}
+start_install_lock_refresh() {
+  local interval="${FACTORY_INSTALL_LOCK_REFRESH_SECONDS:-60}"
+  case "$interval" in ''|*[!0-9]*|0) interval=60;; esac
+  (
+    trap - EXIT
+    trap 'kill "${SLEEP_PID:-}" 2>/dev/null || true; exit 0' TERM INT HUP
+    SLEEP_PID=""
+    while installer_alive "$INSTALLER_PID" "$INSTALLER_START"; do
+      sleep "$interval" &
+      SLEEP_PID=$!
+      wait "$SLEEP_PID" 2>/dev/null || exit 0
+      installer_alive "$INSTALLER_PID" "$INSTALLER_START" || exit 0
+      refresh_install_lock
+    done
+    exit 0
+  ) &
+  INSTALL_LOCK_REFRESH_PID=$!
+}
+stop_install_lock_refresh() {
+  local p="${INSTALL_LOCK_REFRESH_PID:-}" n=0
+  [ -n "$p" ] || return 0
+  kill -TERM "$p" 2>/dev/null || true
+  while kill -0 "$p" 2>/dev/null && [ "$n" -lt 50 ]; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  kill -KILL "$p" 2>/dev/null || true
+  wait "$p" 2>/dev/null || true
+  INSTALL_LOCK_REFRESH_PID=""
+}
 cleanup() {
+  stop_install_lock_refresh
   [ -n "${WORK:-}" ] && rm -rf "$WORK"
   if [ -n "${INSTALL_LOCK_OWNER:-}" ]; then
     if [ "${INSTALL_LOCK_FALLBACK:-0}" = 1 ]; then
@@ -99,6 +160,7 @@ else
   fi
 fi
 trap cleanup EXIT
+start_install_lock_refresh
 
 # ---- 1. Safety gate: no active claim, no merge, e2e, settings or per-PR lock ----
 # lock_show_on_disk NAME [MAX_AGE_MIN]: ask the target lock.sh about the on-disk lock directory NAME
@@ -542,7 +604,7 @@ printf '%s\n' "$UP_OUT" | sed '/^$/d'
 
 # ---- 6 and 7. Template tests, local checks, dry-run sweeps and prechecks ----
 run_checks() {
-  local f s p rc out
+  local f s p rc out log
   for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh "$TARGET"/shim/*; do
     [ -e "$f" ] || continue
     bash -n "$f" 2>/dev/null || { echo "install-fix: syntax error: $f" >&2; return 1; }
@@ -552,9 +614,10 @@ run_checks() {
     for s in "${suites[@]}"; do
       [ "$(basename "$s")" = "install-fix-suite.sh" ] && continue
       echo "install-fix: running $(basename "$s")"
-      if ! out=$(bash "$s" "$HERE" 2>&1); then
+      log="$WORK/suite-$(basename "$s").log"
+      if ! FACTORY_SF="$TARGET" "$HERE/bin/with-check.sh" -- bash -c 'env -u FACTORY_SF bash "$1" "$2" >"$3" 2>&1' _ "$s" "$HERE" "$log"; then
         echo "install-fix: test suite failed: $s" >&2
-        printf '%s\n' "$out" | tail -20 >&2
+        [ -f "$log" ] && tail -n 20 "$log" >&2
         return 1
       fi
     done

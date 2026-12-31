@@ -17,6 +17,15 @@ A missing or unreadable source is named and the totals are marked `incomplete`; 
 `bin/usage.sh [--days N] [--json]` prints the token document directly, and `worker-report.sh --json` includes it as `.usage`.
 Limits: tokens used before the window are not counted for a ticket merged inside it, and follow-up chat in a worker session counts toward that session's last dispatch.
 
+`bin/usage.sh` also prices each usage row from a dated list-price table held in `bin/usage.sh`, and the report labels the result as an estimate at list price that may differ from the real bill.
+The report prints the estimated cost per merged pull request by stage and model, and by model for Factory Lead usage and unmatched usage, along with the price date and both source links.
+Update the rates, the checked date and the sources together in the one table in `bin/usage.sh`; prices go stale, so the report always prints the date they were checked.
+Where a Claude record carries the 5 minute and 1 hour cache write split, each write is priced at its own rate; all other cache writes, including all OpenCode usage and DeepSeek V4.1 Flash writes, are counted at the normal input price for that model, and the report states the affected token count.
+A model without a price is listed as unpriced with a reason and is never counted as zero; Haiku 5.5 has no rate or source in the table, so it is unpriced, and prompts over 100,000 tokens cost more, so it needs a price per request.
+The ten most expensive merged tickets are listed by estimated cost, with tickets that include an unpriced model ranked below priced tickets and marked as unpriced.
+Ticket cost covers only usage inside the window that matched a dispatch.
+The `cost` field on factory log lines is still provider-reported and never estimated, and is separate from this list-price estimate.
+
 `bin/status.sh --json` prints the version 1 status document defined in `docs/STATUS-JSON.md`.
 It is read only: it reads the policy, claim state under `state/claims` and the tail of `logs/factory.jsonl` under `~/.orca/software-factory`, plus local Orca workspace directories and read-only Orca automation and worker listings to fill `claims[].worker.live`, `claims[].workspace.name` and `sweeps[]`.
 With `--remote` it also reads Linear titles and labels and GitHub pull request state and check summaries through the read-only forge layer, adding `claims[].title`, `claims[].issueUrl`, `ownerQueue` `needs-human` rows and `claims[].pr.state` and `claims[].pr.checks`; GitLab claims keep those pull request fields null.

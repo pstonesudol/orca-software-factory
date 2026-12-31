@@ -351,6 +351,7 @@ x-governance:
     maxHeldClaims: 10
     maxRemediationAttempts: 3
     maxClashRounds: 10
+    maxConcurrentChecks: 4
     stageTimeoutMinutes: 45
     ciWaitMaxMinutes: 60
     workerSilenceMinutes: 30

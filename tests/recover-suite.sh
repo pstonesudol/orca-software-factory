@@ -961,6 +961,61 @@ merge_claim 0 0
 run_recover_env STUB_MERGE_BASE_FAIL=1
 ok "an unreadable merge base counts as a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
 
+echo "--- DEV-757: an unknown merge state waits instead of releasing"
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+cp "$F" "$T/unknown-limit-before"
+run_recover_env STUB_PR_MERGEABLE=unknown
+ok "with mergeable unknown at the attempts limit recover skips without releasing, counting or starting merge" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 merge state is not known yet, not released at 3 of 3 rounds (limits.maxRemediationAttempts); retry next sweep' '$T/log/recover-741' && cmp -s '$T/unknown-limit-before' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG'"
+ok "the unknown merge state skip is logged with the reason" "grep -q 'PR 5 merge state is not known yet, not released at 3 of 3 rounds (limits.maxRemediationAttempts); retry next sweep' '$SFT/logs/factory.jsonl'"
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+cp "$F" "$T/unknown-limit-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=unknown "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the unknown merge state dry run prints the same skip and changes nothing" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 merge state is not known yet, not released at 3 of 3 rounds (limits.maxRemediationAttempts); retry next sweep' '$T/log/recover-741' && ! grep -q 'WOULD release' '$T/log/recover-741' && cmp -s '$T/unknown-limit-dry-before' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=unknown "$SFT/bin/recover.sh" > "$T/log/recover-741-a" 2>&1; rca=$?
+env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=unknown "$SFT/bin/recover.sh" > "$T/log/recover-741-b" 2>&1; rcb=$?
+ok "a state that stays unknown prints and logs its skip on every sweep" "[ $rca = 0 ] && [ $rcb = 0 ] && grep -q 'merge state is not known yet' '$T/log/recover-741-a' && grep -q 'merge state is not known yet' '$T/log/recover-741-b' && [ \$(grep -c 'merge state is not known yet' '$SFT/logs/factory.jsonl') = 2 ]"
+merge_claim 0 10
+cp "$F" "$T/unknown-clash-before"
+run_recover_env STUB_PR_MERGEABLE=unknown
+ok "with mergeable unknown at the clash limit recover skips and leaves clashRounds at 10" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 merge state is not known yet, not released at 10 of 10 rounds (limits.maxClashRounds); retry next sweep' '$T/log/recover-741' && ! grep -q 'released ENG-1' '$T/log/recover-741' && cmp -s '$T/unknown-clash-before' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.clashRounds==10 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 0 0
+run_recover_env STUB_PR_MERGEABLE=unknown
+ok "below the limit with mergeable unknown the merge rerun still happens and counts a clash round" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=3 | .clashRounds=0' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+run_recover_env STUB_PR_MERGEABLE=unknown
+ok "a stage dev claim at the attempts limit with mergeable unknown is still released" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+echo "--- DEV-757: only the rerun that continues a clash repair counts in clashRounds"
+GREEN_CHECKS='STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]'
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .dispatchId="disp-clash-done" | .dispatchStage="fix"'
+run_recover_env "$GREEN_CHECKS"
+ok "the rerun that continues a clash repair counts one clash round and spends the fix round record" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+run_recover_env "$GREEN_CHECKS"
+ok "a later merge rerun with another cause charges attempts and keeps clashRounds at 2" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==2' '$F' >/dev/null"
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .dispatchId="disp-clash-done" | .dispatchStage="fix"'
+run_recover_env "$GREEN_CHECKS" STUB_PR_TITLE=
+ok "a sweep that skips before the rerun leaves the clash fix round record in place" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-clash-done\"' '$F' >/dev/null"
+
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead" | .checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "a real merge rerun on the recorded head spends the clash fix record and keeps clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+
+echo "--- DEV-757 review round 2 F2: a real merge rerun keeps clashCountedHead only on the recorded head"
+merge_claim 0 0
+run_recover_env
+ok "F2 setup: a proven red check records the head in clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+run_recover_env STUB_COMPARE_FAIL=1
+ok "F2: a real merge rerun on the head recorded in clashCountedHead keeps the proof" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==1 and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+run_recover_env STUB_COMPARE_FAIL=1 STUB_PR_HEAD=nexthead STUB_NEW_HEAD=nexthead
+ok "F2: a real merge rerun on any other head removes clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==2 and .clashRounds==1 and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+
 # F6: approval-diff.sh temporary files are removed on every recover.sh exit.
 ok "no approval-diff temporary files are left in the factory tmp folder" "[ -z \"\$(find '$SFT/tmp' -maxdepth 1 \\( -name 'ghtry-*' -o -name 'cmp-*' \\) 2>/dev/null)\" ]"
 

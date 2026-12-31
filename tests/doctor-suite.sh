@@ -91,6 +91,17 @@ jq 'del(.limits.workerSilenceMinutes, .limits.workerHardCapMinutes)' "$SFT/intak
 ok "a policy with neither worker limit validates (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nolimits584'"
 jq '.limits.workerHardCapMinutes=30' "$SFT/intake-policy.json" > "$T/capwarn.json"; "$V" "$T/capwarn.json" >"$T/log/capwarn" 2>&1; rc=$?
 ok "workerHardCapMinutes at or below stageTimeoutMinutes is a WARN, not a FAIL" "[ $rc = 0 ] && grep -q '^WARN  limits.workerHardCapMinutes should be greater' '$T/log/capwarn' && ! grep -q '^FAIL' '$T/log/capwarn'"
+echo "--- DEV-819: limits.maxConcurrentChecks validation"
+for good in 1 4 8; do
+  jq ".limits.maxConcurrentChecks=$good" "$SFT/intake-policy.json" > "$T/mcc-good.json"; "$V" "$T/mcc-good.json" >"$T/log/mcc-good" 2>&1; rc=$?
+  ok "limits.maxConcurrentChecks=$good validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/mcc-good' && grep -q '^PASS  limits.maxConcurrentChecks' '$T/log/mcc-good'"
+done
+for bad in '0' '1.5' '"4"' 'true' 'null'; do
+  jq ".limits.maxConcurrentChecks=$bad" "$SFT/intake-policy.json" > "$T/mcc-bad.json"; "$V" "$T/mcc-bad.json" >"$T/log/mcc-bad" 2>&1; rc=$?
+  ok "limits.maxConcurrentChecks=$bad FAILs validation" "[ $rc = 1 ] && grep -q '^FAIL  limits.maxConcurrentChecks' '$T/log/mcc-bad'"
+done
+jq 'del(.limits.maxConcurrentChecks)' "$SFT/intake-policy.json" > "$T/mcc-missing.json"; "$V" "$T/mcc-missing.json" >"$T/log/mcc-missing" 2>&1; rc=$?
+ok "a policy with no limits.maxConcurrentChecks validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/mcc-missing'"
 echo "--- DEV-606: validate-policy.sh checks merge.ciTotalWaitMaxMinutes"
 jq '.merge.ciTotalWaitMaxMinutes=45' "$SFT/intake-policy.json" > "$T/ctw-ok.json"; "$V" "$T/ctw-ok.json" >"$T/log/ctw-ok" 2>&1; rc=$?
 ok "a valid merge.ciTotalWaitMaxMinutes validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/ctw-ok' && grep -q '^PASS  merge.ciTotalWaitMaxMinutes' '$T/log/ctw-ok'"

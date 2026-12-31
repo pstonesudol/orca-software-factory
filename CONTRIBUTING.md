@@ -60,15 +60,15 @@ bash scripts/affected-suites.sh --base origin/main
 
 `bash scripts/affected-suites.sh --base origin/main` prints one suite path per line on stdout and a summary on stderr, and runs nothing itself; run each printed path with `bash <path>` one after another. The full suite set is left to the pull request checks. If the script fails (for example the base ref cannot be read), run the suites named in the plan instead. The full serial loop in step 2 and the shard command below stay available for anyone who wants them.
 
-To run one CI shard locally, for example shard 2 of 8:
+To run one Linux CI group locally, for example group 2 of 8:
 
 ```bash
-plan="$(bash scripts/shard-suites.sh --shards 8 2)" && [ -n "$plan" ] && failed=0 && while IFS= read -r s; do [ -n "$s" ] || continue; bash "$s" || failed=1; done <<< "$plan"; [ "$failed" = 0 ]
+bash scripts/run-suites.sh --shards 8 --jobs 2 --timeout 1020 2
 ```
 
-`bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 8 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard. A pull request must not edit `tests/suite-weights.tsv`; a suite with no row gets the default weight of 60 seconds, and the file is refreshed separately from a finished CI run on `main` with `scripts/refresh-suite-weights.sh --run <run-id>`. A refresh from an older run with a different group count needs `--shards N`.
+Linux CI runs two suites at a time in each group through `scripts/run-suites.sh`, with a 17 minute limit per suite, using `tests/suite-weights.tsv`. `bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 8 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard. A pull request must not edit `tests/suite-weights.tsv`; a suite with no row gets the default weight of 60 seconds, and the file is refreshed separately from a finished CI run on `main` with `scripts/refresh-suite-weights.sh --run <run-id>`. A refresh from an older run with a different group count needs `--shards N`.
 
-The macOS workflow runs two suites at a time in each group through `scripts/run-suites.sh` with a 25 minute limit per suite, and each group is weighted from macOS specific timings. To run one macOS group locally, for example shard 4 of 4:
+The macOS workflow also runs two suites at a time in each group through `scripts/run-suites.sh`, with its own 25 minute limit per suite and macOS specific timing file. To run one macOS group locally, for example shard 4 of 4:
 
 ```bash
 bash scripts/run-suites.sh --shards 4 --jobs 2 --weights tests/suite-weights-macos.tsv 4
