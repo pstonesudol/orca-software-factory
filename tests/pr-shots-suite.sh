@@ -405,7 +405,7 @@ ok "finalize exits 0 and marks the draft ready" "[ $rc = 0 ] && grep -q '^gh pr 
 ok "finalize includes the screenshots block in the final body" "grep -q '^## Screenshots$' '$STUB_PR_BODY' && grep -q '^!\\[hero-light\\]' '$STUB_PR_BODY' && grep -q '^orca tab create .*hero.light.svg' '$STUB_LOG' && asset_files | grep -qx 'ENG-1/$HEAD7/hero-light.png'"
 ok "finalize keeps the body ending in Authored by AI" "[ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
 
-echo "--- policy validation and doctor"echo "--- policy validation and doctor"
+echo "--- policy validation and doctor"
 V="$D/setup/validate-policy.sh"
 jq '.prScreenshots="ui-only"' "$P" > "$T/valid-shots.json"
 "$V" "$T/valid-shots.json" > "$T/log/v-shots" 2>&1; rc=$?

@@ -727,7 +727,7 @@ rc=$(STUB_IS_DRAFT=true DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
 ok "draft pull request: merge.sh refuses with exit 2 and says it is a draft" "[ $rc = 2 ] && grep -q 'PR 5 is still a draft' '$T/out'"
 ok "draft pull request: no CI wait, no macOS label or status, no awaiting label and no merge" "! grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q -- '--add-label' '$STUB_LOG' && ! grep -q '/commits/abc123/status' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
 
-rc=$(STUB_NOREVIEW=1 run)rc=$(STUB_NOREVIEW=1 run)
+rc=$(STUB_NOREVIEW=1 run)
 ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"
 ok "bot merging off, no review: the failure is the review, not the policy" "! grep -q 'policy forbids merge' '$T/out'"
 ok "no merge call was made" "[ ! -e '$STUB_LOG.merge' ]"

@@ -69,7 +69,7 @@ echo "--- a draft pull request is refused and posts nothing"
 rc=0; STUB_IS_DRAFT=true "$SF/bin/review-comment.sh" ENG-1 12 APPROVED "$T/review.md" "$T/qa-valid.md" reviewer-model qa-model > "$T/rc-draft.out" 2>&1 || rc=$?
 ok "draft PR: review-comment refuses and posts no comment" "[ $rc -ne 0 ] && grep -q 'refusing to post a review comment on draft pull request 12' '$T/rc-draft.out' && ! grep -q '^gh pr comment' '$STUB_LOG'"
 
-echo "--- a CHANGES REQUESTED review clears an earlier approval and records the posted head too"echo "--- a CHANGES REQUESTED review clears an earlier approval and records the posted head too"
+echo "--- a CHANGES REQUESTED review clears an earlier approval and records the posted head too"
 mkdir -p "$SF/state/claims/test-app/ENG-2"
 echo '{"issue":"ENG-2","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-2/state.json"
 : > "$STUB_LOG"
