@@ -34,6 +34,8 @@ cat > "$T/bin/hold-cmd" <<'EOF'
 #!/bin/bash
 name=$1
 mkdir -p "$EVENTS"
+st=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$$" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+printf '%s\n' "$st" > "$EVENTS/start-$name"
 printf '%s\n' "$$" > "$EVENTS/pid-$name"
 printf '%s\n' "$name" >> "$EVENTS/order"
 : > "$EVENTS/started-$name"
@@ -45,6 +47,8 @@ cat > "$T/bin/cap-cmd" <<'EOF'
 #!/bin/bash
 name=$1
 mkdir -p "$EVENTS/active"
+st=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$$" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+printf '%s\n' "$st" > "$EVENTS/start-$name"
 printf '%s\n' "$$" > "$EVENTS/pid-$name"
 printf '%s\n' "$name" >> "$EVENTS/start-order"
 touch "$EVENTS/active/$name"
@@ -56,11 +60,25 @@ rm -f "$EVENTS/active/$name"
 EOF
 chmod +x "$T/bin/hold-cmd" "$T/bin/cap-cmd"
 
+proc_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+still_suite_proc() { # PID START
+  local now
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  now=$(proc_start "$1")
+  [ -n "$now" ] && [ "$now" = "$2" ]
+}
+record_bg() { # PID
+  local p=$1 st
+  [ -n "$p" ] || return 0
+  st=$(proc_start "$p")
+  printf '%s\t%s\n' "$p" "$st" >> "$T/bgpids"
+}
 cleanup() {
-  local p f
+  local p st f sf
   if [ -f "$T/bgpids" ]; then
-    while IFS= read -r p; do
+    while IFS=$'\t' read -r p st; do
       [ -n "$p" ] || continue
+      still_suite_proc "$p" "$st" || continue
       kill -KILL "$p" 2>/dev/null || true
     done < "$T/bgpids"
   fi
@@ -68,6 +86,9 @@ cleanup() {
     [ -f "$f" ] || continue
     p=$(cat "$f" 2>/dev/null || true)
     [ -n "$p" ] || continue
+    sf=${f/pid-/start-}
+    st=$(cat "$sf" 2>/dev/null || true)
+    still_suite_proc "$p" "$st" || continue
     kill -KILL -- -"$p" 2>/dev/null || true
     kill -KILL "$p" 2>/dev/null || true
   done
@@ -89,7 +110,6 @@ ticket_count_is() { local n; n=$(ls "$SF/state/checks"/*.json 2>/dev/null | wc -
 done_count_is() { local n; n=$(ls "$EVENTS"/done-* 2>/dev/null | wc -l | tr -d ' '); [ "$n" = "$1" ]; }
 started_count() { local n=0; [ -f "$EVENTS/start-order" ] && n=$(wc -l < "$EVENTS/start-order" | tr -d ' '); printf '%s\n' "$n"; }
 started_at_least() { [ "$(started_count)" -ge "$1" ]; }
-proc_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 group_gone() { local err rc=0; err=$(LC_ALL=C kill -0 -- -"$1" 2>&1) || rc=$?; [ "$rc" != 0 ] && case "$err" in *"No such process"*|*"no such process"*) return 0;; esac; return 1; }
 pid_gone() { ! kill -0 "$1" 2>/dev/null; }
 
@@ -97,7 +117,7 @@ launch_check() { # ERR_FILE CHECK_ARGS...
   local err=$1; shift
   FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" "$@" >/dev/null 2>"$err" &
   LAST_BG=$!
-  printf '%s\n' "$LAST_BG" >> "$T/bgpids"
+  record_bg "$LAST_BG"
 }
 launch_check_int() { # ERR_FILE CHECK_ARGS...  (own process group so SIGINT is not ignored)
   local err=$1; shift
@@ -105,7 +125,7 @@ launch_check_int() { # ERR_FILE CHECK_ARGS...  (own process group so SIGINT is n
   FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" "$@" >/dev/null 2>"$err" &
   LAST_BG=$!
   set +m
-  printf '%s\n' "$LAST_BG" >> "$T/bgpids"
+  record_bg "$LAST_BG"
 }
 wait_bg() { # PID; sets WAIT_RC
   WAIT_RC=0
@@ -334,7 +354,7 @@ chmod +x "$T/bin/ps"
 FACTORY_SF="$SF" SLOW_CHECK_PS_DIR="$EVENTS" FACTORY_CHECK_POLL_SECONDS=0.05 \
   "$D/bin/with-check.sh" -- touch "$EVENTS/should-not-run" >/dev/null 2>"$EVENTS/race.err" &
 racepid=$!
-printf '%s\n' "$racepid" >> "$T/bgpids"
+record_bg "$racepid"
 ok "startup race: the runner is blocked after the fork before it records the child" "wait_for 5 test -f '$EVENTS/entered'"
 race_children=$(pgrep -P "$racepid" 2>/dev/null | tr '\n' ' ')
 ok "startup race: the runner has a forked child waiting for its ticket record" "[ -n '$race_children' ]"
@@ -378,7 +398,7 @@ set -m
 sleep 30 &
 zgroup_pid=$!
 set +m
-printf '%s\n' "$zgroup_pid" >> "$T/bgpids"
+record_bg "$zgroup_pid"
 REAL_PS=$(command -v ps)
 cat > "$T/bin/ps" <<EOF
 #!/bin/bash
@@ -434,7 +454,7 @@ ok "zombie ticket: the child group still runs while its runner is dead" "kill -0
 FAKE_PS_MODE=zombie FAKE_PS_PGID="$zpgid" FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 \
   "$D/bin/with-check.sh" -- "$T/bin/hold-cmd" ZB >/dev/null 2>"$EVENTS/errZB" &
 zbid=$!
-printf '%s\n' "$zbid" >> "$T/bgpids"
+record_bg "$zbid"
 ok "zombie ticket: the next check reclaims the slot when the group looks zombie-only" "wait_for 5 test -f '$EVENTS/started-ZB'"
 ok "zombie ticket: the abandoned command never ended on its own" "[ ! -e '$EVENTS/ended-ZA' ]"
 : > "$EVENTS/release-ZB"
@@ -451,10 +471,10 @@ fresh_events checkbg
     "$D/bin/with-check.sh" -- bash -c 'sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
     >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
 bgcheck=$!
-printf '%s\n' "$bgcheck" >> "$T/bgpids"
+record_bg "$bgcheck"
 ok "check background: the command exits leaving a background child" "wait_for 5 test -s '$EVENTS/bg.pid'"
 bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
-printf '%s\n' "$bgchild" >> "$T/bgpids"
+record_bg "$bgchild"
 ok "check background: the wrapper returns after the command exits" "wait_for 5 test -f '$EVENTS/bg.rc'"
 wait "$bgcheck" 2>/dev/null || true
 ok "check background: the wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
@@ -468,7 +488,7 @@ write_policy 1
 fresh_events reused
 sleep 30 &
 live_pid=$!
-printf '%s\n' "$live_pid" >> "$T/bgpids"
+record_bg "$live_pid"
 printf '{"pid":%s,"start":"Thu Jan  1 00:00:00 1970","exclusive":null,"at":"2026-01-01T00:00:00Z"}\n' "$live_pid" > "$SF/state/checks/0000000001-$live_pid-reused.json"
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" -- "$T/bin/hold-cmd" R >/dev/null 2>"$EVENTS/errR" &
 rpid=$!
@@ -484,7 +504,7 @@ write_policy 1
 fresh_events unreadable
 sleep 30 &
 alive_pid=$!
-printf '%s\n' "$alive_pid" >> "$T/bgpids"
+record_bg "$alive_pid"
 printf 'not json\n' > "$SF/state/checks/0000000001-$alive_pid-bad.json"
 launch_check "$EVENTS/errU" -- "$T/bin/hold-cmd" U
 ok "unreadable ticket: a waiter waits while the pid in its name is alive" "wait_for 5 file_has '$EVENTS/errU' 'with-check: waiting for a free check slot'"
@@ -516,7 +536,7 @@ start_lock_with() { # WAITMIN NAME ERR CMD...
   FACTORY_SF="$SF" "$D/bin/lock.sh" with "$name" "$waitmin" -- "$@" >/dev/null 2>"$err" &
   LAST_LOCK_PID=$!
   set +m
-  printf '%s\n' "$LAST_LOCK_PID" >> "$T/bgpids"
+  record_bg "$LAST_LOCK_PID"
 }
 start_lock_with 2 e2e "$EVENTS/lock1.err" "$T/bin/hold-cmd" L1
 holder1=$LAST_LOCK_PID
@@ -540,7 +560,7 @@ set -m
 FACTORY_SF="$SF" "$D/bin/lock.sh" with e2e 1 -- touch "$T/waiter-ran" >/dev/null 2>"$EVENTS/lockwait.err" &
 lock_waiter=$!
 set +m
-printf '%s\n' "$lock_waiter" >> "$T/bgpids"
+record_bg "$lock_waiter"
 ok "live holder: a waiting lock.sh with prints a waiting line" "wait_for 5 file_has '$EVENTS/lockwait.err' 'waiting for e2e'"
 ok "live holder: the waiting lock.sh with has not run its command" "[ ! -e '$T/waiter-ran' ]"
 : > "$EVENTS/release-L1"
@@ -581,7 +601,7 @@ fresh_events lockdirect
 caller_group=$(LC_ALL=C ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
 FACTORY_SF="$SF" "$D/bin/lock.sh" with e2e 2 -- "$T/bin/hold-cmd" L4 >/dev/null 2>"$EVENTS/lock4.err" &
 lock4_pid=$!
-printf '%s\n' "$lock4_pid" >> "$T/bgpids"
+record_bg "$lock4_pid"
 ok "direct holder: lock.sh with runs its command" "wait_for 5 test -f '$EVENTS/started-L4'"
 holder_group=$(jq -r .holderPgid "$SF/state/locks/e2e/owner.json" 2>/dev/null)
 child_pid=$(cat "$EVENTS/pid-L4" 2>/dev/null || true)
@@ -619,7 +639,7 @@ set -m
 FACTORY_SF="$SF" LOCK_SLOW_PS_DIR="$EVENTS" "$D/bin/lock.sh" with e2e 2 -- touch "$EVENTS/should-not-run" >/dev/null 2>"$EVENTS/lockrace.err" &
 lockrace=$!
 set +m
-printf '%s\n' "$lockrace" >> "$T/bgpids"
+record_bg "$lockrace"
 ok "startup lock: the holder is blocked after acquire and before recording the command group" "wait_for 5 test -f '$EVENTS/entered'"
 ok "startup lock: initial owner.json records the holder pid and no process group" "jq -e --argjson p '$lockrace' '.holderPid==\$p and (has(\"holderPgid\")|not) and (has(\"pgid\")|not)' '$SF/state/locks/e2e/owner.json' >/dev/null 2>&1"
 lockrace_children=$(pgrep -P "$lockrace" 2>/dev/null | tr '\n' ' ')
@@ -671,7 +691,7 @@ FACTORY_SF="$SF" LOCK_SLOW_PS_DIR="$EVENTS" LOCK_FAIL_MV_DIR="$EVENTS" \
   "$D/bin/lock.sh" with e2e 2 -- touch "$EVENTS/should-not-run" >/dev/null 2>"$EVENTS/lockownerfail.err" &
 ownerfail_pid=$!
 set +m
-printf '%s\n' "$ownerfail_pid" >> "$T/bgpids"
+record_bg "$ownerfail_pid"
 ok "owner write failure: lock.sh with reaches the command group recording" "wait_for 5 test -f '$EVENTS/entered'"
 : > "$EVENTS/fail-owner"
 : > "$EVENTS/release"
@@ -687,10 +707,10 @@ fresh_events lockbg
     "$D/bin/with-lock.sh" e2e -- bash -c 'sleep 40 >/dev/null 2>&1 & printf "%s\n" "$!" > "$1"; exit 0' _ "$EVENTS/bg.pid" \
     >/dev/null 2>"$EVENTS/bg.err"; printf '%s\n' "$?" > "$EVENTS/bg.rc" ) &
 bgwrap=$!
-printf '%s\n' "$bgwrap" >> "$T/bgpids"
+record_bg "$bgwrap"
 ok "lock background: the command exits and leaves a child running" "wait_for 5 test -s '$EVENTS/bg.pid'"
 bgchild=$(cat "$EVENTS/bg.pid" 2>/dev/null || true)
-printf '%s\n' "$bgchild" >> "$T/bgpids"
+record_bg "$bgchild"
 ok "lock background: the wrapper returns after the command exits" "wait_for 5 test -f '$EVENTS/bg.rc'"
 wait "$bgwrap" 2>/dev/null || true
 ok "lock background: the wrapper exits 0" "[ \"\$(cat '$EVENTS/bg.rc' 2>/dev/null)\" = 0 ]"
@@ -746,7 +766,7 @@ write_policy 1
 fresh_events e2ecount
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" E1 >/dev/null 2>"$EVENTS/e1.err" &
 e1pid=$!
-printf '%s\n' "$e1pid" >> "$T/bgpids"
+record_bg "$e1pid"
 ok "e2e count: the e2e run starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-E1' && [ -d '$SF/state/locks/e2e' ]"
 launch_check "$EVENTS/n1.err" -- "$T/bin/hold-cmd" N1
 ok "e2e count: a normal check waits behind the running e2e run at limit 1" "wait_for 5 file_has '$EVENTS/n1.err' 'with-check: waiting for a free check slot: position 2 in the queue, limit 1'"
@@ -763,11 +783,11 @@ write_policy 4
 fresh_events e2ewait
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" F1 >/dev/null 2>"$EVENTS/f1.err" &
 f1pid=$!
-printf '%s\n' "$f1pid" >> "$T/bgpids"
+record_bg "$f1pid"
 ok "e2e wait: the first e2e run starts" "wait_for 5 test -f '$EVENTS/started-F1'"
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" F2 >/dev/null 2>"$EVENTS/f2.err" &
 f2pid=$!
-printf '%s\n' "$f2pid" >> "$T/bgpids"
+record_bg "$f2pid"
 ok "e2e wait: the second e2e run waits for the e2e lock" "wait_for 5 file_has '$EVENTS/f2.err' 'lock: waiting for e2e'"
 ok "e2e wait: the second e2e run takes no check ticket while it waits for the lock" "ticket_count_is 1"
 ok "e2e wait: the second e2e run has not started" "[ ! -e '$EVENTS/started-F2' ]"
@@ -790,19 +810,19 @@ write_policy 1
 fresh_events e2eorder
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O1 >/dev/null 2>"$EVENTS/o1.err" &
 o1pid=$!
-printf '%s\n' "$o1pid" >> "$T/bgpids"
+record_bg "$o1pid"
 ok "e2e order: the first run starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-O1' && [ -d '$SF/state/locks/e2e' ]"
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O2 >/dev/null 2>"$EVENTS/o2.err" &
 o2pid=$!
-printf '%s\n' "$o2pid" >> "$T/bgpids"
+record_bg "$o2pid"
 ok "e2e order: the second run waits at position 2 with limit 1" "wait_for 5 file_has '$EVENTS/o2.err' 'lock: waiting for e2e: position 2 in the queue, limit 1'"
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O3 >/dev/null 2>"$EVENTS/o3.err" &
 o3pid=$!
-printf '%s\n' "$o3pid" >> "$T/bgpids"
+record_bg "$o3pid"
 ok "e2e order: the third run waits at position 3 with limit 1" "wait_for 5 file_has '$EVENTS/o3.err' 'lock: waiting for e2e: position 3 in the queue, limit 1'"
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" O4 >/dev/null 2>"$EVENTS/o4.err" &
 o4pid=$!
-printf '%s\n' "$o4pid" >> "$T/bgpids"
+record_bg "$o4pid"
 ok "e2e order: the fourth run waits at position 4 with limit 1" "wait_for 5 file_has '$EVENTS/o4.err' 'lock: waiting for e2e: position 4 in the queue, limit 1'"
 ok "e2e order: waiting e2e runs take no check ticket" "ticket_count_is 1"
 : > "$EVENTS/release-O1"
@@ -824,7 +844,7 @@ write_policy 1
 fresh_events e2egroup
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" G1 >/dev/null 2>"$EVENTS/g1.err" &
 g1pid=$!
-printf '%s\n' "$g1pid" >> "$T/bgpids"
+record_bg "$g1pid"
 ok "e2e group: the e2e run starts and holds the e2e lock" "wait_for 5 test -f '$EVENTS/started-G1' && [ -d '$SF/state/locks/e2e' ]"
 g1cmd=$(cat "$EVENTS/pid-G1" 2>/dev/null || true)
 g1wc=$(jq -r '(.runnerPid // .pid)|tostring' "$SF/state/checks"/*.json 2>/dev/null | head -1)
@@ -853,7 +873,7 @@ mkdir -p "$SF/state/locks/install"
 printf '{"owner":"installer","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SF/state/locks/install/owner.json"
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 "$D/bin/with-lock.sh" e2e -- "$T/bin/hold-cmd" EI >/dev/null 2>"$EVENTS/ei.err" &
 eipid=$!
-printf '%s\n' "$eipid" >> "$T/bgpids"
+record_bg "$eipid"
 ok "e2e install wait: the e2e run waits for the install lock" "wait_for 5 file_has '$EVENTS/ei.err' 'lock: waiting for e2e'"
 ok "e2e install wait: no e2e lock or check ticket was taken" "[ ! -d '$SF/state/locks/e2e' ] && no_tickets"
 rc=0
@@ -873,7 +893,7 @@ fresh_events nested
 marker="$T/nested-ran"
 FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 "$D/bin/with-check.sh" -- bash -c '"$1" -- touch "$2"' _ "$D/bin/with-check.sh" "$marker" >/dev/null 2>"$EVENTS/nested.err" &
 npid=$!
-printf '%s\n' "$npid" >> "$T/bgpids"
+record_bg "$npid"
 ok "nested: a nested with-check with limit 1 runs directly" "wait_for 5 test -f '$marker'"
 wait "$npid" || true
 wait_for 5 no_tickets
@@ -919,7 +939,7 @@ env -u FACTORY_RESTART_COUNT FACTORY_READONLY=0 FACTORY_SF="$SF" \
   "$D/bin/with-check.sh" -- sh -c 'printf "%s\n%s\n%s\n" "$PATH" "${FACTORY_READONLY-UNSET}" "${FACTORY_RESTART_COUNT-UNSET}" > "$1"' _ "$T/env-after" \
   >/dev/null 2>"$EVENTS/mr.err" &
 mrpid=$!
-printf '%s\n' "$mrpid" >> "$T/bgpids"
+record_bg "$mrpid"
 ok "marker restart: the check waits while the replacement marker is live" "wait_for 5 sh -c 'LC_ALL=C ps -o stat= -p \"$mrpid\" 2>/dev/null | grep -q S'"
 rm -f "$SF/state/replacing.json"
 ok "marker restart: the check runs after the marker clears" "wait_for 5 test -f '$T/env-after'"
@@ -998,7 +1018,7 @@ fresh_events nesteddeadlock
   printf '%s\n' "$?" > "$EVENTS/a.rc"
 ) >/dev/null 2>"$EVENTS/a.err" &
 aid=$!
-printf '%s\n' "$aid" >> "$T/bgpids"
+record_bg "$aid"
 ok "nested e2e deadlock: the outer check holds the only slot" "wait_for 5 test -f '$EVENTS/a-started' && ticket_count_is 1"
 (
   FACTORY_SF="$SF" FACTORY_CHECK_POLL_SECONDS=0.05 FACTORY_LOCK_WAIT_SLEEP=0.05 \
@@ -1006,7 +1026,7 @@ ok "nested e2e deadlock: the outer check holds the only slot" "wait_for 5 test -
   printf '%s\n' "$?" > "$EVENTS/b.rc"
 ) >/dev/null 2>"$EVENTS/b.err" &
 bid=$!
-printf '%s\n' "$bid" >> "$T/bgpids"
+record_bg "$bid"
 ok "nested e2e deadlock: the plain e2e run holds the e2e lock while waiting for the slot" \
   "wait_for 5 test -f '$SF/state/locks/e2e/owner.json'"
 : > "$EVENTS/go-nested"
