@@ -345,6 +345,13 @@ P_TMP='/tmp/planted-tmp/file.txt'
 # shellcheck disable=SC2088 # literal tilde path is planted on purpose
 P_TILDE='~/planted-tilde/file.txt'
 P_DOLLAR='$HOME/planted-literal/file.txt'
+JSONKV="{\"token\": \"plantB2\"} {\"password\":\"plantC3\"} 'api_key': 'plantI9'"
+AWSKV='AWS_SECRET_ACCESS_KEY=plantAWS'
+FLAGKV='--token plantFlag'
+AUTHKV='Authorization: Basic cGxhbnRCYXNpYw=='
+P_DATA='/data/planted-data/file.txt'
+P_WIN='C:\Users\planted-win\file.txt'
+P_REL='../../Users/planted-rel/file.txt'
 LONGSTAGE="longstage-$(REP 150)"
 add_stage() {
   local i=$1 s=$2
@@ -386,20 +393,22 @@ add_score 3 "acme/judge-clean" "scope-adherence" "model $LIN $P_TMP" weak 2 "pat
 add_score 4 "acme/judge-clean" "scope-adherence" "acme/dev-a" weak 2 "$CAPREASON"
 add_score 5 "acme/judge-clean" "scope-adherence" "acme/dev-a" weak 2 "$LONGREASON"
 add_score 6 "acme/judge-clean" "scope-adherence" "acme/dev-a" weak 2 "$P_USERS"
+add_score 7 "acme/judge-clean" "scope-adherence" "acme/dev-a" weak 2 "$JSONKV $AWSKV $FLAGKV $AUTHKV $P_DATA $P_WIN $P_REL"
 run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$CLEAN_SCORES"
 check_states "cleaning fixture" ok ok ok
 cp "$T/out.json" "$T/clean-out.json"
 ok "cleaned answer contains [removed]" "grep -Fq '[removed]' '$T/clean-out.json'"
+ok "JSON-quoted secrets, flag values, auth headers and extra paths are removed" "! grep -Eq 'plantB2|plantC3|plantI9|plantAWS|plantFlag|cGxhbnRCYXNpYw==|planted-data|planted-win|planted-rel' '$T/clean-out.json'"
 # shellcheck disable=SC2034 # missing_secret is read inside eval
 missing_secret=0
-for secret in "$GH" "$GP" "$XOX" "$LIN" "$LINO" "$SK" "$AKIA" "$AIZA" "$JWT" "$BEARER" 'SECRETBODY' '-----BEGIN' '-----END' 'user:pass' 'abc123secret' 'hunter2' 'foo-bar' 'keyplanted'; do
+for secret in "$GH" "$GP" "$XOX" "$LIN" "$LINO" "$SK" "$AKIA" "$AIZA" "$JWT" "$BEARER" 'SECRETBODY' '-----BEGIN' '-----END' 'user:pass' 'abc123secret' 'hunter2' 'foo-bar' 'keyplanted' 'plantB2' 'plantC3' 'plantI9' 'plantAWS' 'plantFlag' 'cGxhbnRCYXNpYw=='; do
   # shellcheck disable=SC2034 # missing_secret is read inside eval
   if grep -Fq -- "$secret" "$T/clean-out.json"; then missing_secret=1; echo "      leaked secret: $secret"; fi
 done
 ok "cleaned answer has no planted secret" "[ \$missing_secret = 0 ]"
 # shellcheck disable=SC2034 # path_leak is read inside eval
 path_leak=0
-for p in '/Users/' "$HOME" '/tmp/' 'planted-tilde' 'planted-literal' 'only-path' 'My Projects'; do
+for p in '/Users/' "$HOME" '/tmp/' 'planted-tilde' 'planted-literal' 'only-path' 'My Projects' 'planted-data' 'planted-win' 'planted-rel'; do
   # shellcheck disable=SC2034 # path_leak is read inside eval
   if grep -Fq -- "$p" "$T/clean-out.json"; then path_leak=1; echo "      leaked path piece: $p"; fi
 done

@@ -65,6 +65,7 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   def disp_key: (.dispatch // "") | if type == "string" then . else "" end;
   def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
   def valid_ts: if (type == "string") and test(TS) then . else null end;
+  def ts_ok: ((type == "string") and test(TS)) and ((try (fromdateiso8601 | todateiso8601) catch null) != null);
   def day_of: try (fromdateiso8601 | strftime("%Y-%m-%d")) catch null;
   def proj_name: if (type == "string") and length > 0 then . else null end;
   def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
@@ -79,7 +80,7 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   [inputs | (fromjson? // empty) | select(type == "object")] as $objs
   | ([ $objs[] | .time | valid_ts | select(. != null) ] | unique
      | first(.[] | select((try (fromdateiso8601 | todateiso8601) catch null) != null)) // null) as $log_first
-  | ($objs | map(select((.time | type) == "string" and .time >= $cutoff))) as $all
+  | ($objs | map(select((.time | ts_ok) and .time >= $cutoff))) as $all
   | ($all | map(select(.event == "worker_start" and .issue != null))) as $w
   | ($all | map(select(.event == "merged" and .issue != null))) as $m
   | ($m | map(.issue) | unique) as $merged

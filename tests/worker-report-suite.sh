@@ -189,6 +189,6 @@ TSTAMP=$T/timestamps.jsonl
   printf '{"time":"%s","project":"Alpha App","issue":"ENG-52","stage":"dev","event":"worker_start"}\n' "$NOW"
 } > "$TSTAMP"
 TJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$TSTAMP" "$D/bin/worker-report.sh" --json --no-usage --days 7)
-ok "log_first_time is the earliest valid timestamp, skipping broken ones" "echo '$TJ' | jq -e --arg now '$NOW' '.log_first_time == \$now' >/dev/null"
+ok "log_first_time is the earliest valid timestamp and log_lines skips broken ones" "echo '$TJ' | jq -e --arg now '$NOW' '.log_first_time == \$now and .log_lines == 1' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
