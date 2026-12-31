@@ -8,7 +8,9 @@
     "owner-approve",
     "actions",
     "questions",
-    "owner-release"
+    "owner-release",
+    "shipped",
+    "line-counts"
   ],
   "actions": {"approve": false},
   "factory": {
@@ -76,7 +78,9 @@
         "number": null,
         "url": null,
         "state": null,
-        "checks": null
+        "checks": null,
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": "developer",
@@ -121,7 +125,9 @@
         "number": 215,
         "url": "https://github.com/acme/storefront/pull/215",
         "state": "open",
-        "checks": "passing"
+        "checks": "passing",
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": null,
@@ -198,6 +204,7 @@
       "stage": "dev"
     }
   ],
+  "shipped": [],
   "sources": [
     {
       "name": "factory-files",

@@ -8,7 +8,9 @@
     "owner-approve",
     "actions",
     "questions",
-    "owner-release"
+    "owner-release",
+    "shipped",
+    "line-counts"
   ],
   "actions": {"approve": false},
   "factory": {
@@ -76,7 +78,9 @@
         "number": null,
         "url": null,
         "state": null,
-        "checks": null
+        "checks": null,
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": "architect",
@@ -121,7 +125,9 @@
         "number": null,
         "url": null,
         "state": null,
-        "checks": null
+        "checks": null,
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": "developer",
@@ -166,7 +172,9 @@
         "number": null,
         "url": null,
         "state": null,
-        "checks": null
+        "checks": null,
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": "spec-validator",
@@ -211,7 +219,9 @@
         "number": null,
         "url": null,
         "state": null,
-        "checks": null
+        "checks": null,
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": "developer",
@@ -388,6 +398,7 @@
       "stage": "spec"
     }
   ],
+  "shipped": [],
   "sources": [
     {
       "name": "factory-files",

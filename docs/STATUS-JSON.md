@@ -25,9 +25,9 @@ The `Mode` column in the field reference uses `both` for fields filled in `--jso
 
 ## Current implementation
 
-The current implementation fills the `factory-files` source from the policy, claim state and `logs/factory.jsonl` tail under `~/.orca/software-factory`, and reads local Orca in `--json` with read-only calls to fill `claims[].worker.live`, `claims[].workspace.name` and the five `sweeps[]` rows. The per-claim worker lookup calls `orca orchestration worker-show --dispatch <id> --json --full` so it can read the dispatch finish time, and accepts both the full and concise response shapes. The `orca` source reports `ok` or `failed` with `readAt` equal to `generatedAt`; a failed or timed-out Orca read marks it `failed` with message `orca not reachable` and keeps the partial data that was read, while the command still exits 0. Independently of the `orca` source, the command reads the Factory Lead's `needs-you` cards with `orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json`, follows up to `FACTORY_STATUS_MAX_QUESTION_PAGES` (default 5) pages and reads at most `FACTORY_STATUS_MAX_QUESTION_LOOKUPS` (default 25) per-card `orca bot item show <uid> --json` asked-time lookups inside the `FACTORY_STATUS_QUESTIONS_TIMEOUT` (default 6 seconds) budget, with the later card rounds overlapping the `orca automations runs` round and, in `--remote` mode, the Linear and forge round, the card worker being awaited only just before the final `jq`; these fill `questions` and the `orca-questions` source row only and never change the `orca` row, `claims`, `sweeps` or the exit code. `claims[].workspace.name` comes from the workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key, so it still fills when Orca is closed.
+The current implementation fills the `factory-files` source from the policy, claim state, the `logs/factory.jsonl` tail and one whole-log pass over `logs/factory.jsonl` for merged events under `~/.orca/software-factory`, and reads local Orca in `--json` with read-only calls to fill `claims[].worker.live`, `claims[].workspace.name` and the five `sweeps[]` rows. The whole-log pass fills `shipped` in both modes with one local read and no lookup per ticket. Events written before this change have null `title` and null counts and use the event time as `mergedAt`. The per-claim worker lookup calls `orca orchestration worker-show --dispatch <id> --json --full` so it can read the dispatch finish time, and accepts both the full and concise response shapes. The `orca` source reports `ok` or `failed` with `readAt` equal to `generatedAt`; a failed or timed-out Orca read marks it `failed` with message `orca not reachable` and keeps the partial data that was read, while the command still exits 0. Independently of the `orca` source, the command reads the Factory Lead's `needs-you` cards with `orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json`, follows up to `FACTORY_STATUS_MAX_QUESTION_PAGES` (default 5) pages and reads at most `FACTORY_STATUS_MAX_QUESTION_LOOKUPS` (default 25) per-card `orca bot item show <uid> --json` asked-time lookups inside the `FACTORY_STATUS_QUESTIONS_TIMEOUT` (default 6 seconds) budget, with the later card rounds overlapping the `orca automations runs` round and, in `--remote` mode, the Linear and forge round, the card worker being awaited only just before the final `jq`; these fill `questions` and the `orca-questions` source row only and never change the `orca` row, `claims`, `sweeps` or the exit code. `claims[].workspace.name` comes from the workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key, so it still fills when Orca is closed.
 
-With `--remote`, Linear titles and URLs fill `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url`, open `needs-human` Linear tickets add `ownerQueue` rows (including tickets with no claim), and GitHub pull request state and check summaries fill `claims[].pr.state` and `claims[].pr.checks` through the read-only forge layer. For a claim at stage `review` with `reviewApproved` true, `--remote` also reads the current pull request head sha through the read-only forge layer so rule 9b can compare it with `reviewPostedHead`. Linear and the forge are read independently: either one can fail or time out while the other keeps its data, only its own `sources[]` row becomes `failed` with `linear read failed` or `github checks read failed`, and the command still exits 0. A GitLab repository claim keeps `pr.state` and `pr.checks` null even with `--remote`, because GitLab pipeline state is not read yet. The pull request head push time is not read yet either, so the `--json` timing fallback still applies in `--remote`. Per-claim lookup caps (`FACTORY_STATUS_MAX_LINEAR_LOOKUPS`, default 40, and `FACTORY_STATUS_MAX_FORGE_LOOKUPS`, default 20) leave further claims with null Linear and pull request fields. Without `--remote`, the `linear` and `forge` sources stay `not-requested`, `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url` are `null`, and `claims[].pr.state` and `claims[].pr.checks` are `null`.
+With `--remote`, Linear titles and URLs fill `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url`, open `needs-human` Linear tickets add `ownerQueue` rows (including tickets with no claim), and GitHub pull request state, check summaries and line counts fill `claims[].pr.state`, `claims[].pr.checks`, `claims[].pr.additions` and `claims[].pr.deletions` through the read-only forge layer. For a claim at stage `review` with `reviewApproved` true, `--remote` also reads the current pull request head sha through the read-only forge layer so rule 9b can compare it with `reviewPostedHead`. Linear and the forge are read independently: either one can fail or time out while the other keeps its data, only its own `sources[]` row becomes `failed` with `linear read failed` or `github checks read failed`, and the command still exits 0. A GitLab repository claim keeps `pr.state`, `pr.checks`, `pr.additions` and `pr.deletions` null even with `--remote`, because GitLab pipeline state is not read yet and open GitLab merge request counts are not looked up. The pull request head push time is not read yet either, so the `--json` timing fallback still applies in `--remote`. Per-claim lookup caps (`FACTORY_STATUS_MAX_LINEAR_LOOKUPS`, default 40, and `FACTORY_STATUS_MAX_FORGE_LOOKUPS`, default 20) leave further claims with null Linear and pull request fields. Without `--remote`, the `linear` and `forge` sources stay `not-requested`, `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url` are `null`, and `claims[].pr.state`, `claims[].pr.checks`, `claims[].pr.additions` and `claims[].pr.deletions` are `null`.
 
 With Linear available on `--remote`, rules 2, 3 and 4 decide released claims: a closed ticket is `done`, an open ticket with `needs-human` is `needs-you-gave-up`, and an open ticket without `needs-human` is `requeued`. Without `--remote`, or when Linear fails, a released claim keeps `status`, `statusReason`, `needsOwner` and `ownerAction` null. With worker liveness available, rule 10's worker stage clause (a worker stage with no live worker is `stuck`), rule 11 for a live worker stage past 70 percent of its limit (`at-risk`) and rule 12 (`working` with reason `worker live`) are decidable. A worker stage whose liveness could not be read keeps a null `status` rather than guessing. A worker stage waiting on pending checks within the CI limit is decidable from local files: rule 10's CI exemption applies, so it reports `at-risk` past 70 percent of the CI limit and `working` otherwise. `ownerQueue` carries `needs-human` rows from Linear plus the locally decidable `approve-merge` and `decision` rows. Open Orca cards are listed in `questions` instead and never change `ownerQueue`, `needsOwner`, `ownerAction` or `claims`.
 
@@ -53,6 +53,7 @@ The claim field `reviewWaitUntil` in `state.json` is stored as an integer epoch 
 An unknown value is `null`, never a guess and never an empty string.
 
 - A scalar the command could not determine is `null`.
+- An unknown line count is `null`, never `0`. A real `0` stays `0`; when any part of a change count is unknown, both `additions` and `deletions` are `null`.
 - A list that could not be read is `null`.
 - `[]` means the list was read successfully and is empty, except that `ownerQueue` can be `[]` or partial when Linear is unavailable; see `ownerQueue` rules.
 - A failed source is never rendered as "nothing to do". `claims` is `null` only when the claims source could not be read; `claims: []` means the claims were read and there are none. In `--remote` mode a `linear` or `forge` failure can accompany a valid empty `claims` list, so consumers must inspect `sources[]` before showing an empty state and report the failed source alongside any partial data.
@@ -69,7 +70,7 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
-| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote`, `owner-approve` and `questions`, plus `actions`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); `owner-release` is present when `bin/owner-release.sh` exists and is described in [OWNER-RELEASE-JSON.md](OWNER-RELEASE-JSON.md); `actions` is present when the report carries the `actions` object; `questions` is present when the report carries the `questions` list; a missing field means an older factory, so treat it as empty | both | Never null |
+| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote`, `owner-approve` and `questions`, plus `actions`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); `owner-release` is present when `bin/owner-release.sh` exists and is described in [OWNER-RELEASE-JSON.md](OWNER-RELEASE-JSON.md); `actions` is present when the report carries the `actions` object; `questions` is present when the report carries the `questions` list; `shipped` is present when the report carries the `shipped` list; `line-counts` is present when `claims[].pr` carries `additions` and `deletions`; a missing field means an older factory, so treat it as empty | both | Never null |
 | `actions` | object | Dashboard action availability block | both | Never null; individual fields are never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
@@ -80,6 +81,7 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | `mergeLine` | array of objects or null | Live merge lines per repository: each repository's merging pull request first, then its live waiting pull requests in queue order, grouped by repository slug (see `mergeLine[]`) | both | Merge line could not be read, for example a malformed entry, an unreadable queue or lock directory, an unparsable lock owner or a missing queue library; the cleanup owner `cleanup-orphan-<pid>` is recognised and counts as nobody merging, so it gives a line rather than null, while any other owner that does not fit the lock pattern still gives null |
 | `sweeps` | array of objects or null | The five factory automations and their last run | both | Orca could not be read |
 | `recent` | array of objects or null | Newest entries from the tail of `logs/factory.jsonl`, at most 20, newest first | both | Logs could not be read |
+| `shipped` | array of objects or null | Recently shipped tickets from merged events in `logs/factory.jsonl`, at most 50, newest first (see `shipped[]`) | both | Logs could not be read |
 | `sources` | array of objects | Per-source read result; always an array so a failure is visible | both | Never null |
 
 ### `factory`
@@ -246,8 +248,12 @@ Origin: claim `state.json` `prNumber` and the forge on `--remote`.
 | `url` | string or null | Forge pull request or merge request URL | both | No pull request or repository URL unknown |
 | `state` | string or null | Forge state: `open`, `merged`, `closed` or `draft` | --remote | Not fetched in `--json`, forge failed or no pull request |
 | `checks` | string or null | Short check summary: `passing`, `pending`, `failing` or `none` | --remote | Not fetched in `--json`, forge failed or no pull request |
+| `additions` | integer or null | Lines added in the pull request, from the forge totals | --remote | Not fetched in `--json`, forge failed, no pull request, unknown, GitLab or past the lookup cap |
+| `deletions` | integer or null | Lines removed in the pull request, from the forge totals | --remote | Not fetched in `--json`, forge failed, no pull request, unknown, GitLab or past the lookup cap |
 
 `checks` is a summary string, never a per-check list. `none` means the forge reported no checks for the pull request.
+`additions` and `deletions` are filled for any looked-up pull request whatever its state, and stay null in plain `--json`, for GitLab claims, past the lookup cap and when the view fails.
+An unknown count is `null`, never `0`; if either count is not a non-negative integer, both are `null`, while a real `0` stays `0`.
 
 ### `claims[].worker`
 
@@ -363,6 +369,26 @@ Origin: the tail of `logs/factory.jsonl`, newest first, capped at 20 entries.
 | `stage` | string or null | Stage or action name from `stage` | both | Log line has no stage |
 
 `recent[].type` is not stored on the log line. A `logs/factory.jsonl` line carries an `event` field only for `worker_start` and `merged`; every other line has no `event`, which means its `type` is `action`. An unrecognized `event` value also maps to `action`.
+
+### `shipped[]`
+
+Origin: the `merged` events in the whole `logs/factory.jsonl` log, read in one local pass in both `--json` and `--json --remote` with no forge call.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `issue` | string | Ticket key, for example `ENG-101` | both | Never null |
+| `title` | string or null | Linear issue title recorded when the ticket finished, control characters collapsed, local paths removed and capped at 200 characters | both | Event recorded before this field existed, or nothing left after cleaning |
+| `repository` | string or null | Repository slug used in `claims[].repository` | both | Not recorded and `project` did not match a policy repository name |
+| `pr` | integer | Merged pull request or merge request number | both | Never null |
+| `url` | string or null | Pull request or merge request link | both | Not recorded and could not be built from a matching repository URL |
+| `mergedAt` | string time | Forge merge time when recorded, otherwise the event time | both | Never null |
+| `additions` | integer or null | Lines added in the pull request | both | Unknown when the ticket finished, or recorded before this field existed |
+| `deletions` | integer or null | Lines removed in the pull request | both | Unknown when the ticket finished, or recorded before this field existed |
+
+`shipped` is limited to the last 3 days and at most 50 rows, newest `mergedAt` first with ticket key as the tie break; `[]` means no shipped rows were found or the log file does not exist yet, and `null` means the log or the pass over it could not be read, which also marks the `factory-files` source failed.
+Each ticket and pull request pair appears once, even when `bin/finish.sh` logged the merge more than once: the newest non-null value supplies each field, the two counts are taken together from one event, and `mergedAt` is the newest recorded forge merge time or else the earliest event time.
+Events written before this change have null `title`, `additions` and `deletions` and use the event time as `mergedAt`; a recorded `repository` or plain `https://` `url` is used when present, otherwise they come from the policy repository whose name equals the event's `project`.
+Unknown counts are `null`, never `0`, and a real `0` stays `0`; if either count is unknown, both are `null`.
 
 ### `sources[]`
 
@@ -529,10 +555,11 @@ The output must stay far under the 1 MB plugin answer limit:
 
 - `claims[]` includes every active claim and at most the 50 most recently updated finished claims.
 - `recent[]` holds at most the 20 newest entries.
+- `shipped[]` holds at most 50 rows; its titles come from the local log, cleaned and capped at 200 characters.
 - `claims[].pr.checks` is one short summary string, not a per-check list.
 - No free text field carries worker output, logs, issue descriptions, diffs or error output.
 - Only the fields in this contract are emitted; Orca and forge payloads are never passed through.
-- Titles are the only free text carried per claim or queue row, and they come only from Linear on `--remote`.
+- Titles are the only free text carried per claim or queue row, and the claim and queue titles come only from Linear on `--remote`.
 
 ## Example outputs
 

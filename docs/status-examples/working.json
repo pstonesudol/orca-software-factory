@@ -8,7 +8,9 @@
     "owner-approve",
     "actions",
     "questions",
-    "owner-release"
+    "owner-release",
+    "shipped",
+    "line-counts"
   ],
   "actions": {"approve": false},
   "factory": {
@@ -76,7 +78,9 @@
         "number": null,
         "url": null,
         "state": null,
-        "checks": null
+        "checks": null,
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": "developer",
@@ -121,7 +125,9 @@
         "number": 203,
         "url": "https://github.com/acme/storefront/pull/203",
         "state": "open",
-        "checks": "passing"
+        "checks": "passing",
+        "additions": 15,
+        "deletions": 3
       },
       "worker": {
         "role": null,
@@ -166,7 +172,9 @@
         "number": 204,
         "url": "https://github.com/acme/storefront/pull/204",
         "state": "open",
-        "checks": "pending"
+        "checks": "pending",
+        "additions": 24,
+        "deletions": 9
       },
       "worker": {
         "role": "code-reviewer",
@@ -211,7 +219,9 @@
         "number": 205,
         "url": "https://github.com/acme/storefront/pull/205",
         "state": "open",
-        "checks": "pending"
+        "checks": "pending",
+        "additions": 8,
+        "deletions": 2
       },
       "worker": {
         "role": null,
@@ -301,6 +311,28 @@
       "issue": "ENG-101",
       "type": "worker_start",
       "stage": "dev"
+    }
+  ],
+  "shipped": [
+    {
+      "issue": "ENG-102",
+      "title": "Speed up the cart totals query",
+      "repository": "storefront",
+      "pr": 201,
+      "url": "https://github.com/acme/storefront/pull/201",
+      "mergedAt": "2026-12-21T08:00:00Z",
+      "additions": 42,
+      "deletions": 7
+    },
+    {
+      "issue": "ENG-103",
+      "title": null,
+      "repository": "billing",
+      "pr": 202,
+      "url": "https://github.com/acme/billing/pull/202",
+      "mergedAt": "2026-12-20T12:00:00Z",
+      "additions": null,
+      "deletions": null
     }
   ],
   "sources": [

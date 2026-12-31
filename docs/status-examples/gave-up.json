@@ -8,7 +8,9 @@
     "owner-approve",
     "actions",
     "questions",
-    "owner-release"
+    "owner-release",
+    "shipped",
+    "line-counts"
   ],
   "actions": {"approve": false},
   "factory": {
@@ -76,7 +78,9 @@
         "number": 211,
         "url": "https://github.com/acme/storefront/pull/211",
         "state": "open",
-        "checks": "failing"
+        "checks": "failing",
+        "additions": null,
+        "deletions": null
       },
       "worker": {
         "role": null,
@@ -147,6 +151,7 @@
       "stage": "fix"
     }
   ],
+  "shipped": [],
   "sources": [
     {
       "name": "factory-files",

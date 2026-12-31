@@ -8,7 +8,9 @@
     "owner-approve",
     "actions",
     "questions",
-    "owner-release"
+    "owner-release",
+    "shipped",
+    "line-counts"
   ],
   "actions": {"approve": false},
   "factory": {
@@ -85,6 +87,7 @@
     }
   ],
   "recent": [],
+  "shipped": [],
   "sources": [
     {
       "name": "factory-files",
