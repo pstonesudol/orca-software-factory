@@ -21,6 +21,7 @@ Install it at `~/.orca/software-factory/`:
 | `state/merge-queue/<slug>-<N>.json` | Advisory merge queue registry state, one file per waiting pull request, holding its readiness facts, repo and queue timestamps; the registry is shared by all repositories and selection compares each entry's repo with the repository running the merge. Not a lock. |
 | `state/merge-queue/turns` | Shared merge queue turn log, one JSON line `{seq, id, pr, readySince, repo}` per turn taken under the lock (newest 500 kept), used to count pass-overs within a repository. Not a lock. |
 | `state/merge-queue/wake` | Shared merge queue wake marker: one UTC timestamp line written when a waiter detects a gap from process memory since its last check (at the round start, before the prune, before each lock attempt and after taking the lock) up to FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS times in a row (default 3), or when a new waiter registers beside a stale waiting entry (never one with status merging) whose recorded pid is still alive, so peers get one wake grace window (default 60 seconds) before stale entries are pruned and before any waiter takes its repository's queue lock. Not a lock. |
+| `state/reports/` | Stored slow dashboard reports and their short daily history: `state.json`, `history.json`, `refresh.lock` and the step `work/` folder. `bin/reports.sh refresh --json [--daily]` updates them in the background and `show` only reads them. |
 | `logs/factory.jsonl` | One JSON line per action. |
 
 ## ofs/ folder
