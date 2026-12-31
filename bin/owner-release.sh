@@ -391,8 +391,8 @@ fetch_project_issues() { # TEAM PROJECT OUT
         end
     ' "$pagefile" > "$page_ndjson" 2>/dev/null; then rm -f "$pagefile" "$page_ndjson" "$seen"; return 1; fi
     nlines=$(wc -l < "$page_ndjson" | tr -d ' ')
+    if ! cat "$page_ndjson" >> "$out"; then rm -f "$pagefile" "$page_ndjson" "$seen"; return 1; fi
     FETCH_COUNT=$((FETCH_COUNT + nlines))
-    cat "$page_ndjson" >> "$out"
     rm -f "$pagefile" "$page_ndjson"
     if [ "$hasmore" = true ]; then
       if [ -z "$nextcursor" ] || grep -Fxq -- "$nextcursor" "$seen"; then rm -f "$seen"; return 1; fi
