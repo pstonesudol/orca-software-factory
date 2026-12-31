@@ -289,6 +289,24 @@ ok "a timed out step keeps the old state and sets the timeout reason" "jq -e '.s
 unset FACTORY_REPORTS_STEP_TIMEOUT
 
 reset_env
+rm -f "$T/trap-child.pid"
+cat > "$T/bin/usage.sh" <<'S'
+#!/bin/bash
+echo "usage $*" >> "$STUB_LOG"
+( trap '' TERM; sleep 30 ) &
+echo $! > "$T/trap-child.pid"
+sleep 30
+S
+chmod +x "$T/bin/usage.sh"
+export FACTORY_REPORTS_STEP_TIMEOUT=1
+refresh_req --json; wait_done
+sleep 0.2
+# shellcheck disable=SC2034 # trap_dead is read inside eval
+if [ -f "$T/trap-child.pid" ] && ! kill -0 "$(cat "$T/trap-child.pid")" 2>/dev/null; then trap_dead=1; else trap_dead=0; fi
+ok "a timed out step kills descendants that ignore TERM" "[ \$trap_dead = 1 ]"
+unset FACTORY_REPORTS_STEP_TIMEOUT
+
+reset_env
 : > "$STUB_LOG"
 cat > "$T/bin/usage.sh" <<'S'
 #!/bin/bash

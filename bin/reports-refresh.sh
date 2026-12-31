@@ -412,14 +412,20 @@ my $status = -1;
 sub kill_group {
   kill("TERM", -$pid);
   my $grace = time() + 0.2;
+  my $reaped = 0;
   while (time() < $grace) {
-    my $r = waitpid($pid, WNOHANG);
-    if ($r == $pid) { $status = $?; return; }
+    unless ($reaped) {
+      my $r = waitpid($pid, WNOHANG);
+      if ($r == $pid) { $status = $?; $reaped = 1; }
+      elsif ($r == -1) { $reaped = 1; }
+    }
     sleep 0.02;
   }
   kill("KILL", -$pid);
-  waitpid($pid, 0);
-  $status = $?;
+  unless ($reaped) {
+    waitpid($pid, 0);
+    $status = $?;
+  }
 }
 while (1) {
   my $r = waitpid($pid, WNOHANG);
