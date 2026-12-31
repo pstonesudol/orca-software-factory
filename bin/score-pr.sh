@@ -52,7 +52,7 @@ while [ $# -gt 0 ]; do
     --dry) DRY=1;;
     --only) [ $# -ge 2 ] || usage; ONLY=$2; shift;;
     --builder-model) [ $# -ge 2 ] || usage; BMOVR=$2; shift;;
-    --trial) [ $# -ge 2 ] || usage; TRIAL=$2; shift;;
+    --trial) [ $# -ge 2 ] && [ -n "$2" ] || usage; TRIAL=$2; shift;;
     *) PR=$1;;
   esac
   shift
@@ -310,14 +310,16 @@ EOF
 }
 
 parse_score() { # LABELS_FILE SCORE_LINE sets PS_SCORER PS_LABEL PS_EVIDENCE PS_SCORE PS_VALID
-  local labels=$1 line=$2
+  local labels=$1 line=$2 head_part
   PS_SCORER=""; PS_LABEL=""; PS_EVIDENCE=""; PS_SCORE=""; PS_VALID=0
   PS_SCORER=$(printf '%s\n' "$line" | jq -r '.scorer // empty' 2>/dev/null)
   PS_LABEL=$(printf '%s\n' "$line" | jq -r '.label // empty' 2>/dev/null)
   PS_EVIDENCE=$(printf '%s\n' "$line" | jq -r '.evidence // empty' 2>/dev/null)
   if [ -z "$PS_LABEL" ]; then   # not valid JSON (cut off or stray quotes): take fields by pattern
-    PS_SCORER=$(printf '%s\n' "$line" | sed -n 's/.*"scorer"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-    PS_LABEL=$(printf '%s\n' "$line" | sed -n 's/.*"label"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p')
+    # Cut at the evidence key first so quoted text inside the evidence cannot be mistaken for a later scorer or label.
+    head_part=$(printf '%s\n' "$line" | sed 's/"evidence"[[:space:]]*:.*//')
+    PS_SCORER=$(printf '%s\n' "$head_part" | sed -n 's/.*"scorer"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    PS_LABEL=$(printf '%s\n' "$head_part" | sed -n 's/.*"label"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p')
     PS_EVIDENCE=$(printf '%s\n' "$line" | sed -n 's/.*"evidence"[[:space:]]*:[[:space:]]*"\(.*\)$/\1/p' | sed 's/"[[:space:]]*}[[:space:]]*$//')
     [ -n "$PS_EVIDENCE" ] && PS_EVIDENCE="$PS_EVIDENCE (recovered from malformed JSON)"
   fi

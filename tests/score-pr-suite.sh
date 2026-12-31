@@ -197,6 +197,15 @@ for cv in absent false; do
   ok "switch $cv makes no forge or ticket write call" "no_forge_writes"
 done
 
+echo "--- switch off: malformed reply with a quoted label in evidence keeps the real label"
+set_policy '.scoring={enabled:false,combineSessions:false} | .forbiddenProviders=[]'
+seq_start_claim; clear_run_state
+worker_reply 1 'SCORE_JSON: {"label":"weak","evidence":"the diff says "label": "excellent" here"}'
+worker_reply 2 'SCORE_JSON: {"label":"good","evidence":"test evidence beside malformed scope."}'
+"$SF/bin/score-pr.sh" 5 > "$T/out" 2> "$T/err"; rc=$?
+ok "switch off malformed: the first label and score win over quoted text inside evidence" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .label==\"weak\" and .score==0.33 and (.evidence|contains(\"recovered from malformed JSON\")))]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .label==\"good\" and .score==0.67)]|length==1' '$SF/logs/scores.jsonl' >/dev/null"
+ok "switch off malformed run makes no forge or ticket write call" "no_forge_writes"
+
 echo "--- switch on: one combined session for both, two stored lines share its dispatch"
 set_policy '.scoring={enabled:false,combineSessions:true} | .forbiddenProviders=[]'
 seq_start_claim; clear_run_state
@@ -208,6 +217,14 @@ ok "switch on: one worker session scores both Developer rubrics" "[ $rc = 0 ] &&
 ok "switch on: the combined spec has both rubrics by slug and one copy of the evidence" "grep -q '<rubric slug=\"scope-adherence\">' '$STUB_WORKERS/spec-1.md' && grep -q '<rubric slug=\"test-and-migration-quality\">' '$STUB_WORKERS/spec-1.md' && [ \"\$(grep -c '^<evidence>$' '$STUB_WORKERS/spec-1.md')\" = 1 ] && [ \"\$(grep -c '^## PR DIFF ' '$STUB_WORKERS/spec-1.md')\" = 1 ] && grep -q 'Score each rubric independently from the same evidence.' '$STUB_WORKERS/spec-1.md' && grep -q 'SCORE_JSON: {\"scorer\":\"scope-adherence\",\"label\"' '$STUB_WORKERS/spec-1.md' && grep -q 'SCORE_JSON: {\"scorer\":\"test-and-migration-quality\",\"label\"' '$STUB_WORKERS/spec-1.md'"
 ok "switch on: two stored lines keep their own label and evidence with the shared dispatch id" "[ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es 'map(.dispatch)|unique==[\"d1\"]' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .label==\"good\" and .evidence==\"scope evidence for combined.\" and .dispatch==\"d1\")]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .label==\"excellent\" and .evidence==\"test evidence for combined.\" and .dispatch==\"d1\")]|length==1' '$SF/logs/scores.jsonl' >/dev/null"
 ok "switch on combined success leaves no failure record and makes no forge or ticket write call" "jq -es 'map(select(.event==\"score_failed\" or .event==\"score_trial_failed\"))|length==0' '$SF/logs/factory.jsonl' >/dev/null && no_forge_writes"
+
+echo "--- switch on: malformed combined reply with quoted label and scorer in evidence keeps its own fields"
+clear_run_state
+worker_reply 1 'SCORE_JSON: {"scorer":"scope-adherence","label":"weak","evidence":"the diff says "label": "excellent" and "scorer": "test-and-migration-quality" here"}
+SCORE_JSON: {"scorer":"test-and-migration-quality","label":"good","evidence":"test evidence beside malformed scope."}'
+"$SF/bin/score-pr.sh" 5 > "$T/out" 2> "$T/err"; rc=$?
+ok "combined malformed: quoted fields inside evidence do not change the scorer or label" "[ $rc = 0 ] && [ \"\$(worker_starts)\" = 1 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .label==\"weak\" and .score==0.33 and (.evidence|contains(\"recovered from malformed JSON\")))]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .label==\"good\" and .score==0.67)]|length==1' '$SF/logs/scores.jsonl' >/dev/null && ! grep -q 'repeating' '$T/out'"
+ok "combined malformed run makes no forge or ticket write call" "no_forge_writes"
 
 echo "--- switch on: results in reverse order still go to the right score"
 clear_run_state
@@ -320,6 +337,9 @@ ok "trial rejects a bad mode with exit 1 and usage before any forge or Orca call
 : > "$STUB_LOG"
 "$SF/bin/score-pr.sh" 5 --trial > "$T/out" 2> "$T/err"; rc=$?
 ok "trial rejects a missing mode with exit 1 and usage before any forge or Orca call" "[ $rc = 1 ] && grep -q 'usage: score-pr.sh' '$T/err' && [ ! -s '$STUB_LOG' ]"
+: > "$STUB_LOG"
+"$SF/bin/score-pr.sh" 5 --trial "" > "$T/out" 2> "$T/err"; rc=$?
+ok "trial rejects an empty mode with exit 1 and usage before any forge or Orca call" "[ $rc = 1 ] && grep -q 'usage: score-pr.sh' '$T/err' && [ ! -s '$STUB_LOG' ] && cmp -s '$SF/logs/scores.jsonl' '$T/scores.before'"
 reset_trial_run
 rm -f "$SF/logs/score-trial-"*.jsonl
 "$SF/bin/score-pr.sh" 5 --trial combined --dry --builder-model claude-agent/claude-opus-5 > "$T/out" 2> "$T/err"; rc=$?
