@@ -7,7 +7,8 @@
     "ticket-detail-remote",
     "owner-approve",
     "actions",
-    "questions"
+    "questions",
+    "owner-release"
   ],
   "actions": {"approve": true},
   "factory": {
@@ -158,7 +159,30 @@
       "text": "Should a shared wishlist link expire after 30 days?",
       "askCount": 1,
       "issue": "ENG-150",
-      "since": "2026-12-21T09:30:00Z"
+      "since": "2026-12-21T09:30:00Z",
+      "asks": [
+        {
+          "id": "f7cbb4744c2744c43e87244ddd7a4777",
+          "text": "Should a shared wishlist link expire after 30 days?",
+          "shortened": false,
+          "choices": [
+            {
+              "label": "Yes, after 30 days",
+              "detail": "Links stop working once the 30 days pass.",
+              "recommended": true,
+              "shortened": false
+            },
+            {
+              "label": "No, keep links open",
+              "detail": null,
+              "recommended": false,
+              "shortened": false
+            }
+          ],
+          "multiple": false,
+          "freeText": true
+        }
+      ]
     },
     {
       "botId": "acme-question-bot",
@@ -167,7 +191,38 @@
       "text": "Which currency should a canceled subscription refund use?",
       "askCount": 2,
       "issue": "ENG-151",
-      "since": "2026-12-21T09:40:00Z"
+      "since": "2026-12-21T09:40:00Z",
+      "asks": [
+        {
+          "id": "18ed2c0e8790b46eb43615e0fe2740e5",
+          "text": "Which currency should a canceled subscription refund use?",
+          "shortened": false,
+          "choices": [
+            {
+              "label": "USD",
+              "detail": null,
+              "recommended": true,
+              "shortened": false
+            },
+            {
+              "label": "EUR",
+              "detail": null,
+              "recommended": false,
+              "shortened": false
+            }
+          ],
+          "multiple": false,
+          "freeText": true
+        },
+        {
+          "id": "db37b5bf7c3958e163d11ffa6511bfd7",
+          "text": "Which refund format should the email show?",
+          "shortened": false,
+          "choices": [],
+          "multiple": false,
+          "freeText": true
+        }
+      ]
     }
   ],
   "mergeLine": [],

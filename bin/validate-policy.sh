@@ -36,6 +36,7 @@ chk FAIL "dashboard, when present, is an object" '(has("dashboard")|not) or (.da
 chk FAIL "dashboard.actions, when present, is an object" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) then true else (.dashboard.actions|type=="object") end'
 chk FAIL "dashboard.actions.settings, when present, is true or false" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) or (.dashboard.actions|type!="object") or (.dashboard.actions|has("settings")|not) then true else (.dashboard.actions.settings|type=="boolean") end'
 chk FAIL "dashboard.actions.approve, when present, is true or false" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) or (.dashboard.actions|type!="object") or (.dashboard.actions|has("approve")|not) then true else (.dashboard.actions.approve|type=="boolean") end'
+chk FAIL "dashboard.actions.release, when present, is true or false" 'if (has("dashboard")|not) or (.dashboard|type!="object") or (.dashboard|has("actions")|not) or (.dashboard.actions|type!="object") or (.dashboard.actions|has("release")|not) then true else (.dashboard.actions.release|type=="boolean") end'
 chk FAIL "linear.teams: a non-empty list of real team keys" '.linear.teams|'"$STRS"
 chk FAIL "linear.projects: a non-empty list of real project names" '.linear.projects|'"$STRS"
 chk FAIL "linear.eligibleStates: a non-empty list" '.linear.eligibleStates|'"$STRS"

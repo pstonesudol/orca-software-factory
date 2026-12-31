@@ -6,7 +6,8 @@
   "dashboard": {
     "actions": {
       "settings": false,
-      "approve": false
+      "approve": false,
+      "release": false
     }
   },
   "stages": {

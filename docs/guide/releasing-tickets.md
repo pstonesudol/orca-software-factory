@@ -23,3 +23,10 @@
   The automation runner has a minimal PATH.
   The intake precheck could not find `orca`, the error was hidden, and the precheck exited 1 as if no work existed, so three sweeps in a row skipped an eligible ticket.
   The prechecks now set their own PATH and exit 2 with a message when `jq`, `orca` or Linear fail.
+- **Listing and releasing tickets.**
+  `bin/owner-release.sh list --json [--sf DIR]` lists the owner's open tickets in every configured project that lack `agent-ready` and are not ideas, spec-ready or finished, with their project, state, blockers and any recorded needs-human questions.
+  `bin/owner-release.sh release KEY --json [--sf DIR]` releases one ticket by removing `plan-approval-required`, moving it to the first `linear.eligibleStates` entry when it is not already eligible and adding `agent-ready` last.
+  Release refuses ideas, `needs-human`, finished tickets, unknown projects and tickets with an active claim, never removes `needs-human`, and is safe to run again.
+  Release is refused unless `dashboard.actions.release` is the JSON boolean `true`; the switch is `false` by default, and `list` still works while it is off and reports `releaseEnabled`.
+  Bots may run `bin/owner-release.sh list`, but bots must never run `bin/owner-release.sh release`; only the owner runs release.
+  The JSON contract is in [docs/OWNER-RELEASE-JSON.md](../OWNER-RELEASE-JSON.md).
