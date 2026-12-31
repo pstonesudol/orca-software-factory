@@ -271,6 +271,24 @@ chmod +x "$SF/precheck-intake.sh"
 reset_status; export STUB_GATE2_CALLS="$T/gate2.calls"; rm -f "$STUB_GATE2_CALLS"; run intake
 ok "a gate that exits 2 twice is retried once and becomes a failure" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"precheck-intake.sh\" and .failures[0].exitCode==2' '$SF/state/sweeps/intake/report.json' >/dev/null && [ \$(wc -l < '$STUB_GATE2_CALLS' | tr -d ' ') = 2 ]"
 
+# F32: a transient second gate failure followed by a quiet retry leaves no decision lines.
+cat > "$SF/precheck-intake.sh" <<'EOS'
+#!/bin/bash
+n=0; [ -f "$STUB_HGATE" ] && n=$(cat "$STUB_HGATE")
+n=$((n+1)); echo "$n" > "$STUB_HGATE"
+if [ "$n" = 1 ]; then echo "eligible ENG-1"; exit 0; fi
+if [ "$n" = 2 ]; then echo "PRECHECK ERROR (precheck-intake.sh): orca timeout" >&2; exit 2; fi
+echo "eligible ENG-1"; exit 0
+EOS
+chmod +x "$SF/precheck-intake.sh"
+cat > "$SF/bin/intake-start.sh" <<'EOS'
+#!/bin/bash
+exit 0
+EOS
+chmod +x "$SF/bin/intake-start.sh"
+reset_status; run intake
+ok "F32: a transient second gate error followed by a quiet retry starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$SF/state/sweeps/intake/report.json' >/dev/null"
+
 # dead and stuck jobs
 cat > "$SF/precheck-approvals.sh" <<'EOS'
 #!/bin/bash
@@ -508,6 +526,7 @@ EOS
 chmod +x "$SF/precheck-health.sh"
 reset_status; clear_stubs; run health
 ok "health: a wake followed by a read error on the second gate still runs the health scripts" "[ $rc = 0 ] && grep -q '^approvals ' '$T/calls' && grep -q '^recover ' '$T/calls' && grep -q '^score-failures ' '$T/calls' && [ \$(grep -c '^gate collect=0\$' '$T/calls') = 1 ] && [ \$(grep -c '^gate collect=1\$' '$T/calls') = 2 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"precheck-health.sh\" and .exitCode==2)]|length)==1' '$(RJ health)' >/dev/null"
+ok "F31: a read error on the second gate keeps the confirmed wake lines once and drops diagnostics" "jq -e '.outcome==\"failure\" and .decisions==[\"orphan-pr 7 acme/test-app project=Test App\"]' '$(RJ health)' >/dev/null && ! jq -e '.decisions|tostring|test(\"PRECHECK ERROR|retried once\")' '$(RJ health)' >/dev/null"
 # memory-size runs before the gate so quiet health days are checked.
 cp "$SF/bin/memory-size.sh" "$T/memory-size.real"
 cat > "$SF/bin/memory-size.sh" <<'EOS'

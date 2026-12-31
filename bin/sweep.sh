@@ -165,7 +165,7 @@ remove_job_state_if_owned() { # DIR JOB_ID JOB_PID
 job_main() {
   local kind=$1 dir=$2 id=$3 started_at=$4
   local work="$dir/work.$$" outs fails decs seq=0 claimed_count=0 started_count=0
-  local LAST_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg
+  local LAST_OUT="" LAST_GATE_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg
   unset FACTORY_PROJECT
   # Keep the __job arguments so a replacement restart stays in the job process.
   set -- __job "$kind" "$dir" "$id" "$started_at"
@@ -285,13 +285,17 @@ job_main() {
     else
       env -u FACTORY_PROJECT "$gpath" > "$LAST_OUT" 2>&1; LAST_RC=$?
     fi
+    LAST_GATE_OUT="$LAST_OUT"
     if [ "$LAST_RC" = 2 ]; then
       printf '\n--- retried once ---\n' >> "$LAST_OUT"
+      # Decisions are parsed from the retry only, so a transient error line never becomes one.
+      LAST_GATE_OUT="$work/gate.last.$seq"
       if [ "$name" = precheck-health.sh ] && [ "$collect" = 1 ]; then
-        env -u FACTORY_PROJECT PRECHECK_HEALTH_COLLECT=1 "$gpath" >> "$LAST_OUT" 2>&1; LAST_RC=$?
+        env -u FACTORY_PROJECT PRECHECK_HEALTH_COLLECT=1 "$gpath" > "$LAST_GATE_OUT" 2>&1; LAST_RC=$?
       else
-        env -u FACTORY_PROJECT "$gpath" >> "$LAST_OUT" 2>&1; LAST_RC=$?
+        env -u FACTORY_PROJECT "$gpath" > "$LAST_GATE_OUT" 2>&1; LAST_RC=$?
       fi
+      cat "$LAST_GATE_OUT" >> "$LAST_OUT" 2>/dev/null || true
     fi
     record_output "$name" "$LAST_RC" "$LAST_OUT"
     case "$LAST_RC" in
@@ -300,11 +304,18 @@ job_main() {
     esac
   }
   add_decision() { jq -Rn --arg l "$1" '$l' >> "$decs"; }
-  add_decisions_gate() { # FILE: lines from a gate, eligible suppressed
-    local line
+  add_decisions_gate() { # FILE: wake lines from the last gate attempt, eligible and diagnostics suppressed, deduplicated
+    local line seen="$work/gate.seen.$$"
+    : > "$seen"
     while IFS= read -r line || [ -n "$line" ]; do
       [ -n "$line" ] || continue
-      case "$line" in eligible\ *|eligible) continue;; esac
+      case "$line" in
+        eligible\ *|eligible) continue;;
+        PRECHECK\ ERROR\ *) continue;;
+        "--- retried once ---") continue;;
+      esac
+      grep -qxF -- "$line" "$seen" 2>/dev/null && continue
+      printf '%s\n' "$line" >> "$seen"
       add_decision "$line"
     done < "$1"
   }
@@ -399,7 +410,7 @@ job_main() {
           run_script intake-start.sh "$SF/bin/intake-start.sh"
           step_failure intake-start.sh "$LAST_RC" "$LAST_OUT"
           run_gate precheck-intake.sh
-          if [ "$LAST_RC" = 0 ]; then add_decisions_gate "$LAST_OUT"; fi
+          if [ "$LAST_RC" = 0 ]; then add_decisions_gate "$LAST_GATE_OUT"; fi
         fi
         ;;
       health)
@@ -453,7 +464,8 @@ job_main() {
             step_failure score-failures.sh "$LAST_RC" "$LAST_OUT"
           fi
           run_gate precheck-health.sh 1
-          if [ "$LAST_RC" = 0 ]; then add_decisions_gate "$LAST_OUT"; fi
+          # A read error keeps its failure and still reports every wake line the gate printed.
+          if [ "$LAST_RC" = 0 ] || [ "$LAST_RC" = 2 ]; then add_decisions_gate "$LAST_GATE_OUT"; fi
         fi
         ;;
       approvals)
