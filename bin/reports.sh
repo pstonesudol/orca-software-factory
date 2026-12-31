@@ -97,8 +97,23 @@ run_limited() { # TIMEOUT SECONDS CMD...
 }
 
 source_issue() { # FILE -> missing, unreadable, empty or nothing
-  local f=$1
-  if [ ! -e "$f" ] && [ ! -L "$f" ]; then printf 'missing'; return 0; fi
+  local f=$1 d
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    d=${f%/*}
+    [ "$d" != "$f" ] || d="."
+    [ -n "$d" ] || d="/"
+    while [ "$d" != "/" ] && [ "$d" != "." ]; do
+      if [ -d "$d" ]; then
+        if [ ! -x "$d" ]; then printf 'unreadable'; return 0; fi
+        break
+      fi
+      if [ "${d%/*}" = "$d" ]; then break; fi
+      d=${d%/*}
+      [ -n "$d" ] || d="/"
+    done
+    if [ "$d" = "." ] && [ ! -x "." ]; then printf 'unreadable'; return 0; fi
+    printf 'missing'; return 0
+  fi
   if [ ! -f "$f" ] || [ ! -r "$f" ]; then printf 'unreadable'; return 0; fi
   if [ ! -s "$f" ]; then printf 'empty'; return 0; fi
 }

@@ -199,6 +199,13 @@ if [ "$(id -u)" != 0 ]; then
   run_dir "$REPORTS" "$GOOD" "$T/unreadable-log.jsonl" "$GOOD_SCORES"
   check_states "unreadable log" unavailable unavailable ok
   chmod 600 "$T/unreadable-log.jsonl"
+  mkdir -p "$T/nosearch/logs"
+  cp "$GOOD_LOG" "$T/nosearch/logs/factory.jsonl"
+  cp "$GOOD_SCORES" "$T/nosearch/logs/scores.jsonl"
+  chmod 000 "$T/nosearch/logs"
+  run_dir "$REPORTS" "$GOOD" "$T/nosearch/logs/factory.jsonl" "$T/nosearch/logs/scores.jsonl"
+  check_states "unsearchable logs folder" unavailable unavailable unavailable
+  chmod 700 "$T/nosearch/logs"
 fi
 
 make_bin "$T/bin-w-fail" score-summary.sh
