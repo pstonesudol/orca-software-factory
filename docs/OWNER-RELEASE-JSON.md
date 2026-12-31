@@ -68,7 +68,7 @@ Each ticket row carries:
 | `releasable` | boolean | False only for a `needs-human` ticket, true otherwise |
 
 `blockers: null` means unknown, never none.
-A finished blocker (state `Done` or `Canceled`) is left out.
+A finished blocker (type `completed`, `canceled` or `duplicate`, or name `Done`, `Canceled`, `Cancelled` or `Duplicate`, case-insensitive) is left out, matching the finished rule for tickets.
 `list` drops tickets that have `agent-ready`, the idea label, the spec-ready label, or a finished state (type `completed`, `canceled` or `duplicate`, or name `Done`, `Canceled`, `Cancelled` or `Duplicate`).
 An unknown project name in Linear is confirmed against one shared `orca linear project list --json` read and fails the list when absent.
 A failed or incomplete read for any project answers `linear-unreadable` with `tickets: null` and names every failed project in `failedProjects`; it never prints a partial ticket list.

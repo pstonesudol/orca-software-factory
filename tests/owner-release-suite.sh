@@ -363,6 +363,13 @@ ok "blocked and non needs-human tickets are releasable" "printf '%s' \"\$out\" |
 
 reset_env
 add_issue ENG-1 "Test App" Todo unstarted '[]'
+add_issue ENG-3 "Test App" Finished completed '[]'
+write_rel ENG-1 '[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-3","state":null}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-2","state":{"name":"Cancelled"}}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-4","state":{"name":"Duplicate"}}},{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-5","state":{"name":"Closed","type":"completed"}}}]'
+run_cmd list --json
+ok "cancelled, duplicate and completed-type blockers are dropped like finished tickets" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '(.tickets[] | select(.key==\"ENG-1\") | .blockers == [])' >/dev/null"
+
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '[]'
 add_issue ENG-2 "Test App" Todo unstarted '["agent-ready"]'
 add_issue ENG-3 "Test App" Done completed '[]'
 add_issue ENG-4 "Test App" Todo unstarted '["agent-ready"]'

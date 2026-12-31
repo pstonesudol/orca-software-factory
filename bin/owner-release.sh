@@ -534,7 +534,8 @@ claim_questions_json() { # PROJECT KEY
 run_list() {
   local p team tmp key line failed_json failed_names tickets_json blockers_json
   local blockers_complete=1 deadline total idx now remaining call_timeout
-  local rc rel_status rel_state rel_output bkey bstate ticket_ok rows bjson qjson proj needs
+  local rc rel_status rel_state rel_output bkey bstate btype ticket_ok rows bjson qjson proj needs
+  local rel_rows lookup state_line cache_line bstate_lc btype_lc
   local -a batch_keys pids
   : > "$WORK/raw.ndjson"
   : > "$WORK/failed.txt"
@@ -590,7 +591,7 @@ run_list() {
       and (.labels | index($idea) == null)
       and (.labels | index($sr) == null))
   ' "$WORK/raw.ndjson" > "$WORK/candidates.ndjson" 2>/dev/null || : > "$WORK/candidates.ndjson"
-  jq -r '[.key, .stateName] | @tsv' "$WORK/raw.ndjson" > "$WORK/state-map.tsv" 2>/dev/null || : > "$WORK/state-map.tsv"
+  jq -r '[.key, .stateName, .stateType] | @tsv' "$WORK/raw.ndjson" > "$WORK/state-map.tsv" 2>/dev/null || : > "$WORK/state-map.tsv"
   : > "$WORK/order.txt"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -646,14 +647,24 @@ run_list() {
       rows=$(blockers < "$WORK/rel_$key.out" 2>/dev/null) || { blockers_complete=0; continue; }
       : > "$WORK/blk_$key.ndjson"
       ticket_ok=1
-      while IFS=$'\t' read -r bkey bstate; do
+      rel_rows=$(printf '%s' "$rows" | jq -r '.[] | [.key, (.state // ""), (.stateType // "")] | @tsv' 2>/dev/null) || { blockers_complete=0; continue; }
+      while IFS=$'\t' read -r bkey bstate btype; do
         [ -n "$bkey" ] || continue
-        if [ -z "$bstate" ] || [ "$bstate" = "null" ]; then
-          bstate=$(awk -F '\t' -v k="$bkey" '$1 == k { print $2; exit }' "$WORK/state-map.tsv")
+        if [ "$bstate" = "null" ]; then bstate=""; fi
+        if [ -z "$bstate" ]; then
+          bstate=""; btype=""
+          state_line=$(awk -F '\t' -v k="$bkey" '$1 == k { print $2 "\t" $3; exit }' "$WORK/state-map.tsv")
+          if [ -n "$state_line" ]; then
+            IFS=$'\t' read -r bstate btype <<< "$state_line" || true
+          fi
         fi
-        if [ -z "$bstate" ] || [ "$bstate" = "null" ]; then
-          bstate=$(awk -F '\t' -v k="$bkey" '$1 == k { print $2; exit }' "$WORK/blocker_cache.tsv")
-          if [ "$bstate" = "!ERR" ]; then bstate=""; fi
+        if [ -z "$bstate" ]; then
+          bstate=""; btype=""
+          cache_line=$(awk -F '\t' -v k="$bkey" '$1 == k { print $2 "\t" $3; exit }' "$WORK/blocker_cache.tsv")
+          if [ -n "$cache_line" ]; then
+            IFS=$'\t' read -r bstate btype <<< "$cache_line" || true
+          fi
+          if [ "$bstate" = "!ERR" ]; then bstate=""; btype=""; fi
           if [ -z "$bstate" ]; then
             now=$(date +%s)
             if [ "$now" -ge "$deadline" ]; then
@@ -664,21 +675,28 @@ run_list() {
             call_timeout=$ORCA_TIMEOUT
             if [ "$remaining" -lt "$call_timeout" ]; then call_timeout=$remaining; fi
             [ "$call_timeout" -ge 1 ] || call_timeout=1
+            lookup=""
             if orca_call_t "$call_timeout" "$WORK/blk-lookup.out" orca linear issue "$bkey" --json \
               && [ -s "$WORK/blk-lookup.out" ]; then
-              bstate=$(jq -er --arg k "$bkey" '
+              lookup=$(jq -er --arg k "$bkey" '
                 if type != "object" or (.ok == false) then error("shape")
                 elif ((.result | type) != "object") or ((.result.issue | type) != "object") then error("issue")
                 elif ((.result.issue.identifier | type) != "string") or (.result.issue.identifier != $k) then error("id")
-                else (.result.issue.state | if type == "object" then .name else . end)
-                  | if type == "string" and length > 0 then gsub("[[:cntrl:]]+"; " ") else error("state") end
+                else (.result.issue.state) as $st
+                  | if ($st | type) == "object" then
+                      (($st.name | if type == "string" and length > 0 then gsub("[[:cntrl:]]+"; " ") else error("state") end)) as $name
+                      | {name: $name,
+                         type: (if ($st.type | type) == "string" then ($st.type | gsub("[[:cntrl:]]+"; " ") | ascii_downcase) else "" end)}
+                    elif ($st | type) == "string" then
+                      {name: ($st | if length > 0 then gsub("[[:cntrl:]]+"; " ") else error("state") end), type: ""}
+                    else error("state") end
+                  | [.name, .type] | @tsv
                 end
-              ' "$WORK/blk-lookup.out" 2>/dev/null) || bstate=""
-            else
-              bstate=""
+              ' "$WORK/blk-lookup.out" 2>/dev/null) || lookup=""
             fi
-            if [ -n "$bstate" ]; then
-              printf '%s\t%s\n' "$bkey" "$bstate" >> "$WORK/blocker_cache.tsv"
+            if [ -n "$lookup" ]; then
+              IFS=$'\t' read -r bstate btype <<< "$lookup" || true
+              printf '%s\t%s\t%s\n' "$bkey" "$bstate" "$btype" >> "$WORK/blocker_cache.tsv"
             else
               printf '%s\t!ERR\n' "$bkey" >> "$WORK/blocker_cache.tsv"
               ticket_ok=0
@@ -686,11 +704,20 @@ run_list() {
             fi
           fi
         fi
-        case "$bstate" in
-          Done|Canceled) continue;;
+        bstate_lc=$(printf '%s' "$bstate" | tr 'A-Z' 'a-z')
+        btype_lc=$(printf '%s' "$btype" | tr 'A-Z' 'a-z')
+        case "$bstate_lc" in
+          done|canceled|cancelled|duplicate) continue;;
         esac
-        jq -nc --arg k "$bkey" --arg s "$bstate" '{key:$k,state:$s}' >> "$WORK/blk_$key.ndjson"
-      done <<< "$(printf '%s' "$rows" | jq -r '.[] | [.key, (.state // "")] | @tsv' 2>/dev/null)"
+        case "$btype_lc" in
+          completed|canceled|cancelled|duplicate) continue;;
+        esac
+        if ! jq -nc --arg k "$bkey" --arg s "$bstate" '{key:$k,state:$s}' >> "$WORK/blk_$key.ndjson" 2>/dev/null; then
+          blockers_complete=0
+          ticket_ok=0
+          break
+        fi
+      done <<< "$rel_rows"
       if [ "$ticket_ok" = 1 ]; then
         bjson=$(jq -sc '.' "$WORK/blk_$key.ndjson" 2>/dev/null) || bjson=""
         if [ -n "$bjson" ]; then
