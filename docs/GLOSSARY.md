@@ -185,6 +185,8 @@ A setting is anything a user is expected to change without changing how the fact
 | `stageRouting.codeReviewer` | Chooses whether code review runs as a worker or the Code Reviewer bot; the Factory Lead follows it from the playbook. No script reads this. | `worker` | `~/.orca/software-factory/intake-policy.json` |
 | `stageRouting.codeReviewerBot` | The Orca bot name the bot review route messages. | `Code Reviewer` | `~/.orca/software-factory/intake-policy.json` |
 | `stages.docsOnlyLabel` | The Linear label that makes a ticket skip triage and spec; an empty string turns the rule off. | `docs-only` | `~/.orca/software-factory/intake-policy.json` |
+| `stages.normalPlanLabel` | The Linear label that always forces normal planning for the Architect, even when the ticket opts into a short plan; an empty string turns the force off. | `normal-plan` | `~/.orca/software-factory/intake-policy.json` |
+| `stages.shortPlanLabel` | The Linear label that opts a qualifying ticket into shorter planning when the claim records `shortPlan` true; an empty string turns the opt-in off. | `short-plan` | `~/.orca/software-factory/intake-policy.json` |
 | `stages.skip` | The validator stages turned off, naming only triage and spec. | `[]` | `~/.orca/software-factory/intake-policy.json` |
 | `version` | The policy format version; setup/validate-policy.sh requires 1. Validated by setup/validate-policy.sh only and not enforced by any factory script. | `1` | `~/.orca/software-factory/intake-policy.json` |
 | `watch.enabled` | Turns on watched pull request settings; approvals.sh ensures the watch label exists when it is true, but no sweep updates watched pull requests yet. | `false` | `~/.orca/software-factory/intake-policy.json` |

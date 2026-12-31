@@ -38,6 +38,8 @@ Keys can differ between the shipped example value and the fallback a script uses
 | --- | --- | --- | --- | --- | --- |
 | `stages.skip` | list of strings | `[]` | Validator stages turned off, naming only `triage` and `spec`; absent or `[]` keeps both on. Per repository override: `repositories.<project>.stages.skip`. | `bin/lib.sh`, `setup/doctor.sh`, `setup/validate-policy.sh` | yes |
 | `stages.docsOnlyLabel` | string | `docs-only` | The Linear label that makes a ticket skip `triage` and `spec` as a union with `stages.skip`; an empty string turns the rule off and matches no label. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `stages.shortPlanLabel` | string | `short-plan` | The Linear label that opts a qualifying ticket into shorter planning for the Architect prompt; the short plan also needs `shortPlan` true on the claim, and an empty string turns the opt-in off and matches no label. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
+| `stages.normalPlanLabel` | string | `normal-plan` | The Linear label that always forces normal planning for the Architect prompt, even when the ticket carries `short-plan` and the claim has `shortPlan` true; an empty string turns the force off and matches no label. | `bin/lib.sh`, `setup/validate-policy.sh` | yes |
 
 ## overlap
 
