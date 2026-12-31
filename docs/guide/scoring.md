@@ -16,7 +16,7 @@ Scoring is no longer manual only: when `scoring.enabled` is true and the reposit
 When it is on, `bin/score-pr.sh` sends `scope-adherence` and `test-and-migration-quality` to one judge session with one copy of the evidence, while each score is still stored on its own line with its own label and evidence.
 `review-quality` and every other rubric keep their own session, and every score still passes the different-family check before any session starts.
 The two scores are combined only when both need a score, both pass their checks, and their builder model and judge model are identical.
-A missing or invalid score is repeated once in its own session in the same run, and only that score is repeated.
+A missing, invalid or cut-off score is repeated once in its own session in the same run, and only that score is repeated.
 If the repeat also fails, the failure is recorded exactly as a single-score failure is today.
 The scorer lock is refreshed before every judge session.
 Rollback is setting `scoring.combineSessions` back to `false`, which restores separate sessions.
@@ -56,25 +56,38 @@ jq -n \
   --slurpfile l <(cat logs/scores.jsonl 2>/dev/null) \
   --slurpfile f <(cat logs/factory.jsonl 2>/dev/null) '
   def cost_of($f; $d): ([$f[] | select(.dispatch == $d and (.cost | type) == "number") | .cost] | last) // null;
+  def sum_cost($f; $ds):
+    [$ds[] | cost_of($f; .)] as $cs
+    | [$cs[] | select(. != null)] as $known
+    | if ($known | length) == 0 then null else ($known | add) end;
   def pick($a; $s; $l):
     ([$s[] | select(.repo == $a.repo and .pr == $a.pr and .scorer == $a.scorer
                     and .label != "invalid")] | last)
     // ([$l[] | select(.repo == $a.repo and .pr == $a.pr and .scorer == $a.scorer
                      and .label != "invalid"
                      and .builder_model == $a.builder_model and .judge_model == $a.judge_model)] | last);
-  [$c[] | . as $a
+  ([$c[].dispatch, $s[].dispatch, $l[].dispatch] | map(select(. != null))) as $stored_dispatches
+  | [$c[] | . as $a
+      | ([$c[] | select(.repo == $a.repo and .pr == $a.pr) | .dispatch] | map(select(. != null))) as $own
+      | (($own + [$f[] | select(.event == "worker_start" and .stage == "score"
+                                  and .issue == $a.ticket
+                                  and ((.dispatch // "") as $d | ($stored_dispatches | index($d)) == null))
+                         | .dispatch]) | map(select(. != null)) | unique) as $cd
+      | ([$c[] | select(.repo == $a.repo and .pr == $a.pr) | pick(.; $s; $l) | .dispatch]
+         | map(select(. != null)) | unique) as $sd
       | pick($a; $s; $l) as $b
       | select($b != null)
       | {repo: $a.repo, pr: $a.pr, scorer: $a.scorer,
          combined_label: $a.label, separate_label: $b.label, label_changed: ($a.label != $b.label),
          combined_evidence: $a.evidence, separate_evidence: $b.evidence,
-         combined_cost: cost_of($f; $a.dispatch), separate_cost: cost_of($f; $b.dispatch)}]
+         combined_cost: sum_cost($f; $cd), separate_cost: sum_cost($f; $sd)}]
 '
 ```
 
 The example uses the separate trial line when one exists and otherwise reuses a `logs/scores.jsonl` line whose builder and judge models match the combined line, as in step 2.
 Cost comes from the `worker_start` lines in `logs/factory.jsonl` matched by dispatch and is null when the log has no cost for that dispatch; `bin/usage.sh` is the fuller cost report.
-A combined session shares one dispatch across both of its score rows, so do not add `combined_cost` twice when totalling a pull request.
+`combined_cost` and `separate_cost` are totals for the whole pull request side, so they repeat on both score rows and must not be added again for the second row.
+When both scores of a combined session are repeated, that first combined session has no stored row of its own, so `combined_cost` also includes score `worker_start` lines for the pull request ticket whose dispatch is on no stored score row.
 
 There is a weekly score summary: `bin/score-summary.sh` reads `logs/scores.jsonl` without writing anything and reports trends per judge and per developer model plus the most common reasons for low scores, and the `score-summary-sweep` automation has the Factory Lead summarize it in chat on a placeholder weekly cadence.
 
