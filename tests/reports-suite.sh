@@ -107,7 +107,8 @@ make_bin() { # DIR SCRIPT...
 echo "--- 1. arguments"
 run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
 check_states "valid show --json --days 7" ok ok ok
-ok "days 7 keeps days 7 and schemaVersion 1" "jq -e '.schemaVersion == 1 and .days == 7 and (keys == [\"days\",\"generatedAt\",\"reports\",\"schemaVersion\"])' '$T/out.json' >/dev/null 2>&1"
+ok "days 7 keeps days 7 and schemaVersion 1 with the new top-level keys" "jq -e '.schemaVersion == 1 and .days == 7 and (keys == [\"days\",\"generatedAt\",\"history\",\"refresh\",\"reports\",\"schemaVersion\",\"slowReports\"])' '$T/out.json' >/dev/null 2>&1"
+ok "new top-level fields have their documented types without stored state" "jq -e '.refresh.running == false and .refresh.outcome == null and .slowReports.tokens.state == \"no-data\" and .slowReports.conversationSize.state == \"no-data\" and (.slowReports.mergeTimes.repositories | type) == \"array\" and (.history.factory | length) == 7 and (.history.repositories | length) == 0' '$T/out.json' >/dev/null 2>&1"
 run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 30
 check_states "valid show --json --days 30" ok ok ok
 ok "days 30 keeps days 30" "jq -e '.days == 30' '$T/out.json' >/dev/null 2>&1"
@@ -751,6 +752,61 @@ STATUS_DEFS=$(extract_path_defs "$D/bin/status.sh")
 REPORTS_DEFS=$(extract_path_defs "$D/bin/reports.sh")
 ok "both files contain the three copied path functions" "[ -n \"\$STATUS_DEFS\" ] && printf '%s\n' \"\$STATUS_DEFS\" | grep -q '^def q_regex_escape:' && printf '%s\n' \"\$STATUS_DEFS\" | grep -q '^def q_path_giveback:' && printf '%s\n' \"\$STATUS_DEFS\" | grep -q '^def strip_question_paths'"
 ok "the copied path functions are byte identical in both files" "[ \"\$STATUS_DEFS\" = \"\$REPORTS_DEFS\" ]"
+
+echo "--- 7b. slow reports from stored state and cleaned stored names"
+mkdir -p "$GOOD/state/reports"
+GOOD_DAY=$(date -u +%Y-%m-%d)
+GOOD_AT=$(utc_ago 1 M)
+PLANT_NAME="stage $GH $P_USERS"
+PLANT_PROJECT="Acme $SK $P_USERS"
+cat > "$GOOD/state/reports/state.json" <<EOF
+{
+  "schemaVersion": 1,
+  "lastDailyDay": null,
+  "refresh": {"startedAt": "$GOOD_AT", "finishedAt": "$GOOD_AT", "trigger": "request", "outcome": "ok"},
+  "reports": {
+    "tokens": {"attemptAt": "$GOOD_AT", "outcome": "ok", "problem": null, "good": {
+      "calculatedAt": "$GOOD_AT", "period": {"days": 7, "from": "2026-12-14T09:59:58Z", "to": "$GOOD_AT"},
+      "data": {"complete": true,
+        "totals": {"freshInput": 10, "cacheWrite": 2, "cacheRead": 5, "output": 3, "total": 20},
+        "perMergedPullRequest": null,
+        "rows": [{"group":"merged","stage":"$PLANT_NAME","model":"model $SK $P_USERS","freshInput":10,"cacheWrite":2,"cacheRead":5,"output":3,"total":20}],
+        "cost": {"state":"ok","label":"estimate at list price","totalUsd":1.25,"perMergedPullRequestUsd":0.625,"unpricedTokens":5,"pricesCheckedAt":"2026-12-29"}}
+    }},
+    "conversationSize": {"attemptAt": "$GOOD_AT", "outcome": "ok", "problem": null, "good": {
+      "calculatedAt": "$GOOD_AT", "period": {"days": 1, "from": "2026-12-20T09:59:58Z", "to": "$GOOD_AT"},
+      "data": {"limit": 200000, "workers": {"measured": 1, "overLimit": 0, "notMeasured": 0, "largest": 100}, "leads": {"measured": 1, "overLimit": 0, "notMeasured": 0, "largest": 90}}
+    }},
+    "mergeTimes": {"repositories": [
+      {"project": "$PLANT_PROJECT", "repository": "repo $GH $P_USERS", "attemptAt": "$GOOD_AT", "outcome": "ok", "problem": null, "good": {
+        "calculatedAt": "$GOOD_AT", "period": {"days": 7, "from": "2026-12-14T09:59:58Z", "to": "$GOOD_AT"},
+        "data": {"sampled": 1, "truncated": false,
+          "updatesFromMain": {"mean": 1.5, "max": 2}, "ciRuns": {"mean": 2},
+          "runnerQueueWaitSeconds": {"mean": 10, "median": 9, "slowestTenth": 20},
+          "approvals": {"kept": 1, "cancelled": 0},
+          "openToMergeSeconds": {"median": 3600, "slowestTenth": 7200},
+          "approvalToMergeSeconds": {"median": 600, "slowestTenth": 1200}}
+      }}
+    ]}
+  }
+}
+EOF
+jq -n --arg day "$GOOD_DAY" --arg at "$GOOD_AT" --arg project "$PLANT_PROJECT" --arg repo "repo $GH $P_USERS" '{
+  schemaVersion: 1, note: "Values are the rolling window as of each UTC day, not that day own total.",
+  factory: [{day:$day, tokens:{freshInput:10,cacheWrite:2,cacheRead:5,output:3,total:20},
+    cost:{totalUsd:1.25,perMergedPullRequestUsd:0.625,unpricedTokens:5},
+    conversationSize:{limit:200000,workers:{measured:1,overLimit:0,notMeasured:0,largest:100},leads:{measured:1,overLimit:0,notMeasured:0,largest:90}}}],
+  repositories: [{day:$day, project:$project, repository:$repo, mergeTimes:{sampled:1,truncated:false,updatesFromMain:{mean:1.5,max:2},ciRuns:{mean:2},runnerQueueWaitSeconds:{mean:10,median:9,slowestTenth:20},approvals:{kept:1,cancelled:0},openToMergeSeconds:{median:3600,slowestTenth:7200},approvalToMergeSeconds:{median:600,slowestTenth:1200}}}]
+}' > "$GOOD/state/reports/history.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "filled slow reports answer ok with cost and history" "jq -e '.refresh.outcome == \"ok\" and .refresh.running == false and .slowReports.tokens.state == \"ok\" and .slowReports.tokens.data.cost.label == \"estimate at list price\" and .slowReports.tokens.data.cost.totalUsd == 1.25 and .slowReports.conversationSize.state == \"ok\" and .slowReports.mergeTimes.repositories[0].state == \"ok\" and .history.factory[-1].missing == false and .history.repositories[-1].missing == false and (.history.repositories | length) == 7' '$T/out.json' >/dev/null 2>&1"
+ok "planted secrets and paths in stored slow report names are cleaned" "! grep -Eq 'ghp_|/Users/|sk-|My Projects|planted' '$T/out.json'"
+ok "slow report token names are capped at 100 characters" "jq -e '([.slowReports.tokens.data.rows[].stage | select(. != null) | length] | max) <= 100 and ([.slowReports.tokens.data.rows[].model | select(. != null) | length] | max) <= 100 and ([.slowReports.mergeTimes.repositories[].project | select(. != null) | length] | max) <= 100 and ([.slowReports.mergeTimes.repositories[].repository | select(. != null) | length] | max) <= 100' '$T/out.json' >/dev/null 2>&1"
+cp "$GOOD/state/reports/state.json" "$T/good-state-before.json"
+printf '{"broken":' > "$GOOD/state/reports/state.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "a broken state file gives slowReports unavailable and keeps the quick reports ok" "jq -e '.slowReports == \"unavailable\" and .reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
+cp "$T/good-state-before.json" "$GOOD/state/reports/state.json"
 
 echo "--- 8. read only"
 : > "$STUB_LOG"

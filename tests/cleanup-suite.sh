@@ -10,6 +10,7 @@ T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/ctrl/list" "$T/ctrl/view" "$T/ctrl/linear"
 export HOME="$T/home" PATH="$T/stub:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export STUB_CTRL="$T/ctrl" STUB_LOG="$T/stub.log"
+export FACTORY_REPORTS_SWEEP=0
 unset FACTORY_CLEANUP_SCORE_MAX_AGE_HOURS SF_TARGET FACTORY_PROJECT FACTORY_POLICY FACTORY_REPO_GH FACTORY_FORGE
 SF="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }

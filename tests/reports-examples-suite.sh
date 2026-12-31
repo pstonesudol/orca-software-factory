@@ -80,6 +80,63 @@ SCORE_NOW=$(utc_ago 5 M)
   printf '{"ts":"%s","repo":"acme/billing","pr":106,"scorer":"scope-adherence","judge_model":"acme/judge-a","builder_model":"acme/dev-a","label":"good","no_review":true,"score":4,"evidence":""}\n' "$SCORE_NOW"
 } > "$FX/logs/scores.jsonl"
 
+# Seed stored slow reports and history so every new path has a non-null type in the reference shape.
+FX_REPORTS="$FX/state/reports"
+mkdir -p "$FX_REPORTS"
+STATE_AT=$(utc_ago 1 M)
+STATE_DAY=$(date -u +%Y-%m-%d)
+PERIOD_FROM=$(utc_ago 7 d)
+{
+  jq -n --arg at "$STATE_AT" --arg from "$PERIOD_FROM" '{
+    schemaVersion:1, lastDailyDay:null,
+    refresh:{startedAt:$at, finishedAt:$at, trigger:"request", outcome:"ok"},
+    reports:{
+      tokens:{attemptAt:$at, outcome:"ok", problem:null, good:{
+        calculatedAt:$at, period:{days:7, from:$from, to:$at},
+        data:{complete:true,
+          totals:{freshInput:10,cacheWrite:2,cacheRead:5,output:3,total:20},
+          perMergedPullRequest:{all:{freshInput:5,cacheWrite:1,cacheRead:2,output:1,total:9},
+            merged:{freshInput:5,cacheWrite:1,cacheRead:2,output:1,total:9},
+            notMerged:{freshInput:0,cacheWrite:0,cacheRead:0,output:0,total:0},
+            coordination:{freshInput:0,cacheWrite:0,cacheRead:0,output:0,total:0},
+            unmatched:{freshInput:0,cacheWrite:0,cacheRead:0,output:0,total:0}},
+          rows:[{group:"merged", stage:"dev", model:"acme/dev-a", freshInput:10,cacheWrite:2,cacheRead:5,output:3,total:20}],
+          cost:{state:"ok", label:"estimate at list price", totalUsd:1.25, perMergedPullRequestUsd:0.625, unpricedTokens:5, pricesCheckedAt:"2026-12-29"}}
+      }},
+      conversationSize:{attemptAt:$at, outcome:"ok", problem:null, good:{
+        calculatedAt:$at, period:{days:1, from:$from, to:$at},
+        data:{limit:200000,
+          workers:{measured:1, overLimit:0, notMeasured:0, largest:150000},
+          leads:{measured:1, overLimit:0, notMeasured:0, largest:120000}}
+      }},
+      mergeTimes:{repositories:[{project:"Acme Storefront", repository:"storefront", attemptAt:$at, outcome:"ok", problem:null, good:{
+        calculatedAt:$at, period:{days:7, from:$from, to:$at},
+        data:{sampled:1, truncated:false,
+          updatesFromMain:{mean:1.5, max:2}, ciRuns:{mean:2.0},
+          runnerQueueWaitSeconds:{mean:10.0, median:9.0, slowestTenth:20.0},
+          approvals:{kept:1, cancelled:0},
+          openToMergeSeconds:{median:3600.0, slowestTenth:7200.0},
+          approvalToMergeSeconds:{median:600.0, slowestTenth:1200.0}}
+      }}]}
+    }
+  }' > "$FX_REPORTS/state.json"
+  jq -n --arg day "$STATE_DAY" --arg from "$PERIOD_FROM" '{
+    schemaVersion:1, note:"Values are the rolling window as of each UTC day, not that day'"'"'s own total.",
+    factory:[{day:$day, tokens:{freshInput:10,cacheWrite:2,cacheRead:5,output:3,total:20},
+      cost:{totalUsd:1.25, perMergedPullRequestUsd:0.625, unpricedTokens:5},
+      conversationSize:{limit:200000,
+        workers:{measured:1, overLimit:0, notMeasured:0, largest:150000},
+        leads:{measured:1, overLimit:0, notMeasured:0, largest:120000}}}],
+    repositories:[{day:$day, project:"Acme Storefront", repository:"storefront", mergeTimes:{
+      sampled:1, truncated:false,
+      updatesFromMain:{mean:1.5, max:2}, ciRuns:{mean:2.0},
+      runnerQueueWaitSeconds:{mean:10.0, median:9.0, slowestTenth:20.0},
+      approvals:{kept:1, cancelled:0},
+      openToMergeSeconds:{median:3600.0, slowestTenth:7200.0},
+      approvalToMergeSeconds:{median:600.0, slowestTenth:1200.0}}}]
+  }' > "$FX_REPORTS/history.json"
+}
+
 cat > "$T/shape.jq" <<'JQ'
 def types($p):
   (if $p == "" then empty else {k: $p, t: type} end),
@@ -225,12 +282,32 @@ ok "ok run prints one JSON object" "jq -e 'type == \"object\"' '$T/log/run-ok.js
 ok "ok run has all three reports ok with data" "jq -e '.reports | to_entries | length == 3 and all(.[]; .value.state == \"ok\" and (.value.data | type) == \"object\")' '$T/log/run-ok.json' >/dev/null 2>&1"
 ok "ok run has a low score reason and merge rows for the reference shape" "jq -e '(.reports.scores.data.lowScoreReasons | length) > 0 and (.reports.mergedPullRequests.data.byDay | length) == 8 and (.reports.mergedPullRequests.data.byRepository | length) > 0 and (.reports.workers.data.byStage | length) > 0' '$T/log/run-ok.json' >/dev/null 2>&1"
 
+mkdir -p "$T/missing/state/reports"
+jq -n --arg at "$STATE_AT" '{
+  schemaVersion:1, lastDailyDay:null,
+  refresh:{startedAt:$at, finishedAt:$at, trigger:"request", outcome:"ok"},
+  reports:{
+    tokens:{attemptAt:null, outcome:null, problem:null, good:null},
+    conversationSize:{attemptAt:null, outcome:null, problem:null, good:null},
+    mergeTimes:{repositories:[{project:"Acme Storefront", repository:"storefront", attemptAt:null, outcome:null, problem:null, good:null}]}
+  }
+}' > "$T/missing/state/reports/state.json"
 run_fx nodata "$T/missing" "$T/missing/factory.jsonl" "$T/missing/scores.jsonl"
 ok "missing-source run exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/run-nodata.err' ]"
 ok "missing-source run gives no-data with null data for every report" "jq -e '.reports | to_entries | length == 3 and all(.[]; .value.state == \"no-data\" and .value.data == null and (.value.message | type) == \"string\")' '$T/log/run-nodata.json' >/dev/null 2>&1"
 
 mkdir -p "$T/unavail/logs/factory.jsonl" "$T/unavail/logs/scores.jsonl"
 jq -n '{repositories: {}}' > "$T/unavail/intake-policy.json"
+mkdir -p "$T/unavail/state/reports"
+jq -n --arg at "$STATE_AT" '{
+  schemaVersion:1, lastDailyDay:null,
+  refresh:{startedAt:$at, finishedAt:$at, trigger:"request", outcome:"failed"},
+  reports:{
+    tokens:{attemptAt:$at, outcome:"failed", problem:"report failed", good:null},
+    conversationSize:{attemptAt:$at, outcome:"failed", problem:"report failed", good:null},
+    mergeTimes:{repositories:[{project:"Acme Storefront", repository:"storefront", attemptAt:$at, outcome:"failed", problem:"report failed", good:null}]}
+  }
+}' > "$T/unavail/state/reports/state.json"
 run_fx unavailable "$T/unavail" "$T/unavail/logs/factory.jsonl" "$T/unavail/logs/scores.jsonl"
 ok "unreadable-source run exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/run-unavailable.err' ]"
 ok "unreadable-source run gives unavailable with null data for every report" "jq -e '.reports | to_entries | length == 3 and all(.[]; .value.state == \"unavailable\" and .value.data == null and .value.message == \"report unavailable\")' '$T/log/run-unavailable.json' >/dev/null 2>&1"
@@ -270,7 +347,7 @@ else
 $ref_problems
 EOF
 fi
-ok "nullable path list comes from the field tables in REPORTS-JSON.md" "jq -e 'index(\"reports.workers.message\") != null and index(\"reports.workers.data\") != null and index(\"reports.workers.data.workersPerMergedPullRequest\") != null and index(\"reports.mergedPullRequests.data.byDay[].merged\") != null and index(\"reports.scores.data.lowScoreReasons[].reason\") != null and index(\"schemaVersion\") == null and index(\"reports.workers.state\") == null' '$T/nullable-paths.json' >/dev/null 2>&1"
+ok "nullable path list comes from the field tables in REPORTS-JSON.md" "jq -e 'index(\"reports.workers.message\") != null and index(\"reports.workers.data\") != null and index(\"reports.workers.data.workersPerMergedPullRequest\") != null and index(\"reports.mergedPullRequests.data.byDay[].merged\") != null and index(\"reports.scores.data.lowScoreReasons[].reason\") != null and index(\"slowReports.tokens.message\") != null and index(\"slowReports.tokens.calculatedAt\") != null and index(\"slowReports.tokens.data\") != null and index(\"slowReports.tokens.data.cost.totalUsd\") != null and index(\"slowReports.conversationSize.problem\") != null and index(\"slowReports.conversationSize.data.workers.largest\") != null and index(\"slowReports.mergeTimes.repositories[].period\") != null and index(\"slowReports.mergeTimes.repositories[].data.updatesFromMain.mean\") != null and index(\"history.factory[].tokens\") != null and index(\"history.repositories[].mergeTimes\") != null and index(\"schemaVersion\") == null and index(\"reports.workers.state\") == null' '$T/nullable-paths.json' >/dev/null 2>&1"
 
 jq '.keysets["reports.workers.data"] = [["byStage","extra","merged"],["byStage","merged"]]' "$T/ref-shape.json" > "$T/bad-ref-keys.json"
 bad_ref=$(check_reference "$T/bad-ref-keys.json")
