@@ -15,8 +15,8 @@
 # rubrics are not yet benchmarked.
 #
 # Combine switch: scoring.combineSessions (off by default). When it is true, scope-adherence and test-and-migration-quality go to
-# ONE judge session with ONE copy of the evidence, and each still gets its own stored line and evidence. A missing or invalid
-# score is repeated once in its own session in the same run; a valid score is never repeated. Every other rubric, including
+# ONE judge session with ONE copy of the evidence, and each still gets its own stored line and evidence. A missing, invalid or
+# cut-off score is repeated once in its own session in the same run; a valid score is never repeated. Every other rubric, including
 # review-quality, keeps its own session. Only a JSON true turns it on; absent or any other value means separate sessions.
 #
 # What it does: gathers evidence READ ONLY (cr_view, cr_diff, cr_checks, cr_list_comments, orca linear issue), writes it to a temp dir,
@@ -309,19 +309,26 @@ EOF
   PREP_STATUS=ready; printf '%s\n' "$PREP_STATUS" > "$pd/status"
 }
 
-parse_score() { # LABELS_FILE SCORE_LINE sets PS_SCORER PS_LABEL PS_EVIDENCE PS_SCORE PS_VALID
-  local labels=$1 line=$2 head_part
+parse_score() { # LABELS_FILE SCORE_LINE MODE (single or combined); sets PS_SCORER PS_LABEL PS_EVIDENCE PS_SCORE PS_VALID
+  local labels=$1 line=$2 mode=${3:-single} head_part
   PS_SCORER=""; PS_LABEL=""; PS_EVIDENCE=""; PS_SCORE=""; PS_VALID=0
   PS_SCORER=$(printf '%s\n' "$line" | jq -r '.scorer // empty' 2>/dev/null)
   PS_LABEL=$(printf '%s\n' "$line" | jq -r '.label // empty' 2>/dev/null)
   PS_EVIDENCE=$(printf '%s\n' "$line" | jq -r '.evidence // empty' 2>/dev/null)
-  if [ -z "$PS_LABEL" ]; then   # not valid JSON (cut off or stray quotes): take fields by pattern
-    # Cut at the evidence key first so quoted text inside the evidence cannot be mistaken for a later scorer or label.
-    head_part=$(printf '%s\n' "$line" | sed 's/"evidence"[[:space:]]*:.*//')
-    PS_SCORER=$(printf '%s\n' "$head_part" | sed -n 's/.*"scorer"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-    PS_LABEL=$(printf '%s\n' "$head_part" | sed -n 's/.*"label"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p')
+  if [ -z "$PS_LABEL" ] && [ "$mode" = single ]; then   # not valid JSON (cut off or stray quotes): take fields by pattern as on main
+    PS_LABEL=$(printf '%s\n' "$line" | sed -n 's/^{[[:space:]]*"label"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p')
     PS_EVIDENCE=$(printf '%s\n' "$line" | sed -n 's/.*"evidence"[[:space:]]*:[[:space:]]*"\(.*\)$/\1/p' | sed 's/"[[:space:]]*}[[:space:]]*$//')
     [ -n "$PS_EVIDENCE" ] && PS_EVIDENCE="$PS_EVIDENCE (recovered from malformed JSON)"
+  elif [ -z "$PS_LABEL" ]; then   # combined line not valid JSON (stray quotes): recover scorer, label and evidence by pattern
+    # A truncated line is invalid so the missing score is repeated, never stored as a recovered score.
+    if printf '%s\n' "$line" | grep -q '"[[:space:]]*}[[:space:]]*$'; then
+      # Cut at the evidence key first so quoted text inside the evidence cannot be mistaken for a later scorer or label.
+      head_part=$(printf '%s\n' "$line" | sed 's/"evidence"[[:space:]]*:.*//')
+      PS_SCORER=$(printf '%s\n' "$head_part" | sed -n 's/.*"scorer"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+      PS_LABEL=$(printf '%s\n' "$head_part" | sed -n 's/.*"label"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p')
+      PS_EVIDENCE=$(printf '%s\n' "$line" | sed -n 's/.*"evidence"[[:space:]]*:[[:space:]]*"\(.*\)$/\1/p' | sed 's/"[[:space:]]*}[[:space:]]*$//')
+      [ -n "$PS_EVIDENCE" ] && PS_EVIDENCE="$PS_EVIDENCE (recovered from malformed JSON)"
+    fi
   fi
   PS_EVIDENCE=$(printf '%s\n' "$PS_EVIDENCE" | sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g')
   PS_SCORE=$(awk -v l="$PS_LABEL" '$1==l{print $2}' "$labels")
@@ -333,9 +340,10 @@ combined_result_for() { # SLUG TRANSCRIPT sets CR_LABEL CR_EVIDENCE CR_SCORE CR_
   CR_LABEL=""; CR_EVIDENCE=""; CR_SCORE=""; CR_VALID=0
   while IFS= read -r raw; do
     case "$raw" in SCORE_JSON:*) ;; *) continue;; esac
+    [ "$CR_VALID" = 1 ] && continue   # keep the first valid result; a later duplicate line never discards it
     line=${raw#SCORE_JSON:}
     line=$(printf '%s\n' "$line" | sed 's/^[[:space:]]*//')
-    parse_score "$labels" "$line"
+    parse_score "$labels" "$line" combined
     [ "$PS_SCORER" = "$slug" ] || continue
     CR_LABEL=$PS_LABEL; CR_EVIDENCE=$PS_EVIDENCE; CR_SCORE=$PS_SCORE; CR_VALID=$PS_VALID
   done <<EOF
@@ -351,16 +359,17 @@ store_score() { # SLUG TGT JUDGE JUDGE_FAMILY DISP LABEL SCORE EVIDENCE
   tail -1 "$SCORES"
 }
 
-run_judge() { # SPEC JUDGE WANTED_SLUGS; sets RJ_TXT RJ_DISP RJ_STATE
-  local spec=$1 j=$2 wanted=$3 out disp c start end txt st single=1 all now first_seen=0 w
-  case "$wanted" in *' '*) single=0;; esac
+run_judge() { # SPEC JUDGE MODE SLUG...; sets RJ_TXT RJ_DISP RJ_STATE
+  local spec=$1 j=$2 mode=$3 out disp c start end txt st single=1 all now first_seen=0 w
+  shift 3
+  case "$mode" in combined) single=0;; esac
   "$SF/bin/lock.sh" refresh "$LOCK_NAME" "$LOCK_OWNER" >/dev/null 2>&1 || true
   out=$(orca orchestration worker-start --worktree "path:$JW" --agent opencode --model "$j" --spec-file "$spec" --json 2>&1)
   disp=$(echo "$out" | jq -r '.result.dispatchId // empty' 2>/dev/null)
   if [ -z "$disp" ]; then echo "$out" | head -3; return 1; fi
   c=$(echo "$out" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
   log_worker "$K" "score" "$j" "$disp" "$c"
-  echo "$wanted: judge $j started, dispatch $disp"
+  echo "$*: judge $j started, dispatch $disp"
   # The judge may end its turn without sending worker_done (it only has to print the SCORE_JSON line), so done means: the last
   # assistant text contains a SCORE_JSON line (it can come before a final worker_done message), or the worker reached a terminal state, or 25 minutes passed.
   start=$(now_epoch); end=$(( start + 1500 )); txt=""; st=""
@@ -371,7 +380,7 @@ run_judge() { # SPEC JUDGE WANTED_SLUGS; sets RJ_TXT RJ_DISP RJ_STATE
       if printf '%s\n' "$txt" | grep -q '^SCORE_JSON:'; then break; fi
     else
       all=1
-      for w in $wanted; do
+      for w in "$@"; do
         combined_result_for "$w" "$txt"
         if [ "$CR_VALID" != 1 ]; then all=0; fi
       done
@@ -395,9 +404,9 @@ run_single() { # SLUG
   tgt=$(prep_get "$slug" tgt); tgtrole=$(prep_get "$slug" tgtrole); judge=$(prep_get "$slug" judge); jf=$(prep_get "$slug" jf)
   spec="$D/spec-$slug.md"
   if [ "$JWFAIL" = 1 ] || [ -z "$JW" ]; then score_fail "$slug" "judge worktree create failed for $slug"; return 0; fi
-  if ! run_judge "$spec" "$judge" "$slug"; then score_fail "$slug" "judge start failed for $slug"; return 0; fi
+  if ! run_judge "$spec" "$judge" single "$slug"; then score_fail "$slug" "judge start failed for $slug"; return 0; fi
   line=$(printf '%s\n' "$RJ_TXT" | grep '^SCORE_JSON:' | tail -1 | sed 's/^SCORE_JSON:[[:space:]]*//')
-  parse_score "$pd/labels" "$line"
+  parse_score "$pd/labels" "$line" single
   lab=$PS_LABEL; ev=$PS_EVIDENCE; score=$PS_SCORE
   if [ -z "$lab" ] || [ -z "$score" ] || [ -z "$ev" ]; then
     lab="invalid"; score="null"; ev="judge output missing a valid SCORE_JSON line (state $RJ_STATE)"
@@ -448,7 +457,7 @@ No em dashes anywhere.
 EOF
   if [ "$JWFAIL" = 1 ] || [ -z "$JW" ]; then start_ok=0; fi
   if [ "$start_ok" = 1 ]; then
-    if ! run_judge "$spec" "$judge" "$s1 $s2"; then start_ok=0; fi
+    if ! run_judge "$spec" "$judge" combined "$s1" "$s2"; then start_ok=0; fi
   fi
   if [ "$start_ok" = 0 ]; then
     repeat_single "$s1"
@@ -468,22 +477,22 @@ EOF
 }
 
 # ---- scorer list and runs ----
-SLUGS=""
+SLUGS=()
 for SF_DIR in "$SC"/*/; do
   SLUG=$(basename "$SF_DIR")
   [ -n "$ONLY" ] && [ "$ONLY" != "$SLUG" ] && continue
   [ -f "$SF_DIR/scorer.md" ] || continue
   if [ -n "$TRIAL" ]; then is_eligible "$SLUG" || continue; fi
-  SLUGS="${SLUGS:+$SLUGS }$SLUG"
+  SLUGS+=("$SLUG")
 done
 
 if [ "$COMBINE" != 1 ]; then
-  for SLUG in $SLUGS; do
+  for SLUG in "${SLUGS[@]}"; do
     prepare_scorer "$SLUG"
     if [ "$PREP_STATUS" = ready ]; then run_single "$SLUG"; fi
   done
 else
-  for SLUG in $SLUGS; do prepare_scorer "$SLUG"; done
+  for SLUG in "${SLUGS[@]}"; do prepare_scorer "$SLUG"; done
   COMBINED=0
   if prep_planned scope-adherence && prep_planned test-and-migration-quality; then
     t1=$(prep_get scope-adherence tgt); t2=$(prep_get test-and-migration-quality tgt)
@@ -495,7 +504,7 @@ else
   fi
   if [ "$DRY" != 1 ]; then
     ran_combined=0
-    for SLUG in $SLUGS; do
+    for SLUG in "${SLUGS[@]}"; do
       [ "$(prep_status "$SLUG")" = ready ] || continue
       if [ "$COMBINED" = 1 ] && is_eligible "$SLUG"; then
         [ "$ran_combined" = 1 ] && continue

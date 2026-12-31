@@ -206,6 +206,25 @@ worker_reply 2 'SCORE_JSON: {"label":"good","evidence":"test evidence beside mal
 ok "switch off malformed: the first label and score win over quoted text inside evidence" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .label==\"weak\" and .score==0.33 and (.evidence|contains(\"recovered from malformed JSON\")))]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .label==\"good\" and .score==0.67)]|length==1' '$SF/logs/scores.jsonl' >/dev/null"
 ok "switch off malformed run makes no forge or ticket write call" "no_forge_writes"
 
+echo "--- switch off: malformed reply with another key before label stays invalid as on main"
+set_policy '.scoring={enabled:false,combineSessions:false} | .forbiddenProviders=[]'
+seq_start_claim; clear_run_state
+worker_reply 1 'SCORE_JSON: {"note":"x","label":"good","evidence":"has "stray" quote"}'
+worker_reply 2 'SCORE_JSON: {"label":"good","evidence":"test evidence beside label-not-first."}'
+"$SF/bin/score-pr.sh" 5 > "$T/out" 2> "$T/err"; rc=$?
+ok "switch off malformed: a key before label keeps the reply invalid without a repeat" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .label==\"invalid\" and .score==null)]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .label==\"good\" and .score==0.67)]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es 'map(select(.event==\"score_failed\" and .scorer==\"scope-adherence\"))|length==1' '$SF/logs/factory.jsonl' >/dev/null && ! grep -q 'repeating' '$T/out'"
+ok "switch off label-not-first run makes no forge or ticket write call" "no_forge_writes"
+
+echo "--- switch off: a scorer folder name with a space stays one slug"
+set_policy '.scoring={enabled:false,combineSessions:false} | .forbiddenProviders=[]'
+seq_start_claim; clear_run_state
+cp -R "$SF/scorers/scope-adherence" "$SF/scorers/code quality"
+worker_reply 1 'SCORE_JSON: {"label":"good","evidence":"space slug scored as one session."}'
+"$SF/bin/score-pr.sh" 5 --only "code quality" > "$T/out" 2> "$T/err"; rc=$?
+ok "a scorer folder with a space starts one session with its own rubric and stores a valid score" "[ $rc = 0 ] && [ \"\$(worker_starts)\" = 1 ] && grep -q '(scorer: code quality)' '$STUB_WORKERS/spec-1.md' && grep -q '# Rubric: scope adherence' '$STUB_WORKERS/spec-1.md' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -es '[.[]|select(.scorer==\"code quality\" and .label==\"good\" and .score==0.67 and .evidence==\"space slug scored as one session.\")]|length==1' '$SF/logs/scores.jsonl' >/dev/null"
+ok "space slug run makes no forge or ticket write call" "no_forge_writes"
+rm -rf "$SF/scorers/code quality"
+
 echo "--- switch on: one combined session for both, two stored lines share its dispatch"
 set_policy '.scoring={enabled:false,combineSessions:true} | .forbiddenProviders=[]'
 seq_start_claim; clear_run_state
@@ -225,6 +244,25 @@ SCORE_JSON: {"scorer":"test-and-migration-quality","label":"good","evidence":"te
 "$SF/bin/score-pr.sh" 5 > "$T/out" 2> "$T/err"; rc=$?
 ok "combined malformed: quoted fields inside evidence do not change the scorer or label" "[ $rc = 0 ] && [ \"\$(worker_starts)\" = 1 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .label==\"weak\" and .score==0.33 and (.evidence|contains(\"recovered from malformed JSON\")))]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .label==\"good\" and .score==0.67)]|length==1' '$SF/logs/scores.jsonl' >/dev/null && ! grep -q 'repeating' '$T/out'"
 ok "combined malformed run makes no forge or ticket write call" "no_forge_writes"
+
+echo "--- switch on: a combined reply cut off inside the second evidence is repeated"
+clear_run_state
+worker_reply 1 'SCORE_JSON: {"scorer":"scope-adherence","label":"good","evidence":"scope valid before cut off."}
+SCORE_JSON: {"scorer":"test-and-migration-quality","label":"good","evidence":"The diff ad'
+worker_reply 2 'SCORE_JSON: {"label":"good","evidence":"test repeated after cut off."}'
+"$SF/bin/score-pr.sh" 5 > "$T/out" 2> "$T/err"; rc=$?
+ok "combined cut off: only the cut-off score is repeated once in its own session" "[ $rc = 0 ] && [ \"\$(worker_starts)\" = 2 ] && grep -q 'repeating test-and-migration-quality in its own session for PR 5' '$T/out' && ! grep -q 'repeating scope-adherence' '$T/out' && grep -q '^<rubric>$' '$STUB_WORKERS/spec-2.md' && grep -q '(scorer: test-and-migration-quality)' '$STUB_WORKERS/spec-2.md'"
+ok "combined cut off: the good score stays and the repeat fills the other with no failure record" "[ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .dispatch==\"d1\" and .label==\"good\" and .evidence==\"scope valid before cut off.\")]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .dispatch==\"d2\" and .label==\"good\" and .evidence==\"test repeated after cut off.\")]|length==1' '$SF/logs/scores.jsonl' >/dev/null && ! grep -q '\"invalid\"' '$SF/logs/scores.jsonl' && jq -es 'map(select(.event==\"score_failed\" or .event==\"score_trial_failed\"))|length==0' '$SF/logs/factory.jsonl' >/dev/null"
+ok "combined cut off run makes no forge or ticket write call" "no_forge_writes"
+
+echo "--- switch on: a duplicate line for one scorer does not overwrite its first valid score"
+clear_run_state
+worker_reply 1 'SCORE_JSON: {"scorer":"scope-adherence","label":"good","evidence":"first valid scope line."}
+SCORE_JSON: {"scorer":"scope-adherence","label":"good","evidence":"cut off duplicate
+SCORE_JSON: {"scorer":"test-and-migration-quality","label":"good","evidence":"test beside duplicate."}'
+"$SF/bin/score-pr.sh" 5 > "$T/out" 2> "$T/err"; rc=$?
+ok "duplicate line: the first valid score is kept and no repeat starts" "[ $rc = 0 ] && [ \"\$(worker_starts)\" = 1 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es '[.[]|select(.scorer==\"scope-adherence\" and .dispatch==\"d1\" and .label==\"good\" and .evidence==\"first valid scope line.\")]|length==1' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"test-and-migration-quality\" and .dispatch==\"d1\" and .label==\"good\" and .evidence==\"test beside duplicate.\")]|length==1' '$SF/logs/scores.jsonl' >/dev/null && ! grep -q 'repeating' '$T/out'"
+ok "duplicate line run makes no forge or ticket write call" "no_forge_writes"
 
 echo "--- switch on: results in reverse order still go to the right score"
 clear_run_state
