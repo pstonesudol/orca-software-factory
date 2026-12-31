@@ -73,6 +73,8 @@ A finished blocker (type `completed`, `canceled` or `duplicate`, or name `Done`,
 An unknown project name in Linear is confirmed against one shared `orca linear project list --json` read and fails the list when absent.
 A failed or incomplete read for any project answers `linear-unreadable` with `tickets: null` and names every failed project in `failedProjects`; it never prints a partial ticket list.
 All pages are read; a missing or repeated cursor, `partial: true`, non-empty `workspaceErrors`, `truncated: true` without a next page, or more than 100 pages fails the read.
+A failed local assembly step answers `local-error` with `tickets: null`, exit 6, and never a short or empty ticket list.
+The ticket array is passed to `jq` on standard input, so its size is not limited by the maximum command-line argument length.
 
 ## `release` output
 
@@ -158,7 +160,7 @@ Signals are also ignored while an answer is written and during exit cleanup.
 | 2 | `bad-arguments` |
 | 3 | `policy-unreadable`, `projects-unreadable`, `claim-unreadable` |
 | 4 | `update-running`, `agent-session`, `switch-off`, `unknown-project`, `finished`, `idea`, `needs-human`, `not-owner-ticket`, `already-started` |
-| 6 | `linear-unreadable`, `ticket-unreadable`, `release-failed` |
+| 6 | `linear-unreadable`, `local-error`, `ticket-unreadable`, `release-failed` |
 | 7 | `partly-released`, `unconfirmed` |
 | 129 | `interrupted` |
 | 130 | `interrupted` |
@@ -180,6 +182,7 @@ Signals are also ignored while an answer is written and during exit cleanup.
 - `already-started`: the ticket has an active claim, or has `agent-ready` and is of type `started`.
 - `claim-unreadable`: the claim file exists but cannot be read or is not valid JSON.
 - `linear-unreadable`: a Linear list, project list or owner list read failed or was incomplete.
+- `local-error`: a local step while assembling the list failed, so no ticket list is returned.
 - `already-released`: the ticket already satisfies the release conditions; nothing was written.
 - `released`: the ticket is released.
 - `partly-released`: some release steps hold and the ticket changed; running the command again is safe.

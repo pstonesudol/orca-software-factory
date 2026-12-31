@@ -6,7 +6,7 @@
 # state when needed. The answer is one JSON object on stdout; free text goes to stderr.
 # See docs/OWNER-RELEASE-JSON.md.
 # Exit codes: 0 success, 2 bad arguments, 3 unreadable policy, projects or claim,
-# 4 refused or update-running, 6 Linear unreadable or nothing changed,
+# 4 refused or update-running, 6 Linear unreadable, local error or nothing changed,
 # 7 partly done or unconfirmed, 129, 130, 143 interrupted by HUP, INT or TERM.
 # shellcheck disable=SC2034 # read by bin/lib.sh when sourced
 FACTORY_DEFER_PROJECT=1
@@ -43,13 +43,18 @@ EOF
 
 emit_list() { # EXIT OK CODE MESSAGE RELEASE_ENABLED BLOCKERS_COMPLETE FAILED_JSON TICKETS_JSON
   trap '' TERM INT HUP
-  local ec=$1 ok=$2 code=$3 msg=$4 rel=${5:-false} bc=${6:-false} failed=${7:-[]} tickets=${8:-null}
-  jq -nc --arg code "$code" --arg msg "$msg" --arg now "$(date -u +%FT%TZ)" \
-    --argjson ok "$ok" --argjson rel "$rel" --argjson bc "$bc" \
-    --argjson failed "$failed" --argjson tickets "$tickets" '
-    {schemaVersion:1,ok:$ok,code:$code,message:$msg,generatedAt:$now,
-     releaseEnabled:$rel,blockersComplete:$bc,failedProjects:$failed,tickets:$tickets}
-  ' >&3
+  local ec=$1 ok=$2 code=$3 msg=$4 rel=${5:-false} bc=${6:-false} failed=${7:-[]} tickets=${8:-null} now
+  now=$(date -u +%FT%TZ)
+  if ! printf '%s\n%s\n' "$failed" "$tickets" | jq -sc --arg code "$code" --arg msg "$msg" --arg now "$now" \
+    --argjson ok "$ok" --argjson rel "$rel" --argjson bc "$bc" '
+    .[0] as $failed | .[1] as $tickets
+    | {schemaVersion:1,ok:$ok,code:$code,message:$msg,generatedAt:$now,
+       releaseEnabled:$rel,blockersComplete:$bc,failedProjects:$failed,tickets:$tickets}
+  ' >&3; then
+    printf '{"schemaVersion":1,"ok":false,"code":"local-error","message":"The answer could not be encoded.","generatedAt":"%s","releaseEnabled":%s,"blockersComplete":false,"failedProjects":[],"tickets":null}\n' "$now" "$rel" >&3
+    printf '%s\n' "The answer could not be encoded." >&4
+    exit 6
+  fi
   printf '%s\n' "$msg" >&4
   exit "$ec"
 }
@@ -531,6 +536,10 @@ claim_questions_json() { # PROJECT KEY
   fi
 }
 
+list_local_error() {
+  emit_list 6 false local-error "The ticket list could not be assembled because a local step failed." "$RELEASE_ENABLED_JSON" false '[]' null
+}
+
 run_list() {
   local p team tmp key line failed_json failed_names tickets_json blockers_json
   local blockers_complete=1 deadline total idx now remaining call_timeout
@@ -545,21 +554,21 @@ run_list() {
     [ -n "$p" ] || continue
     team=$(team_for_project "$p")
     if [ -z "$team" ]; then
-      printf '%s\n' "$p" >> "$WORK/failed.txt"
+      printf '%s\n' "$p" >> "$WORK/failed.txt" || list_local_error
       continue
     fi
     tmp="$WORK/project-$RANDOM.ndjson"
     if ! fetch_project_issues "$team" "$p" "$tmp"; then
-      printf '%s\n' "$p" >> "$WORK/failed.txt"
+      printf '%s\n' "$p" >> "$WORK/failed.txt" || list_local_error
       continue
     fi
-    if [ "$FETCH_COUNT" = 0 ]; then printf '%s\n' "$p" >> "$WORK/empty.txt"; fi
+    if [ "$FETCH_COUNT" = 0 ]; then printf '%s\n' "$p" >> "$WORK/empty.txt" || list_local_error; fi
     while IFS= read -r line; do
       [ -n "$line" ] || continue
-      key=$(printf '%s' "$line" | jq -r '.key')
+      if ! key=$(printf '%s' "$line" | jq -r '.key' 2>/dev/null) || [ -z "$key" ]; then list_local_error; fi
       if grep -Fxq -- "$key" "$WORK/seen_keys.txt"; then continue; fi
-      printf '%s\n' "$key" >> "$WORK/seen_keys.txt"
-      printf '%s' "$line" | jq -c --arg p "$p" '. + {project: $p}' >> "$WORK/raw.ndjson"
+      printf '%s\n' "$key" >> "$WORK/seen_keys.txt" || list_local_error
+      if ! printf '%s' "$line" | jq -c --arg p "$p" '. + {project: $p}' >> "$WORK/raw.ndjson" 2>/dev/null; then list_local_error; fi
     done < "$tmp"
     rm -f "$tmp"
   done <<< "$PROJECTS"
@@ -568,20 +577,20 @@ run_list() {
     if fetch_project_list "$WORK/project-names.txt"; then
       while IFS= read -r p; do
         [ -n "$p" ] || continue
-        if ! grep -Fxq -- "$p" "$WORK/project-names.txt"; then printf '%s\n' "$p" >> "$WORK/failed.txt"; fi
+        if ! grep -Fxq -- "$p" "$WORK/project-names.txt"; then printf '%s\n' "$p" >> "$WORK/failed.txt" || list_local_error; fi
       done < "$WORK/empty.txt"
     else
-      cat "$WORK/empty.txt" >> "$WORK/failed.txt"
+      cat "$WORK/empty.txt" >> "$WORK/failed.txt" || list_local_error
     fi
   fi
 
   if [ -s "$WORK/failed.txt" ]; then
-    failed_json=$(jq -R -s 'split("\n") | map(select(length > 0)) | unique' "$WORK/failed.txt")
-    failed_names=$(printf '%s' "$failed_json" | jq -r 'join(", ")')
+    if ! failed_json=$(jq -R -s 'split("\n") | map(select(length > 0)) | unique' "$WORK/failed.txt" 2>/dev/null); then list_local_error; fi
+    if ! failed_names=$(printf '%s' "$failed_json" | jq -r 'join(", ")' 2>/dev/null); then list_local_error; fi
     emit_list 6 false linear-unreadable "The Linear ticket list could not be read for: $failed_names." "$RELEASE_ENABLED_JSON" false "$failed_json" null
   fi
 
-  jq -c --arg agent "agent-ready" --arg idea "$IDEA_LABEL" --arg sr "$SPEC_READY_LABEL" '
+  if ! jq -c --arg agent "agent-ready" --arg idea "$IDEA_LABEL" --arg sr "$SPEC_READY_LABEL" '
     def finished:
       (.stateType == "completed" or .stateType == "canceled" or .stateType == "cancelled" or .stateType == "duplicate")
       or ((.stateName | ascii_downcase) == "done" or (.stateName | ascii_downcase) == "canceled"
@@ -590,21 +599,21 @@ run_list() {
       and (.labels | index($agent) == null)
       and (.labels | index($idea) == null)
       and (.labels | index($sr) == null))
-  ' "$WORK/raw.ndjson" > "$WORK/candidates.ndjson" 2>/dev/null || : > "$WORK/candidates.ndjson"
-  jq -r '[.key, .stateName, .stateType] | @tsv' "$WORK/raw.ndjson" > "$WORK/state-map.tsv" 2>/dev/null || : > "$WORK/state-map.tsv"
-  : > "$WORK/order.txt"
+  ' "$WORK/raw.ndjson" > "$WORK/candidates.ndjson" 2>/dev/null; then list_local_error; fi
+  if ! jq -r '[.key, .stateName, .stateType] | @tsv' "$WORK/raw.ndjson" > "$WORK/state-map.tsv" 2>/dev/null; then list_local_error; fi
+  : > "$WORK/order.txt" || list_local_error
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    key=$(printf '%s' "$line" | jq -r '.key')
-    printf '%s\n' "$key" >> "$WORK/order.txt"
-    printf '%s' "$line" | jq -c '
+    if ! key=$(printf '%s' "$line" | jq -r '.key' 2>/dev/null) || [ -z "$key" ]; then list_local_error; fi
+    printf '%s\n' "$key" >> "$WORK/order.txt" || list_local_error
+    if ! printf '%s' "$line" | jq -c '
       {key:.key, title:.title, url:.url, project:.project, state:.stateName,
        needsHuman:(.labels | index("needs-human") != null),
        blockers:null, questions:[], questionsNote:null, releasable:true}
-    ' > "$WORK/ticket_$key.json"
+    ' > "$WORK/ticket_$key.json" 2>/dev/null; then list_local_error; fi
   done < "$WORK/candidates.ndjson"
 
-  : > "$WORK/blocker_cache.tsv"
+  : > "$WORK/blocker_cache.tsv" || list_local_error
   deadline=$(( $(date +%s) + LIST_DEADLINE ))
   total=$(wc -l < "$WORK/order.txt" | tr -d ' ')
   idx=0
@@ -645,7 +654,7 @@ run_list() {
         continue
       fi
       rows=$(blockers < "$WORK/rel_$key.out" 2>/dev/null) || { blockers_complete=0; continue; }
-      : > "$WORK/blk_$key.ndjson"
+      : > "$WORK/blk_$key.ndjson" || list_local_error
       ticket_ok=1
       rel_rows=$(printf '%s' "$rows" | jq -r '.[] | [.key, (.state // ""), (.stateType // "")] | @tsv' 2>/dev/null) || { blockers_complete=0; continue; }
       while IFS=$'\t' read -r bkey bstate btype; do
@@ -696,9 +705,9 @@ run_list() {
             fi
             if [ -n "$lookup" ]; then
               IFS=$'\t' read -r bstate btype <<< "$lookup" || true
-              printf '%s\t%s\t%s\n' "$bkey" "$bstate" "$btype" >> "$WORK/blocker_cache.tsv"
+              printf '%s\t%s\t%s\n' "$bkey" "$bstate" "$btype" >> "$WORK/blocker_cache.tsv" || list_local_error
             else
-              printf '%s\t!ERR\n' "$bkey" >> "$WORK/blocker_cache.tsv"
+              printf '%s\t!ERR\n' "$bkey" >> "$WORK/blocker_cache.tsv" || list_local_error
               ticket_ok=0
               break
             fi
@@ -721,8 +730,10 @@ run_list() {
       if [ "$ticket_ok" = 1 ]; then
         bjson=$(jq -sc '.' "$WORK/blk_$key.ndjson" 2>/dev/null) || bjson=""
         if [ -n "$bjson" ]; then
-          jq --argjson b "$bjson" '.blockers = $b' "$WORK/ticket_$key.json" > "$WORK/ticket_$key.tmp" \
-            && mv "$WORK/ticket_$key.tmp" "$WORK/ticket_$key.json"
+          if ! jq --argjson b "$bjson" '.blockers = $b' "$WORK/ticket_$key.json" > "$WORK/ticket_$key.tmp" 2>/dev/null \
+            || ! mv "$WORK/ticket_$key.tmp" "$WORK/ticket_$key.json"; then
+            blockers_complete=0
+          fi
         else
           blockers_complete=0
         fi
@@ -734,28 +745,34 @@ run_list() {
 
   while IFS= read -r key; do
     [ -n "$key" ] || continue
-    needs=$(jq -r '.needsHuman' "$WORK/ticket_$key.json" 2>/dev/null)
+    if ! needs=$(jq -r '.needsHuman' "$WORK/ticket_$key.json" 2>/dev/null); then list_local_error; fi
     if [ "$needs" = true ]; then
-      proj=$(jq -r '.project' "$WORK/ticket_$key.json" 2>/dev/null)
+      if ! proj=$(jq -r '.project' "$WORK/ticket_$key.json" 2>/dev/null); then list_local_error; fi
       qjson=$(claim_questions_json "$proj" "$key")
-      jq --argjson q "$qjson" '
+      if ! jq --argjson q "$qjson" '
         .questions = ($q.questions // [])
         | .questionsNote = ($q.note // null)
         | .releasable = false
-      ' "$WORK/ticket_$key.json" > "$WORK/ticket_$key.tmp" && mv "$WORK/ticket_$key.tmp" "$WORK/ticket_$key.json"
+      ' "$WORK/ticket_$key.json" > "$WORK/ticket_$key.tmp" 2>/dev/null; then list_local_error; fi
+      mv "$WORK/ticket_$key.tmp" "$WORK/ticket_$key.json" || list_local_error
     else
-      jq '.releasable = true' "$WORK/ticket_$key.json" > "$WORK/ticket_$key.tmp" \
-        && mv "$WORK/ticket_$key.tmp" "$WORK/ticket_$key.json"
+      if ! jq '.releasable = true' "$WORK/ticket_$key.json" > "$WORK/ticket_$key.tmp" 2>/dev/null; then list_local_error; fi
+      mv "$WORK/ticket_$key.tmp" "$WORK/ticket_$key.json" || list_local_error
     fi
   done < "$WORK/order.txt"
 
-  : > "$WORK/final.ndjson"
+  : > "$WORK/final.ndjson" || list_local_error
   while IFS= read -r key; do
     [ -n "$key" ] || continue
-    cat "$WORK/ticket_$key.json" >> "$WORK/final.ndjson"
-    printf '\n' >> "$WORK/final.ndjson"
+    [ -f "$WORK/ticket_$key.json" ] || list_local_error
+    cat "$WORK/ticket_$key.json" >> "$WORK/final.ndjson" || list_local_error
+    printf '\n' >> "$WORK/final.ndjson" || list_local_error
   done < "$WORK/order.txt"
-  tickets_json=$(jq -sc '.' "$WORK/final.ndjson" 2>/dev/null) || tickets_json="[]"
+  if ! tickets_json=$(jq -sc '.' "$WORK/final.ndjson" 2>/dev/null); then list_local_error; fi
+  case "$tickets_json" in
+    \[*\]) ;;
+    *) list_local_error;;
+  esac
   if [ "$blockers_complete" = 1 ]; then rel_status=true; else rel_status=false; fi
   emit_list 0 true ok "Listed the unreleased owner tickets." "$RELEASE_ENABLED_JSON" "$rel_status" '[]' "$tickets_json"
 }
