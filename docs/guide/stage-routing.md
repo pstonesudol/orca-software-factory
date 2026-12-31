@@ -4,7 +4,9 @@
 
 `stageRouting.codeReviewer` is `worker` (default) or `bot`.
 In bot mode `bin/review-stage.sh` messages the Code Reviewer bot, which replies with a verdict, the head it reviewed and the model it ran on; Factory Lead rejects a reply for another head, without a verdict, or from a model outside `models.code-reviewer` (for a late reply while the fallback worker is still live it ignores the reply instead so no second worker starts), and otherwise posts the PR comment itself.
-No reply within `stageRouting.botReplyTimeoutMinutes` (3 to 30, default 10) falls back to the worker route.
+The request tells the bot to do the review in that chat and not start a worker.
+A bot chat that is still working past `stageRouting.botReplyTimeoutMinutes` (3 to 30, default 10) keeps waiting up to `limits.workerHardCapMinutes` (default 180), while a stopped or silent chat falls back to the worker route.
+At the hard limit the worker route starts even when the chat is still working.
 A late reply for the current head that arrives while the fallback worker reviewer is still live is accepted: the worker is stopped and the verdict is posted as usual, and if the stop fails it is accepted only when a successful worker-show reports the worker settled (otherwise BUSY exit 5).
 A late reply is ignored once the worker review has been posted for the current head, when an invalid late reply arrives while the fallback worker is still live, or when no review worker is live.
 A new start clears the previous reply state and `reviewPostedHead` so an explicit new bot review for the same head is not ignored as already posted; starting a review worker with `bin/run.sh <KEY> review` clears `reviewPostedHead` and `reviewPostedAt` too so a re-review of the same head is posted and recorded instead of ignored.
