@@ -6,7 +6,7 @@ This document defines the output of `bin/reports.sh show --json --days 7|30`, th
 
 `bin/reports.sh show --json --days 7` and `bin/reports.sh show --json --days 30` print one JSON object that carries three reports: workers, merged pull requests and quality scores.
 
-The command is read only. It calls `bin/worker-report.sh --json --no-usage --days N` once and `bin/score-summary.sh --json --days N` once, each with a four second limit. It does not calculate the same numbers a second time, writes no file and no temporary directory, and makes no network, git, forge or Orca call. It does not source `bin/lib.sh` and does not add itself to `state/running`.
+The command is read only. It calls `bin/worker-report.sh --json --no-usage --days N` once and `bin/score-summary.sh --json --days N` once out of one shared 9 second budget, with up to 6.5 seconds for the worker report and up to four seconds for the score report. It does not calculate the same numbers a second time, writes no file and no temporary directory, and makes no network, git, forge or Orca call. It does not source `bin/lib.sh` and does not add itself to `state/running`.
 
 The command accepts `show` first, then `--json` and `--days 7|30` once each in either order. Any other argument, a repeated flag, a missing value or a period other than `7` or `30` exits `2` with a message on stderr and nothing on stdout. It exits `0` whenever an answer is printed, even when every report failed. It exits `1` with nothing on stdout when `jq` is missing or the answer cannot be built.
 
@@ -217,7 +217,7 @@ The counts are renamed from `score-summary.sh`; `reports.sh` calculates none of 
 
 ## Limits, cleaning and privacy
 
-Each report's `data` is limited to 300000 bytes; a larger report becomes `unavailable` with `data: null`. Lists are never cut to save size, because their sums must still match. The command keeps an 8 second budget across both scripts, report cleaning and final assembly. Each script is limited to four seconds, a timeout kills the whole process group, and cleaning or assembly that runs past the remaining budget makes the affected report `unavailable`; if assembly itself cannot finish, the command exits 1 with a message on stderr. `worker-report.sh` is called with `--no-usage`, so token use is not read.
+Each report's `data` is limited to 300000 bytes; a larger report becomes `unavailable` with `data: null`. Lists are never cut to save size, because their sums must still match. The command keeps a 9 second budget across both scripts, report cleaning and final assembly. The worker report may use up to 6.5 seconds of that budget, the score report up to four seconds from what remains, a timeout kills the whole process group, and cleaning or assembly that runs past the remaining budget makes the affected report `unavailable`; if assembly itself cannot finish, the command exits 1 with a message on stderr. `worker-report.sh` is called with `--no-usage`, so token use is not read.
 
 Cleaning applies to `reason` and to every name that comes from a log: `stage`, `project`, `judgeModel`, `scorer` and `model`. It runs in this order:
 

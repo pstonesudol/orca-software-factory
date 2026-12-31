@@ -96,7 +96,9 @@ run_limited() { # TIMEOUT SECONDS CMD...
   LIMIT_RC=$?
 }
 
-TOTAL_MS=8000
+TOTAL_MS=9000
+WORKER_MAX_MS=6500
+SCORE_MAX_MS=4000
 START_SECS=$(date +%s 2>/dev/null)
 case "${START_SECS:-}" in ''|*[!0-9]*) START_SECS=0;; esac
 left_ms() {
@@ -268,7 +270,7 @@ WORKER_RC=1
 WORKER_DONE_AT=""
 if [ -z "$WORKER_EARLY" ]; then
   WORKER_DONE_AT=$(date -u +%FT%TZ)
-  W_MS=$(budget_ms 4000 1000)
+  W_MS=$(budget_ms "$WORKER_MAX_MS" 1000)
   if [ "$W_MS" -gt 0 ]; then
     run_limited "$(ms_secs "$W_MS")" bash "$WORKER_SCRIPT" --json --no-usage --days "$DAYS"
     WORKER_OUT=$LIMIT_OUT
@@ -411,7 +413,7 @@ SCORE_RC=1
 SCORE_DONE_AT=""
 if [ -z "$SCORE_EARLY" ]; then
   SCORE_DONE_AT=$(date -u +%FT%TZ)
-  S_MS=$(budget_ms 4000 1000)
+  S_MS=$(budget_ms "$SCORE_MAX_MS" 1000)
   if [ "$S_MS" -gt 0 ]; then
     run_limited "$(ms_secs "$S_MS")" bash "$SCORE_SCRIPT" --json --days "$DAYS"
     SCORE_OUT=$LIMIT_OUT

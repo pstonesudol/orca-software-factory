@@ -204,10 +204,10 @@ ok "a large policy is read through a file binding and still maps projects" "[ $B
 LEGACY=$T/legacy-time.jsonl
 printf '{"time":"zzz-handwritten","project":"Alpha App","issue":"ENG-60","stage":"dev","event":"worker_start"}\n' > "$LEGACY"
 LJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$LEGACY" "$D/bin/worker-report.sh" --json --no-usage --days 7)
-ok "existing fields keep counting any string time at or after the cutoff" "echo '$LJ' | jq -e '.workers_total == 1 and .log_lines == 0 and .log_first_time == null' >/dev/null"
+ok "non-timestamp strings are ignored before the cutoff comparison" "echo '$LJ' | jq -e '.workers_total == 0 and .log_lines == 0 and .log_first_time == null' >/dev/null"
 # shellcheck disable=SC2034 # LT is read inside eval
 LT=$(FACTORY_POLICY="$POL" FACTORY_LOG="$LEGACY" "$D/bin/worker-report.sh" --no-usage)
-ok "text output still counts hand-written string times in existing fields" "printf '%s\n' \"\$LT\" | grep -q '^workers started: 1$'"
+ok "text output also ignores non-timestamp strings" "printf '%s\n' \"\$LT\" | grep -q '^workers started: 0$'"
 
 echo "--- DEV-824: estimated cost, unpriced models, tickets and assumptions"
 c_user_dispatch() { # FILE SESSION TS CWD DISPATCH

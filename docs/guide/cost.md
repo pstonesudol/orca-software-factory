@@ -34,7 +34,7 @@ A failed or timed-out Orca read marks the `orca` source `failed` with message `o
 Without `--remote`, the `linear` and `forge` sources report `not-requested` and no Linear or forge call is made.
 Environment settings are `FACTORY_STATUS_ORCA_TIMEOUT` (default 8 seconds), `FACTORY_STATUS_REMOTE_TIMEOUT` (default 25 seconds), `FACTORY_STATUS_MAX_LINEAR_LOOKUPS` (default 40) and `FACTORY_STATUS_MAX_FORGE_LOOKUPS` (default 20).
 `bin/reports.sh show --json --days 7|30` prints the dashboard reports document defined in `docs/REPORTS-JSON.md`.
-It calls `bin/worker-report.sh --no-usage` and `bin/score-summary.sh` once each with a four second limit, writes nothing and makes no network, forge, Orca or git call.
+It calls `bin/worker-report.sh --no-usage` and `bin/score-summary.sh` once each within one shared 9 second budget, with up to 6.5 seconds for the worker report and up to four seconds for the score report, writes nothing and makes no network, forge, Orca or git call.
 
 ## Memory size
 

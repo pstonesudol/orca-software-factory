@@ -67,7 +67,6 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   def norm_cause: if . == "failed_check" or . == "review_finding" or . == "conflict" or . == "restart" or . == "unknown" then . else "unknown" end;
   def disp_key: (.dispatch // "") | if type == "string" then . else "" end;
   def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
-  def valid_ts: if (type == "string") and test(TS) then . else null end;
   def ts_ok: ((type == "string") and test(TS)) and ((try (fromdateiso8601 | todateiso8601) catch null) != null);
   def day_of: try (fromdateiso8601 | strftime("%Y-%m-%d")) catch null;
   def proj_name: if (type == "string") and length > 0 then . else null end;
@@ -82,11 +81,9 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
     if ($p != null) and (((policy_doc.repositories) // {}) | type) == "object" and (((policy_doc.repositories) // {}) | has($p))
     then (((policy_doc.repositories[$p]) | if type == "object" then . else {} end) | repo_slug(.))
     else null end;
-  [inputs | (fromjson? // empty) | select(type == "object")] as $objs
-  | ([ $objs[] | .time | valid_ts | select(. != null) ] | unique
-     | first(.[] | select((try (fromdateiso8601 | todateiso8601) catch null) != null)) // null) as $log_first
-  | ($objs | map(select((.time | type) == "string" and .time >= $cutoff))) as $all
-  | ($objs | map(select((.time | ts_ok) and .time >= $cutoff))) as $valid
+  [ inputs | (fromjson? // empty) | select(type == "object") | select(.time | ts_ok) ] as $valid_objs
+  | ([ $valid_objs[] | .time ] | min) as $log_first
+  | ($valid_objs | map(select(.time >= $cutoff))) as $all
   | ($all | map(select(.event == "worker_start" and .issue != null))) as $w
   | ($all | map(select(.event == "merged" and .issue != null))) as $m
   | ($m | map(.issue) | unique) as $merged
@@ -144,7 +141,7 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
      cost:{reported_lines:($c | length), total:(if ($c | length) == 0 then null else ($c | map(.cost) | add) end)},
      usage:($usagefile[0] // null),
      log_first_time:$log_first,
-     log_lines:($valid | length),
+     log_lines:($all | length),
      merged_by_day:$merged_by_day,
      merged_by_repository:$merged_by_repository,
      policy_read:$policy_read}') || { echo "worker-report: jq failed" >&2; exit 2; }
