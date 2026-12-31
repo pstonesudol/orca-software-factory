@@ -1267,6 +1267,28 @@ printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
 run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}'
 ok "past the hard limit a fresh botWorkingAt wakes on an unresolved thread" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+# recover.sh --dry decides the live bot wait; the same skip keeps the claim quiet without a recorded botWorkingAt.
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((20 * 60)))"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}'
+ok "a working bot chat at 20 minutes stays quiet on an unresolved thread without botWorkingAt" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((20 * 60)))"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":false,"error":"stub unreadable chats"}'
+ok "an unreadable bot chat at 20 minutes stays quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((200 * 60)))"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":false,"error":"stub unreadable chats"}'
+ok "an unreadable bot chat past the hard limit wakes the health precheck" "[ $rc = 0 ] && grep -q 'dry-run recover WOULD fall back ENG-26' '$T/out' && ! grep -q 'graphql' '$STUB_LOG'"
+
 echo "--- DEV-659: stranded idle workers on a finished ticket wake the health precheck"
 FINISHED_LINEAR='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Canceled"}}}}'
 stranded_claim() {
