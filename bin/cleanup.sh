@@ -142,7 +142,7 @@ workspace_head_unmerged() { # DIR -> sets WH_COUNT, fails when the count cannot 
 # never committed, so an untracked FACTORY_PLAN.md in the workspace root is the one ignored path.
 workspace_dirty_state() { # DIR
   local out
-  out=$(git -C "$1" status --porcelain=v1 --untracked-files=all 2>/dev/null) || return 2
+  out=$(GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain=v1 --untracked-files=all 2>/dev/null) || return 2
   out=$(printf '%s\n' "$out" | grep -vxF '?? FACTORY_PLAN.md')
   [ -z "$out" ] || return 1
   return 0

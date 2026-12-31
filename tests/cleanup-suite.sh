@@ -146,6 +146,8 @@ mkdir -p "$CO"
 git_init_fast "$CO" || exit 2
 git -C "$CO" config user.name Test
 git -C "$CO" config user.email test@example.com
+git -C "$CO" config maintenance.auto false
+git -C "$CO" config gc.auto 0
 mkdir -p "$CO/src"
 printf 'base\n' > "$CO/README.md"
 printf 'original\n' > "$CO/src/mod.txt"
@@ -289,17 +291,26 @@ run_cleanup() { # [ARGS...]
   : > "$STUB_LOG"
   out=$("$CLEANUP" "$@" 2>&1); rc=$?
 }
-snap() {
-  ( cd "$HOME" && find . -print0 | sort -z | while IFS= read -r -d '' p; do
+snap_listing() { # ROOT
+  ( cd "$1" && find . -print0 | sort -z | while IFS= read -r -d '' p; do
       if [ -f "$p" ]; then printf '%s %s\n' "$p" "$($SHA "$p" 2>/dev/null | cut -d' ' -f1)"
       else printf '%s\n' "$p"; fi
-    done ) | $SHA | cut -d' ' -f1
+    done )
 }
-snap_git() { # REPO_DIR -> fingerprint of its .git directory, including objects and FETCH_HEAD
-  ( cd "$1/.git" && find . -print0 | sort -z | while IFS= read -r -d '' p; do
-      if [ -f "$p" ]; then printf '%s %s\n' "$p" "$($SHA "$p" 2>/dev/null | cut -d' ' -f1)"
-      else printf '%s\n' "$p"; fi
-    done ) | $SHA | cut -d' ' -f1
+snap() { snap_listing "$HOME"; }
+snap_git() { snap_listing "$1/.git"; } # REPO_DIR -> listing of its .git directory, including objects and FETCH_HEAD
+
+# snap_diff DESC BEFORE AFTER: exit 0 when identical, else print the differing paths and return 1.
+snap_diff() {
+  local desc=$1
+  if [ "$2" = "$3" ]; then return 0; fi
+  echo "snapshot differs: $desc"
+  diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") \
+    | grep -E '^[<>] ' \
+    | sed -E 's/^[<>] //; s/ [0-9a-f]{64}$//' \
+    | LC_ALL=C sort -u \
+    | sed 's/^/  /'
+  return 1
 }
 make_remote_head() { # BRANCH REF -> bonus commit on top of branch, pushed only to origin, prints the sha
   local branch=$1 ref=$2 maker sha
@@ -321,6 +332,34 @@ make_remote_head() { # BRANCH REF -> bonus commit on top of branch, pushed only 
 echo "--- AC13: setup/init.sh installs bin/cleanup.sh executable"
 ok "setup/init.sh installs bin/cleanup.sh executable at SF" "[ -x '$SF/bin/cleanup.sh' ]"
 ok "bash -n passes on installed and repository cleanup.sh" "bash -n '$SF/bin/cleanup.sh' && bash -n '$D/bin/cleanup.sh'"
+
+echo "--- DEV-844: lock-free status reads and no background git maintenance"
+ok "test-app checkout sets maintenance.auto false and gc.auto 0" "[ \"\$(git -C '$CO' config --get maintenance.auto)\" = false ] && [ \"\$(git -C '$CO' config --get gc.auto)\" = 0 ]"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+sd_out=$(snap_diff "unit" "./same 1111" "./same 1111
+./newdir" 2>&1); sd_rc=$?
+ok "snap_diff prints the differing path when two listings differ" "[ $sd_rc = 1 ] && printf '%s\n' \"\$sd_out\" | grep -q '^  \\./newdir$'"
+reset_fixtures
+make_ws dev-844-locks DEV-844 || exit 2
+set_claim DEV-844 released
+set_pr_list DEV-844 '[]'
+set_ticket DEV-844 "In Progress"
+REAL_GIT=$(command -v git)
+mkdir -p "$T/gitstub-optional-locks"
+cat > "$T/gitstub-optional-locks/git" <<EOS
+#!/bin/bash
+for arg in "\$@"; do
+  if [ "\$arg" = "status" ]; then
+    printf '%s\n' "\${GIT_OPTIONAL_LOCKS-unset}" >> "$T/optional-locks.log"
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOS
+chmod +x "$T/gitstub-optional-locks/git"
+: > "$T/optional-locks.log"
+out=$(PATH="$T/gitstub-optional-locks:$PATH" "$CLEANUP" --dry 2>&1); rc=$?
+rm -rf "$T/gitstub-optional-locks"
+ok "cleanup runs git status with GIT_OPTIONAL_LOCKS=0" "[ -s '$T/optional-locks.log' ] && ! grep -qvx '0' '$T/optional-locks.log'"
 
 echo "--- AC1: merged-done workspace is backed up and removed"
 reset_fixtures
@@ -490,7 +529,7 @@ run_cleanup --dry
 S1=$(snap)
 DRY_OUT=$out; DRY_RC=$rc
 ok "dry run exits 0 and prints removed decisions for workspace and scoring leftovers" "[ $DRY_RC = 0 ] && printf '%s\n' '$DRY_OUT' | grep -q '^removed dev-91-dry (merged-done)$' && printf '%s\n' '$DRY_OUT' | grep -q '^removed score-test-app-91-9191 (scoring)$' && printf '%s\n' '$DRY_OUT' | grep -q '^removed score-91.DryDir (scoring)$'"
-ok "dry run changes no file under HOME" "[ '$S0' = '$S1' ]"
+ok "dry run changes no file under HOME" "snap_diff \"home\" \"\$S0\" \"\$S1\""
 ok "dry run leaves the workspace, scoring folders and backup folder untouched" "[ -d '$WORKSPACES/dev-91-dry' ] && [ -f '$WORKSPACES/dev-91-dry/dry.txt' ] && [ -d '$WORKSPACES/score-test-app-91-9191' ] && [ -d '$SF/tmp/score-91.DryDir' ] && [ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ] && [ ! -s '$SF/logs/factory.jsonl' ]"
 DRY_DEC=$(printf '%s\n' "$DRY_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup
@@ -507,7 +546,7 @@ run_cleanup --pending
 S1=$(snap)
 ok "pending exits 0 for a merged-done workspace" "[ $rc = 0 ] && [ -z '$out' ]"
 ok "pending only reads the forge and makes no write or removal call for a done claim" "[ -s '$STUB_LOG' ] && ! grep -qE '^(orca (worktree|linear (status|comment|label)|orchestration)|gh pr (comment|edit|merge|close))' '$STUB_LOG'"
-ok "pending writes no file" "[ '$S0' = '$S1' ]"
+ok "pending writes no file" "snap_diff \"home\" \"\$S0\" \"\$S1\""
 
 reset_fixtures
 make_detached_ws score-test-app-102-1020 || exit 2
@@ -700,6 +739,8 @@ mkdir -p "$OTHER_CO/src"
 git_init_fast "$OTHER_CO" || exit 2
 git -C "$OTHER_CO" config user.name Test
 git -C "$OTHER_CO" config user.email test@example.com
+git -C "$OTHER_CO" config maintenance.auto false
+git -C "$OTHER_CO" config gc.auto 0
 printf 'other\n' > "$OTHER_CO/README.md"
 printf 'original\n' > "$OTHER_CO/src/mod.txt"
 git -C "$OTHER_CO" add -A
@@ -708,6 +749,7 @@ git init -q --bare "$T/origin-other.git" || exit 2
 git -C "$OTHER_CO" remote add origin "$T/origin-other.git"
 git -C "$OTHER_CO" push -q -u origin main
 env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app TEAM=ENG2 LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$OTHER_CO" CHECKS_RE='^(unit)' "$D/setup/init.sh" add-repo </dev/null >/dev/null 2>&1 || { echo "setup/init.sh add-repo failed" >&2; exit 2; }
+ok "other-app checkout sets maintenance.auto false and gc.auto 0" "[ \"\$(git -C '$OTHER_CO' config --get maintenance.auto)\" = false ] && [ \"\$(git -C '$OTHER_CO' config --get gc.auto)\" = 0 ]"
 reset_two() {
   local d b
   reset_fixtures
@@ -860,11 +902,11 @@ S0=$(snap)
 run_cleanup --dry
 S1=$(snap)
 DRY_OUT=$out; DRY_RC=$rc
-ok "dry run on a squash-merged workspace reports removal and changes nothing under HOME" "[ $DRY_RC = 0 ] && printf '%s\n' '$DRY_OUT' | grep -q '^removed dev-177-dry (merged-done)$' && [ '$S0' = '$S1' ]"
+ok "dry run on a squash-merged workspace reports removal and changes nothing under HOME" "[ $DRY_RC = 0 ] && printf '%s\n' '$DRY_OUT' | grep -q '^removed dev-177-dry (merged-done)$' && snap_diff \"home\" \"\$S0\" \"\$S1\""
 run_cleanup --pending
 PENDING_OUT=$out; PENDING_RC=$rc
 S2=$(snap)
-ok "pending exits 0 with no output for a squash-merged workspace" "[ $PENDING_RC = 0 ] && [ -z '$PENDING_OUT' ] && [ '$S0' = '$S2' ]"
+ok "pending exits 0 with no output for a squash-merged workspace" "[ $PENDING_RC = 0 ] && [ -z '$PENDING_OUT' ] && snap_diff \"home\" \"\$S0\" \"\$S2\""
 DRY_DEC=$(printf '%s\n' "$DRY_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup
 NORM_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
@@ -894,11 +936,11 @@ run_cleanup --dry
 DRY_179_OUT=$out; DRY_179_RC=$rc
 S1=$(snap); G1=$(snap_git "$CO")
 ok "dry run with an ancestor workspace HEAD and a remote-only PR head reports removal" "[ $DRY_179_RC = 0 ] && printf '%s\n' '$DRY_179_OUT' | grep -q '^removed dev-179-remote (merged-done)$' && [ -d '$WORKSPACES/dev-179-remote' ]"
-ok "dry run with a remote-only PR head changes nothing under HOME, in the checkout objects or fetch metadata" "[ '$S0' = '$S1' ] && [ '$G0' = '$G1' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+ok "dry run with a remote-only PR head changes nothing under HOME, in the checkout objects or fetch metadata" "snap_diff \"home\" \"\$S0\" \"\$S1\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G1\" && [ ! -e '$CO/.git/FETCH_HEAD' ]"
 run_cleanup --pending
 PENDING_179_OUT=$out; PENDING_179_RC=$rc
 S2=$(snap); G2=$(snap_git "$CO")
-ok "pending with a remote-only PR head exits 0 and changes nothing under HOME, in the checkout objects or fetch metadata" "[ $PENDING_179_RC = 0 ] && [ -z '$PENDING_179_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+ok "pending with a remote-only PR head exits 0 and changes nothing under HOME, in the checkout objects or fetch metadata" "[ $PENDING_179_RC = 0 ] && [ -z '$PENDING_179_OUT' ] && snap_diff \"home\" \"\$S0\" \"\$S2\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G2\" && [ ! -e '$CO/.git/FETCH_HEAD' ]"
 DRY_179_DEC=$(printf '%s\n' "$DRY_179_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup
 NORM_179_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
@@ -928,11 +970,11 @@ run_cleanup --dry
 DRY_180_OUT=$out; DRY_180_RC=$rc
 S1=$(snap); G1=$(snap_git "$CO")
 ok "dry run keeps a checkout-local core.sshCommand for a remote-only PR head and reports removal" "[ $DRY_180_RC = 0 ] && printf '%s\n' '$DRY_180_OUT' | grep -q '^removed dev-180-ssh (merged-done)$' && [ -d '$WORKSPACES/dev-180-ssh' ]"
-ok "dry run with a checkout-local core.sshCommand changes nothing under HOME or in the checkout" "[ '$S0' = '$S1' ] && [ '$G0' = '$G1' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+ok "dry run with a checkout-local core.sshCommand changes nothing under HOME or in the checkout" "snap_diff \"home\" \"\$S0\" \"\$S1\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G1\" && [ ! -e '$CO/.git/FETCH_HEAD' ]"
 run_cleanup --pending
 PENDING_180_OUT=$out; PENDING_180_RC=$rc
 S2=$(snap); G2=$(snap_git "$CO")
-ok "pending keeps a checkout-local core.sshCommand for a remote-only PR head and exits 0" "[ $PENDING_180_RC = 0 ] && [ -z '$PENDING_180_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+ok "pending keeps a checkout-local core.sshCommand for a remote-only PR head and exits 0" "[ $PENDING_180_RC = 0 ] && [ -z '$PENDING_180_OUT' ] && snap_diff \"home\" \"\$S0\" \"\$S2\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G2\" && [ ! -e '$CO/.git/FETCH_HEAD' ]"
 run_cleanup
 ok "a real run with a checkout-local core.sshCommand still removes the workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-180-ssh (merged-done)$' && [ ! -e '$WORKSPACES/dev-180-ssh' ] && git -C '$CO' cat-file -e '$REMOTE_180^{commit}' 2>/dev/null && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-180"
 git -C "$CO" config --unset core.sshCommand
@@ -1556,10 +1598,10 @@ S0=$(snap); G0=$(snap_git "$CO")
 run_cleanup --dry
 S1=$(snap); G1=$(snap_git "$CO")
 DRY_361_OUT=$out; DRY_361_RC=$rc
-ok "dry run reports released-clean and changes nothing" "[ $DRY_361_RC = 0 ] && printf '%s\n' '$DRY_361_OUT' | grep -q '^removed dev-361-dryrel (released-clean)$' && [ -d '$WORKSPACES/dev-361-dryrel' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+ok "dry run reports released-clean and changes nothing" "[ $DRY_361_RC = 0 ] && printf '%s\n' '$DRY_361_OUT' | grep -q '^removed dev-361-dryrel (released-clean)$' && [ -d '$WORKSPACES/dev-361-dryrel' ] && snap_diff \"home\" \"\$S0\" \"\$S1\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G1\""
 run_cleanup --pending
 PENDING_361_OUT=$out; PENDING_361_RC=$rc; S2=$(snap); G2=$(snap_git "$CO")
-ok "pending exits 0 for released-clean and changes nothing" "[ $PENDING_361_RC = 0 ] && [ -z '$PENDING_361_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ]"
+ok "pending exits 0 for released-clean and changes nothing" "[ $PENDING_361_RC = 0 ] && [ -z '$PENDING_361_OUT' ] && snap_diff \"home\" \"\$S0\" \"\$S2\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G2\""
 DRY_361_DEC=$(printf '%s\n' "$DRY_361_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup
 NORM_361_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
@@ -1580,10 +1622,14 @@ S0=$(snap); G0=$(snap_git "$CO")
 run_cleanup --dry
 S1=$(snap); G1=$(snap_git "$CO")
 DRY_362_OUT=$out; DRY_362_RC=$rc
-ok "dry run reports merged-identical and changes nothing" "[ $DRY_362_RC = 0 ] && printf '%s\n' '$DRY_362_OUT' | grep -q '^removed dev-362-dryid (merged-identical)$' && [ -d '$WORKSPACES/dev-362-dryid' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+ok "dry run reports merged-identical and changes nothing" "[ $DRY_362_RC = 0 ] && printf '%s\n' '$DRY_362_OUT' | grep -q '^removed dev-362-dryid (merged-identical)$' && [ -d '$WORKSPACES/dev-362-dryid' ] && snap_diff \"home\" \"\$S0\" \"\$S1\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G1\""
 run_cleanup --pending
-PENDING_362_OUT=$out; PENDING_362_RC=$rc; S2=$(snap); G2=$(snap_git "$CO")
-ok "pending exits 0 for merged-identical and changes nothing" "[ $PENDING_362_RC = 0 ] && [ -z '$PENDING_362_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ]"
+PENDING_362_OUT=$out; PENDING_362_RC=$rc
+# shellcheck disable=SC2034 # S2 is referenced by the ok/eval assertion below
+S2=$(snap)
+# shellcheck disable=SC2034 # G2 is referenced by the ok/eval assertion below
+G2=$(snap_git "$CO")
+ok "pending exits 0 for merged-identical and changes nothing" "[ $PENDING_362_RC = 0 ] && [ -z '$PENDING_362_OUT' ] && snap_diff \"home\" \"\$S0\" \"\$S2\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G2\""
 DRY_362_DEC=$(printf '%s\n' "$DRY_362_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup
 NORM_362_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
@@ -1598,7 +1644,7 @@ printf 'dirty\n' > "$WORKSPACES/dev-363-heldrel/dirty.txt"
 S0=$(snap); G0=$(snap_git "$CO")
 run_cleanup --pending
 S1=$(snap); G1=$(snap_git "$CO")
-ok "pending exits 1 for a held released-clean variant and writes nothing" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-363-heldrel' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+ok "pending exits 1 for a held released-clean variant and writes nothing" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-363-heldrel' ] && snap_diff \"home\" \"\$S0\" \"\$S1\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G1\""
 
 reset_fixtures
 make_ws dev-364-helddone DEV-364 || exit 2
@@ -1613,10 +1659,14 @@ make_ws dev-365-heldid DEV-365 1 || exit 2
 set_claim DEV-365 "done"
 BASE_365=$(git -C "$WORKSPACES/dev-365-heldid" rev-parse HEAD~1)
 set_pr_merged DEV-365 365 "$BASE_365"
-S0=$(snap); G0=$(snap_git "$CO")
+S0=$(snap)
+# shellcheck disable=SC2034 # G0 is referenced by the ok/eval assertion below
+G0=$(snap_git "$CO")
 run_cleanup --pending
-S1=$(snap); G1=$(snap_git "$CO")
-ok "pending exits 1 for a held merged-identical variant and writes nothing" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-365-heldid' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+S1=$(snap)
+# shellcheck disable=SC2034 # G1 is referenced by the ok/eval assertion below
+G1=$(snap_git "$CO")
+ok "pending exits 1 for a held merged-identical variant and writes nothing" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-365-heldid' ] && snap_diff \"home\" \"\$S0\" \"\$S1\" && snap_diff \"checkout .git\" \"\$G0\" \"\$G1\""
 
 reset_fixtures
 make_ws dev-381-reclaim DEV-381 || exit 2
@@ -1817,7 +1867,7 @@ run_cleanup --dry
 S1=$(snap)
 ok "dry run reports would clear stale dispatch and leaves a sane exit and summary" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^would clear stale dispatch disp-stale-stopped for DEV-249$' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
 ok "dry run does not rewrite claim state or delete the idle marker" "[ \"\$(cat '$state_249')\" = '$state_before' ] && [ -f '$marker_249' ] && [ \"\$(cat '$marker_249')\" = '$marker_before' ] && jq -e '.stoppedDispatchId==\"disp-stale-stopped\" and .staleDispatchIds==[\"disp-stale-stopped\"]' '$state_249' >/dev/null"
-ok "dry run changes nothing under HOME during stale-dispatch reconciliation" "[ '$S0' = '$S1' ]"
+ok "dry run changes nothing under HOME during stale-dispatch reconciliation" "snap_diff \"home\" \"\$S0\" \"\$S1\""
 
 echo "--- DEV-571 AC8: unreadable worker-show stops nothing and leaves no hold line"
 reset_fixtures
@@ -2737,12 +2787,14 @@ reset_fixtures
 make_ws dev-820-canceled DEV-820 || exit 2
 set_claim DEV-820 dev
 set_ticket DEV-820 Canceled
+# shellcheck disable=SC2034 # S0 is referenced by the ok/eval assertion below
 S0=$(snap)
 run_cleanup_659 --dry
 DRY820_OUT=$out; DRY820_RC=$rc
+# shellcheck disable=SC2034 # S1 is referenced by the ok/eval assertion below
 S1=$(snap)
 ok "dry run prints the planned claim release and the same canceled-clean removal" "[ $DRY820_RC = 0 ] && printf '%s\n' '$DRY820_OUT' | grep -q '^would release claim DEV-820 (ticket Canceled)$' && printf '%s\n' '$DRY820_OUT' | grep -q '^removed dev-820-canceled (canceled-clean)$'"
-ok "dry run with a planned release writes no file, keeps the claim at dev and leaves the workspace" "[ '$S0' = '$S1' ] && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null && [ -d '$WORKSPACES/dev-820-canceled' ]"
+ok "dry run with a planned release writes no file, keeps the claim at dev and leaves the workspace" "snap_diff \"home\" \"\$S0\" \"\$S1\" && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null && [ -d '$WORKSPACES/dev-820-canceled' ]"
 DRY820_DEC=$(printf '%s\n' "$DRY820_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup_659
 REAL820_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
