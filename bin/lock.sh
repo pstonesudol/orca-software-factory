@@ -374,91 +374,14 @@ case $1 in
      [ -d "$LOCK_DIR" ] && held=1
      printf '%s\n' $((ahead + held + 1))
    }
-   owner_group() { # PGID when owner.json still names pid$$
-     local f="$LOCK_DIR/owner.json" owner pg
-     [ -f "$f" ] || return 0
-     owner=$(jq -r '.owner // empty' "$f" 2>/dev/null) || return 0
-     [ "$owner" = "pid$$" ] || return 0
-     pg=$(jq -r 'if (.holderPgid|type)=="number" and .holderPgid>0 then (.holderPgid|tostring) else empty end' "$f" 2>/dev/null) || return 0
-     [ -n "$pg" ] && printf '%s\n' "$pg"
-   }
-   stop_leftover_groups() {
-     # After the command exits on its own, do not wait forever for a background child left in its
-     # process group: stop what remains with TERM, then KILL after a grace period, and release.
-     local grace=${FACTORY_LOCK_GROUP_GRACE_SECONDS:-5} max_ticks groups="" g alive=0 n=0 pg
-     case "$grace" in ''|*[!0-9]*) grace=5;; esac
-     if [ -n "${CHILD_PGID:-}" ]; then groups="$CHILD_PGID"
-     elif [ -n "${CHILD_PID:-}" ]; then groups="$CHILD_PID"
-     fi
-     pg=$(owner_group)
-     if [ -n "$pg" ]; then
-       case " $groups " in
-         *" $pg "*) ;;
-         *) groups="${groups:+$groups }$pg";;
-       esac
-     fi
-     [ -n "$groups" ] || return 0
-     for g in $groups; do
-       if ! _factory_check_group_gone "$g"; then alive=1; break; fi
-     done
-     [ "$alive" = 0 ] && return 0
-     for g in $groups; do
-       _factory_check_group_gone "$g" || kill -TERM -- -"$g" 2>/dev/null || true
-     done
-     max_ticks=$((grace * 10))
-     while [ "$n" -lt "$max_ticks" ]; do
-       alive=0
-       for g in $groups; do
-         _factory_check_group_gone "$g" || { alive=1; break; }
-       done
-       [ "$alive" = 0 ] && return 0
-       sleep 0.1
-       n=$((n + 1))
-     done
-     for g in $groups; do
-       _factory_check_group_gone "$g" || kill -KILL -- -"$g" 2>/dev/null || true
-     done
-     n=0
-     while [ "$n" -lt 10 ]; do
-       alive=0
-       for g in $groups; do
-         _factory_check_group_gone "$g" || { alive=1; break; }
-       done
-       [ "$alive" = 0 ] && return 0
-       sleep 0.1
-       n=$((n + 1))
-     done
-     echo "lock: leftover process group still running after KILL for $NAME" >&2
-     return 1
-   }
    on_lock_signal() { # SIGNAL EXIT_CODE
-     # Wait longer than a wrapped with-check.sh (10 seconds) before KILL, so with-check can
-     # KILL its own command group instead of being killed first and leaving the command running.
-     local signal=$1 code=$2 n=0 wait_s=${FACTORY_LOCK_SIGNAL_WAIT_SECONDS:-15} max_ticks groups="" g alive=0 pg
-     case "$wait_s" in ''|*[!0-9]*) wait_s=15;; esac
-     max_ticks=$((wait_s * 10))
+     local signal=$1 code=$2 g
      trap '' TERM INT HUP
      cleanup_wait_ticket
-     if [ -n "${CHILD_PID:-}" ]; then groups="$CHILD_PID"; fi
-     pg=$(owner_group)
-     if [ -n "$pg" ] && [ "$pg" != "${CHILD_PID:-}" ]; then groups="$groups $pg"; fi
-     if [ -n "$groups" ]; then
-       for g in $groups; do
-         kill -"$signal" -- -"$g" 2>/dev/null || kill -"$signal" "$g" 2>/dev/null || true
-       done
-       while [ "$n" -lt "$max_ticks" ]; do
-         alive=0
-         for g in $groups; do
-           if kill -0 -- -"$g" 2>/dev/null; then alive=1; break; fi
-         done
-         [ "$alive" = 0 ] && break
-         sleep 0.1
-         n=$((n + 1))
-       done
-       for g in $groups; do
-         kill -KILL -- -"$g" 2>/dev/null || kill -KILL "$g" 2>/dev/null || true
-       done
-       if [ -n "${CHILD_PID:-}" ]; then wait "$CHILD_PID" 2>/dev/null || true; fi
+     if [ -n "${CHILD_PID:-}" ]; then
+       g=${CHILD_PGID:-$CHILD_PID}
+       kill -"$signal" -- -"$g" 2>/dev/null || kill -"$signal" "$CHILD_PID" 2>/dev/null || true
+       wait "$CHILD_PID" 2>/dev/null || true
        CHILD_PID=""
      fi
      release_own_lock
@@ -551,7 +474,6 @@ case $1 in
        done
        continue
      fi
-     stop_leftover_groups
      rm -f "$START_STAMP" 2>/dev/null || true
      CHILD_PID=""
      exit "$rc"
