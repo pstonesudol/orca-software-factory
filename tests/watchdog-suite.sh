@@ -112,6 +112,9 @@ case "$*" in
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
     printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}\n' "$d";;
+  "orchestration inbox "*)
+    if [ "${STUB_QUESTION_FAIL:-0}" = 1 ]; then echo "inbox failed" >&2; exit 1; fi
+    if [ "${STUB_QUESTION:-0}" = 1 ]; then echo '{"ok":true,"result":{"messages":[{"id":"q1","from":"disp-1","questionStatus":"pending"}]}}'; else echo '{"ok":true,"result":{"messages":[]}}'; fi; exit 0;;
   "orchestration worker-list "*)
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
     [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
@@ -1348,6 +1351,20 @@ set_lead() { # DISPATCH [READY_AT]
   jq --arg d "$1" --arg r "${2:-}" '.leadPending=$d | (if $r != "" then .leadReadyAt=$r else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 }
 READY10=$(utc_ago 10 M); READY60=$(utc_ago 60 M)
+# DEV-816 F23: a live script-started worker with no pending question keeps the usual live-worker checks.
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-live-active" 2>&1; rc=$?
+ok "live active script-started worker keeps the usual live-worker check, not the handoff wait" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active' '$T/log/wd-lead-live-active' && ! grep -q 'session handoff' '$T/log/wd-lead-live-active' && jq -e '.stage==\"dev\" and .leadPending==\"disp-1\"' '$F' >/dev/null"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS90") "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-live-silent" 2>&1; rc=$?
+ok "live silent script-started worker is released at the stage timeout as today" "[ $rc = 0 ] && grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/wd-lead-live-silent' && grep -q '^released ENG-1' '$T/log/wd-lead-live-silent' && grep -q 'needs-human' '$STUB_LOG' && ! grep -q 'session handoff' '$T/log/wd-lead-live-silent'"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_QUESTION=1 "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-question" 2>&1; rc=$?
+ok "a live script-started worker with a pending question waits for a session handoff" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a script-started worker to finish and a session handoff (hard cap 180m)' '$T/log/wd-lead-question' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadPending==\"disp-1\"' '$F' >/dev/null"
+
 state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1
 cp "$F" "$T/lead.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
