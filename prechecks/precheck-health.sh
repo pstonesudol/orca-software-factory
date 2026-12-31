@@ -69,6 +69,7 @@ if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; t
   exit 1
 fi
 [ -x "$SF/bin/claimctl.sh" ] || err "claimctl.sh not found or not executable: $SF/bin/claimctl.sh"
+[ "${FACTORY_REPORTS_SWEEP:-1}" = 0 ] || [ ! -x "$SF/bin/reports.sh" ] || "$SF/bin/reports.sh" refresh --json --daily </dev/null >/dev/null 2>&1 || true
 . "$SF/bin/projects.sh" || err "cannot load projects.sh"
 # shellcheck disable=SC2034 # read by the sourced forge layer
 FORGE_READONLY=1   # this precheck only ever lists pull requests; refuse any forge write by mistake
