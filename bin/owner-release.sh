@@ -12,6 +12,11 @@
 FACTORY_DEFER_PROJECT=1
 export FACTORY_DEFER_PROJECT
 exec 3>&1 4>&2
+if [ "${FACTORY_STATUS_EXTRA_PATH+set}" = "set" ]; then
+  [ -z "$FACTORY_STATUS_EXTRA_PATH" ] || export PATH="$PATH:$FACTORY_STATUS_EXTRA_PATH"
+else
+  export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin"
+fi
 
 CMD=""
 KEY=""
@@ -178,7 +183,6 @@ if [ -n "$SF_ARG" ]; then
   FACTORY_SF="$SF_ARG"
   export FACTORY_SF
 fi
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin"
 # Record this running script for installs and check the replacement marker once. Children must never
 # inherit record-only: they need their own normal marker check and record. Keep this variable unexported
 # even when the parent environment exported it.
