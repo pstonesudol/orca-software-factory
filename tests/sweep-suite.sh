@@ -229,6 +229,16 @@ reset_status; mkdir -p "$SF/state/sweeps/approvals"
 printf '%s\n' '{"pid":999999,"id":"old","startedAt":"2026-12-29T22:00:00Z"}' > "$SF/state/sweeps/approvals/job.json"
 run approvals
 ok "a dead job with no report becomes a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/approvals/report.json' >/dev/null"
+reset_status; mkdir -p "$SF/state/sweeps/approvals"; rm -f "$T/zpid"
+bash -c 'sleep 0.2 & echo $! > "$1"; exec sleep 5' _ "$T/zpid" &
+ZPARENT=$!
+i=0; while [ $i -lt 100 ] && { [ ! -s "$T/zpid" ] || [[ "$(command -p ps -o stat= -p "$(cat "$T/zpid")" 2>/dev/null | tr -d '[:space:]')" != *Z* ]]; }; do sleep 0.05 2>/dev/null || sleep 1; i=$((i+1)); done
+ZPID=$(cat "$T/zpid"); ZSTAT=$(command -p ps -o stat= -p "$ZPID" 2>/dev/null | tr -d '[:space:]')
+jq -n --argjson p "$ZPID" --arg t "$(date -u +%FT%TZ)" '{pid:$p,id:"zombie",startedAt:$t}' > "$SF/state/sweeps/approvals/job.json"
+run approvals
+kill "$ZPARENT" 2>/dev/null || true
+wait "$ZPARENT" 2>/dev/null || true
+ok "a zombie job with no report becomes a failure report" "[[ \"$ZSTAT\" = *Z* ]] && [ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"sweep-job\"' '$SF/state/sweeps/approvals/report.json' >/dev/null"
 reset_status; mkdir -p "$SF/state/sweeps/approvals"
 sleep 30 & SP=$!
 jq -n --argjson p "$SP" --arg t "$(date -u -j -v-40M +%FT%TZ 2>/dev/null || date -u -d '40 minutes ago' +%FT%TZ)" '{pid:$p,id:"stuck",startedAt:$t}' > "$SF/state/sweeps/approvals/job.json"

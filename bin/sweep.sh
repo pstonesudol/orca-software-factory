@@ -105,8 +105,12 @@ write_plain_failure_report() { # DIR KIND SCRIPT EXIT_CODE MESSAGE: used when jq
   return 0
 }
 process_alive() { # PID
-  case "${1:-}" in ''|*[!0-9]*) return 1;; esac
-  kill -0 "$1" 2>/dev/null
+  local pid=${1:-} st
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  st=$(command -p ps -o stat= -p "$pid" 2>/dev/null) || return 0
+  case "$st" in *Z*) return 1;; esac
+  return 0
 }
 
 # ---------------- job process ----------------
