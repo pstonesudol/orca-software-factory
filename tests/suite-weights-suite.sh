@@ -195,7 +195,7 @@ same_output() { cmp -s "$1" "$2"; }
 
 echo "--- happy path through --logs"
 OUT1="$T/out/ok.tsv"
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$OUT1"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$OUT1"
 ok "refresh via --logs exits 0" "[ $RC = 0 ]"
 ok "rows are rounded to whole seconds and sorted by name" "grep -v '^#' '$OUT1' > '$T/actual1.tsv' && cmp -s '$T/actual1.tsv' '$T/expected-rows.tsv'"
 ok "header names the run id, URL, UTC completion date, default weight and regeneration command" "grep -q '12345' '$OUT1' && grep -q 'https://github.com/acme/test-app/actions/runs/12345' '$OUT1' && grep -q '2025-12-21' '$OUT1' && grep -q 'default weight of 60' '$OUT1' && grep -q 'refresh-suite-weights.sh --run 12345 --shards 5' '$OUT1'"
@@ -219,9 +219,71 @@ copy_sentinel
 refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 4 --out "$T/out/target.tsv"
 ok "a five-group run with --shards 4 exits 3, names suites 5 and --shards 5, and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 5' '$T/err.txt' && grep -q -- '--shards 5' '$T/err.txt'"
 
+echo "--- eight-group default for the current workflow"
+mkdir -p "$T/fixture-eight/logs"
+cat > "$T/fixture-eight/logs/1_suites 1.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/alpha-suite.sh
+2025-12-21T10:00:02.0000000Z PASS alpha
+2025-12-21T10:00:04.6000000Z ==> tests/beta-suite.sh
+2025-12-21T10:00:04.9000000Z PASS beta
+EOF
+cat > "$T/fixture-eight/logs/2_suites 2.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/gamma-suite.sh
+2025-12-21T10:00:13.0000000Z PASS gamma
+EOF
+cat > "$T/fixture-eight/logs/3_suites 3.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/delta-suite.sh
+2025-12-21T10:00:01.0000000Z PASS delta
+EOF
+cat > "$T/fixture-eight/logs/4_suites 4.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/epsilon-suite.sh
+2025-12-21T10:00:30.0000000Z PASS epsilon
+EOF
+cat > "$T/fixture-eight/logs/5_suites 5.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/eta-suite.sh
+2025-12-21T10:00:02.0000000Z PASS eta
+EOF
+cat > "$T/fixture-eight/logs/6_suites 6.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/iota-suite.sh
+2025-12-21T10:00:07.0000000Z PASS iota
+EOF
+cat > "$T/fixture-eight/logs/7_suites 7.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/theta-suite.sh
+2025-12-21T10:00:05.0000000Z PASS theta
+EOF
+cat > "$T/fixture-eight/logs/8_suites 8.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/zeta-suite.sh
+2025-12-21T10:00:01.0000000Z PASS zeta
+EOF
+cat > "$T/jobs-eight.json" <<'EOF'
+{"jobs": [
+  {"name": "scripts syntax", "conclusion": "success"},
+  {"name": "suites 1", "conclusion": "success"},
+  {"name": "suites 2", "conclusion": "success"},
+  {"name": "suites 3", "conclusion": "success"},
+  {"name": "suites 4", "conclusion": "success"},
+  {"name": "suites 5", "conclusion": "success"},
+  {"name": "suites 6", "conclusion": "success"},
+  {"name": "suites 7", "conclusion": "success"},
+  {"name": "suites 8", "conclusion": "success"},
+  {"name": "tests", "conclusion": "success"},
+  {"name": "lint", "conclusion": "success"}
+]}
+EOF
+OUT8="$T/out/eight.tsv"
+STUB_JOBS_JSON="$T/jobs-eight.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture-eight/logs" --out "$OUT8"
+ok "an eight-group fixture refreshed without --shards exits 0" "[ $RC = 0 ]"
+ok "the eight-group fixture writes every expected row" "grep -v '^#' '$OUT8' > '$T/actual8.tsv' && cmp -s '$T/actual8.tsv' '$T/expected-rows.tsv'"
+ok "the eight-group fixture regenerate line says --shards 8" "grep -q 'refresh-suite-weights.sh --run 12345 --shards 8' '$OUT8'"
+
+echo "--- a five-group run without --shards fails closed"
+copy_sentinel
+STUB_JOBS_JSON="$T/jobs-ok.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a five-group run without --shards exits 3, names suites 6 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 6' '$T/err.txt'"
+
 echo "--- idempotence"
 OUT2="$T/out/ok2.tsv"
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$OUT2"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$OUT2"
 ok "running twice over the same fixture produces byte identical output" "[ $RC = 0 ] && same_output '$OUT1' '$OUT2'"
 
 echo "--- download through stubbed gh"
@@ -229,7 +291,7 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
   ( cd "$T/fixture/logs" && zip -q -r "$T/run.zip" . )
   export STUB_LOGS_ZIP="$T/run.zip"
   OUT3="$T/out/download.tsv"
-  refresh --run 12345 --repo acme/test-app --dir "$T/tests" --out "$OUT3"
+  refresh --run 12345 --repo acme/test-app --dir "$T/tests" --shards 5 --out "$OUT3"
   ok "download path via stub gh exits 0" "[ $RC = 0 ]"
   ok "download path produces byte identical output" "same_output '$OUT1' '$OUT3'"
   ok "download path calls the run logs endpoint" "grep -q 'actions/runs/12345/logs' '$STUB_LOG'"
@@ -240,63 +302,63 @@ fi
 
 echo "--- run not usable exits 2 and leaves the target alone"
 copy_sentinel
-STUB_RUN_JSON="$T/run-progress.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_RUN_JSON="$T/run-progress.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "a run still in progress exits 2" "[ $RC = 2 ]"
 ok "a run still in progress leaves the target byte identical" "unchanged"
 ok "a run still in progress says what was wrong" "grep -q 'completed' '$T/err.txt'"
 copy_sentinel
-STUB_RUN_JSON="$T/run-failure.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_RUN_JSON="$T/run-failure.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "an unsuccessful run exits 2" "[ $RC = 2 ] && unchanged && grep -q 'success' '$T/err.txt'"
 copy_sentinel
-STUB_RUN_JSON="$T/run-other-branch.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_RUN_JSON="$T/run-other-branch.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "a run on another branch exits 2 and leaves the target byte identical" "[ $RC = 2 ] && unchanged && grep -q 'feature/other' '$T/err.txt'"
 copy_sentinel
-STUB_RUN_JSON="$T/run-pull-request.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_RUN_JSON="$T/run-pull-request.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "a pull_request run exits 2 and leaves the target byte identical" "[ $RC = 2 ] && unchanged && grep -q 'pull_request' '$T/err.txt'"
 copy_sentinel
-STUB_RUN_JSON="$T/run-fork.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_RUN_JSON="$T/run-fork.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "a run from another head repository exits 2 and leaves the target byte identical" "[ $RC = 2 ] && unchanged && grep -q 'fork/app' '$T/err.txt'"
 
 echo "--- incomplete shard jobs exit 3 and leave the target alone"
 copy_sentinel
-STUB_JOBS_JSON="$T/jobs-missing.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_JOBS_JSON="$T/jobs-missing.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "a missing suites job exits 3, names the shard and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 4' '$T/err.txt'"
 copy_sentinel
-STUB_JOBS_JSON="$T/jobs-failure.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_JOBS_JSON="$T/jobs-failure.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "a failed suites job exits 3, names the shard and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 2' '$T/err.txt'"
 copy_sentinel
-STUB_JOBS_JSON="$T/jobs-skipped.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+STUB_JOBS_JSON="$T/jobs-skipped.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --out "$T/out/target.tsv"
 ok "a skipped suites job exits 3, names the shard and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 3' '$T/err.txt'"
 
 echo "--- incomplete extracted logs exit 3 and leave the target alone"
 cp -R "$T/fixture/logs" "$T/logs-missing"
 rm -f "$T/logs-missing/4_suites 4.txt"
 copy_sentinel
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-missing" --out "$T/out/target.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-missing" --shards 5 --out "$T/out/target.tsv"
 ok "a missing shard log exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged"
 ok "a missing shard log names the missing shard" "grep -q 'suites 4' '$T/err.txt'"
 
 mkdir -p "$T/logs-empty"
 copy_sentinel
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-empty" --out "$T/out/target.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-empty" --shards 5 --out "$T/out/target.tsv"
 ok "logs with no suite markers exit 3 and leave the target byte identical" "[ $RC = 3 ] && unchanged"
 
 cp -R "$T/fixture/logs" "$T/logs-badts"
 sed 's/^.*Z ==> tests\/alpha-suite.sh$/==> tests\/alpha-suite.sh/' "$T/logs-badts/1_suites 1.txt" > "$T/logs-badts/edit" && mv "$T/logs-badts/edit" "$T/logs-badts/1_suites 1.txt"
 copy_sentinel
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-badts" --out "$T/out/target.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-badts" --shards 5 --out "$T/out/target.tsv"
 ok "a marker line with no parseable timestamp exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'marker' '$T/err.txt'"
 
 cp -R "$T/fixture/logs" "$T/logs-trunc"
 grep -v 'PASS beta' "$T/logs-trunc/1_suites 1.txt" > "$T/logs-trunc/edit" && mv "$T/logs-trunc/edit" "$T/logs-trunc/1_suites 1.txt"
 copy_sentinel
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-trunc" --out "$T/out/target.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-trunc" --shards 5 --out "$T/out/target.tsv"
 ok "a log truncated after the last marker exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'end timestamp' '$T/err.txt'"
 
 cp -R "$T/fixture/logs" "$T/logs-dup"
 sed 's/tests\/epsilon-suite.sh/tests\/alpha-suite.sh/' "$T/logs-dup/3_suites 3.txt" > "$T/logs-dup/edit" && mv "$T/logs-dup/edit" "$T/logs-dup/3_suites 3.txt"
 copy_sentinel
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-dup" --out "$T/out/target.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-dup" --shards 5 --out "$T/out/target.tsv"
 ok "the same suite timed in two shard logs exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'alpha-suite' '$T/err.txt'"
 
 cp -R "$T/fixture/logs" "$T/logs-partial"
@@ -304,14 +366,14 @@ cp -R "$T/tests" "$T/tests-omega"
 : > "$T/tests-omega/omega-suite.sh"
 sed '$ s/^.*Z PASS theta$/2026-01-01T00:00:06.0Z ==> tests\/omega-su/' "$T/logs-partial/4_suites 4.txt" > "$T/logs-partial/edit" && mv "$T/logs-partial/edit" "$T/logs-partial/4_suites 4.txt"
 copy_sentinel
-refresh --run 12345 --repo acme/test-app --dir "$T/tests-omega" --logs "$T/logs-partial" --out "$T/out/target.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests-omega" --logs "$T/logs-partial" --shards 5 --out "$T/out/target.tsv"
 ok "a truncated suite marker exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'marker' '$T/err.txt'"
 
 echo "--- a suite with no timing in the run keeps the default weight"
 cp -R "$T/tests" "$T/tests-extra"
 : > "$T/tests-extra/omega-suite.sh"
 OUT5="$T/out/extra.tsv"
-refresh --run 12345 --repo acme/test-app --dir "$T/tests-extra" --logs "$T/fixture/logs" --out "$OUT5"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests-extra" --logs "$T/fixture/logs" --shards 5 --out "$OUT5"
 ok "a suite absent from the run still exits 0" "[ $RC = 0 ]"
 ok "a suite absent from the run is omitted from the output" "grep -v '^#' '$OUT5' > '$T/actual5.tsv' && cmp -s '$T/actual5.tsv' '$T/expected-rows.tsv' && ! grep -q '^omega-suite' '$OUT5'"
 ok "stderr says the absent suite keeps the default weight" "grep -q 'omega-suite' '$T/err.txt' && grep -q 'no timing in run 12345, keeping the default weight' '$T/err.txt'"
@@ -328,12 +390,12 @@ cat > "$T/logs-steps/9_other job.txt" <<'EOF'
 2025-12-21T10:00:02.0000000Z PASS stray
 EOF
 OUT6="$T/out/steps.tsv"
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-steps" --out "$OUT6"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-steps" --shards 5 --out "$OUT6"
 ok "per-step logs and unrelated job logs are ignored" "[ $RC = 0 ] && same_output '$OUT1' '$OUT6'"
 
 echo "--- --dry-run prints a diff and writes nothing"
 copy_sentinel
-refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --dry-run --out "$T/out/target.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 5 --dry-run --out "$T/out/target.tsv"
 ok "--dry-run exits 0" "[ $RC = 0 ]"
 ok "--dry-run prints a unified diff of the new file" "grep -q '^---' '$T/out.txt' && grep -q '^+++' '$T/out.txt' && grep -q '^+alpha-suite' '$T/out.txt'"
 ok "--dry-run leaves the target byte identical" "unchanged"
@@ -345,21 +407,21 @@ mkdir -p "$T/no-row"
 printf '# Fixture weights with no row for new-suite.\nold-suite\t5\n' > "$T/no-row/suite-weights.tsv"
 : > "$T/no-row-list.txt"
 NO_ROW_OK=1
-for n in 1 2 3 4 5; do
-  bash "$D/scripts/shard-suites.sh" --shards 5 --dir "$T/no-row" "$n" >> "$T/no-row-list.txt" || NO_ROW_OK=0
+for n in 1 2 3 4 5 6 7 8; do
+  bash "$D/scripts/shard-suites.sh" --shards 8 --dir "$T/no-row" "$n" >> "$T/no-row-list.txt" || NO_ROW_OK=0
 done
 ok "every shard listing works for an untimed suite" "[ $NO_ROW_OK = 1 ]"
-ok "the five shard listings include the untimed suite exactly once" "[ \"\$(grep -c 'new-suite.sh$' '$T/no-row-list.txt')\" = 1 ]"
-bash "$D/scripts/shard-suites.sh" --shards 5 --dir "$T/no-row" --verify >/dev/null 2>&1
+ok "the eight shard listings include the untimed suite exactly once" "[ \"\$(grep -c 'new-suite.sh$' '$T/no-row-list.txt')\" = 1 ]"
+bash "$D/scripts/shard-suites.sh" --shards 8 --dir "$T/no-row" --verify >/dev/null 2>&1
 ok "shard coverage verifies with the untimed suite included" "[ $? = 0 ]"
 : > "$T/shard-list.txt"
 SHARD_OK=1
-for n in 1 2 3 4 5; do
-  bash "$D/scripts/shard-suites.sh" --shards 5 "$n" >> "$T/shard-list.txt" || SHARD_OK=0
+for n in 1 2 3 4 5 6 7 8; do
+  bash "$D/scripts/shard-suites.sh" --shards 8 "$n" >> "$T/shard-list.txt" || SHARD_OK=0
 done
 ok "every shard listing works" "[ $SHARD_OK = 1 ]"
-ok "the five shard listings include tests/suite-weights-suite.sh exactly once" "[ \"\$(grep -c 'tests/suite-weights-suite.sh$' '$T/shard-list.txt')\" = 1 ]"
-bash "$D/scripts/shard-suites.sh" --shards 5 --verify >/dev/null 2>&1
+ok "the eight shard listings include tests/suite-weights-suite.sh exactly once" "[ \"\$(grep -c 'tests/suite-weights-suite.sh$' '$T/shard-list.txt')\" = 1 ]"
+bash "$D/scripts/shard-suites.sh" --shards 8 --verify >/dev/null 2>&1
 ok "shard coverage verifies with the new suite included" "[ $? = 0 ]"
 
 echo "--- macOS workflow weights"
