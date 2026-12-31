@@ -88,6 +88,26 @@ if [ $# -gt 0 ] && [ "$1" = "decide" ]; then
   exit 0
 fi
 
+if [ $# -gt 0 ] && [ "$1" = "rate-left" ]; then
+  shift
+  [ $# -eq 2 ] || usage_error "rate-left takes a forge and a repository"
+  RATE_FORGE=$1
+  RATE_REPO=$2
+  FORGE=$RATE_FORGE
+  export FORGE
+  # shellcheck disable=SC2034 # read by bin/lib.sh when it is sourced below
+  FACTORY_READONLY=1
+  FORGE_READONLY=1
+  FACTORY_DEFER_PROJECT=1
+  export FACTORY_READONLY FORGE_READONLY FACTORY_DEFER_PROJECT
+  set +u
+  . "$DIR/lib.sh" || exit 1
+  . "$DIR/forge.sh" || exit 1
+  set -u
+  cr_rate_left "$RATE_REPO"
+  exit $?
+fi
+
 if [ $# -eq 0 ]; then
   usage_error "usage: reports-refresh.sh refresh --json [--daily]"
 fi
@@ -764,8 +784,8 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
         .reports.mergeTimes.repositories = ($rows | map(if .repository == $slug then .attemptAt = $at | .outcome = null | .problem = null else . end))
       end
   ' || true
-  STEP_TIMEOUT=$(effective_timeout 600)
-  if [ "$STEP_TIMEOUT" = 0 ]; then
+  RATE_TIMEOUT=$(effective_timeout 30)
+  if [ "$RATE_TIMEOUT" = 0 ]; then
     state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "timeout" | .problem = "report took too long" else . end)' || true
     ANY_PROBLEM=1; ANY_TIMEOUT=1
     continue
@@ -773,10 +793,17 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   SKIP=0
   FORGE="$r_forge"
   export FORGE
-  RATE=$(cr_rate_left "$r_repo" 2>/dev/null)
-  RRC=$?
+  RATE_OUT="$WORKDIR/rate.txt"
+  run_step "$RATE_OUT" "$RATE_TIMEOUT" bash "$DIR/reports-refresh.sh" rate-left "$r_forge" "$r_repo"
+  [ "$STOP_SIGNAL" = 1 ] && handle_stop
+  RRC=$LIMIT_RC
+  RATE=""
+  if [ -f "$RATE_OUT" ]; then RATE=$(tr -d '[:space:]' < "$RATE_OUT" 2>/dev/null) || RATE=""; fi
   if [ "$RRC" = "${FG_UNSUPPORTED:-5}" ]; then
     SKIP=0
+  elif [ "$RRC" = 124 ]; then
+    SKIP=1
+    ANY_TIMEOUT=1
   elif [ "$r_forge" = "github" ]; then
     case "$RATE" in
       ''|*[!0-9]*) SKIP=1;;
@@ -791,6 +818,12 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   if [ ! -f "$DIR/merge-metrics.sh" ]; then
     state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "failed" | .problem = "report script not installed" else . end)' || true
     ANY_PROBLEM=1
+    continue
+  fi
+  STEP_TIMEOUT=$(effective_timeout 600)
+  if [ "$STEP_TIMEOUT" = 0 ]; then
+    state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "timeout" | .problem = "report took too long" else . end)' || true
+    ANY_PROBLEM=1; ANY_TIMEOUT=1
     continue
   fi
   OUT="$WORKDIR/merge.json"

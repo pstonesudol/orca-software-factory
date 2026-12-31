@@ -33,6 +33,7 @@ if [ "$1 $2" = "api rate_limit" ]; then
   mode=$(cat "$T/rate_mode" 2>/dev/null)
   if [ "$mode" = fail ]; then echo "gh: simulated rate read failure" >&2; exit 1; fi
   if [ "$mode" = low ]; then echo '{"resources":{"core":{"remaining":100}}}'; exit 0; fi
+  if [ "$mode" = hang ]; then sleep 30; echo '{"resources":{"core":{"remaining":5000}}}'; exit 0; fi
   echo '{"resources":{"core":{"remaining":5000}}}'; exit 0
 fi
 echo "UNEXPECTED gh $*" >> "$STUB_LOG"
@@ -478,6 +479,20 @@ echo fail > "$T/rate_mode"
 refresh_req --json; wait_done
 show_req
 ok "an unreadable GitHub limit skips the repository read with the fixed reason" "[ \"$(calls merge)\" = 0 ] && jq -e '([.slowReports.mergeTimes.repositories[] | select(.repository == \"storefront\")][0] | .problem == \"GitHub limit is low\")' '$T/show.out' >/dev/null 2>&1"
+reset_env
+echo hang > "$T/rate_mode"
+export FACTORY_REPORTS_TOTAL_TIMEOUT=3
+export FACTORY_REPORTS_STEP_TIMEOUT=2
+start_ms=$(_now_ms)
+refresh_req --json
+first_result=$(jq -r '.result // empty' "$T/ref.out" 2>/dev/null)
+refresh_req --json
+second_result=$(jq -r '.result // empty' "$T/ref.out" 2>/dev/null)
+wait_done
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+show_req
+ok "a hung GitHub rate-limit probe is stopped by the limit and releases the lock" "[ \"\$first_result\" = started ] && [ \"\$second_result\" = running ] && [ \$elapsed_ms -le 15000 ] && jq -e '.refresh.running == false and .refresh.outcome == \"timeout\"' '$T/show.out' >/dev/null 2>&1 && jq -e '([.slowReports.mergeTimes.repositories[] | select(.repository == \"storefront\")][0] | .state == \"unavailable\" and .problem == \"GitHub limit is low\")' '$T/show.out' >/dev/null 2>&1 && [ \"$(calls merge)\" = 0 ]"
+unset FACTORY_REPORTS_TOTAL_TIMEOUT FACTORY_REPORTS_STEP_TIMEOUT
 reset_env
 jq -n '{enabled:true,repositories:{"GitLab App":{forge:"gitlab",host:"gitlab.example.com",project:"acme/app",slug:"app"}}}' > "$SF/intake-policy.json"
 refresh_req --json; wait_done
