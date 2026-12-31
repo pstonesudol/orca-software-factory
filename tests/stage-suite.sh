@@ -155,6 +155,16 @@ ARCH865=$(STUB_LABELS_JSON='[{"name":"tiny-plan"}]' "$SF/bin/stage.sh" ENG-865 a
 ok "architect honours a custom shortPlanLabel from the policy" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT short plan' '$ARCH865'"
 ARCH865N=$(STUB_LABELS_JSON='[{"name":"tiny-plan"},{"name":"full-plan"}]' "$SF/bin/stage.sh" ENG-865 architect 2>"$T/err"); rc=$?
 ok "architect honours a custom normalPlanLabel from the policy and it wins" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH865N' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH865N'"
+
+jq '.stages.shortPlanLabel="" | .stages.normalPlanLabel="normal-plan"' "$T/pol868.bak" > "$SF/intake-policy.json"
+claim_held ENG-866 '{"issue":"ENG-866","stage":"architect","shortPlan":true}'
+ARCH866=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' "$SF/bin/stage.sh" ENG-866 architect 2>"$T/err"); rc=$?
+ok "an empty shortPlanLabel turns the short plan opt-in off" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH866' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH866'"
+
+jq '.stages.shortPlanLabel="short-plan" | .stages.normalPlanLabel=""' "$T/pol868.bak" > "$SF/intake-policy.json"
+claim_held ENG-867 '{"issue":"ENG-867","stage":"architect","shortPlan":true}'
+ARCH867=$(STUB_LABELS_JSON='[{"name":"short-plan"},{"name":"normal-plan"}]' "$SF/bin/stage.sh" ENG-867 architect 2>"$T/err"); rc=$?
+ok "an empty normalPlanLabel turns the force-normal override off" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT short plan' '$ARCH867'"
 cp "$T/pol868.bak" "$SF/intake-policy.json"
 
 echo "--- the fix stage spec commits, checks affected suites, pushes and ends at the confirmed push"

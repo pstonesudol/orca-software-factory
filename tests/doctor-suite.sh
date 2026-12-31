@@ -116,11 +116,11 @@ for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["tria
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
 done
 echo "--- DEV-868: validate-policy.sh checks the short-plan and normal-plan labels"
-for good in '.stages.shortPlanLabel="short-plan"' '.stages.normalPlanLabel="normal-plan"' 'del(.stages.shortPlanLabel,.stages.normalPlanLabel)'; do
+for good in '.stages.shortPlanLabel="short-plan"' '.stages.normalPlanLabel="normal-plan"' '.stages.shortPlanLabel=""' '.stages.normalPlanLabel=""' 'del(.stages.shortPlanLabel,.stages.normalPlanLabel)'; do
   jq "$good" "$SFT/intake-policy.json" > "$T/planlbl-ok.json"; "$V" "$T/planlbl-ok.json" >"$T/log/planlbl-ok" 2>&1; rc=$?
   ok "short-plan label setting validates: $good" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/planlbl-ok'"
 done
-for bad in '.stages.shortPlanLabel=5|shortPlanLabel as a non-string' '.stages.shortPlanLabel=[]|shortPlanLabel as a list' '.stages.shortPlanLabel=true|shortPlanLabel as a boolean' '.stages.normalPlanLabel=5|normalPlanLabel as a non-string' '.stages.normalPlanLabel={}|normalPlanLabel as an object' '.stages.normalPlanLabel=null|normalPlanLabel as null' '.stages.shortPlanLabel=""|an empty shortPlanLabel' '.stages.normalPlanLabel="normal,plan"|a normalPlanLabel with a comma' '.stages.shortPlanLabel="short\u0007plan"|a shortPlanLabel with a control character'; do
+for bad in '.stages.shortPlanLabel=5|shortPlanLabel as a non-string' '.stages.shortPlanLabel=[]|shortPlanLabel as a list' '.stages.shortPlanLabel=true|shortPlanLabel as a boolean' '.stages.normalPlanLabel=5|normalPlanLabel as a non-string' '.stages.normalPlanLabel={}|normalPlanLabel as an object' '.stages.normalPlanLabel=null|normalPlanLabel as null' '.stages.shortPlanLabel="   "|a whitespace-only shortPlanLabel' '.stages.normalPlanLabel="normal,plan"|a normalPlanLabel with a comma' '.stages.shortPlanLabel="short\u0007plan"|a shortPlanLabel with a control character'; do
   expr="${bad%%|*}"; label="${bad#*|}"; key="shortPlanLabel"; case "$expr" in *normalPlanLabel*) key="normalPlanLabel";; esac
   jq "$expr" "$SFT/intake-policy.json" > "$T/planlbl-bad.json"; "$V" "$T/planlbl-bad.json" >"$T/log/planlbl-bad" 2>&1; rc=$?
   ok "validate-policy fails on $label" "[ $rc = 1 ] && grep -q '^FAIL  stages.$key' '$T/log/planlbl-bad'"
