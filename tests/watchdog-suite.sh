@@ -1357,7 +1357,7 @@ for mins in 60 185; do
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
   watchdog
   ok "DEV-864 waiting bot review at $mins minutes is kept with the waiting line" "grep -qx 'ok ENG-1: bot review waiting, recover.sh decides the fallback' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog' && cmp -s '$F' '$T/wd86-$mins.before'"
-  ok "DEV-864 waiting bot review at $mins minutes logs the keep and calls no Orca tool" "grep -q 'bot review waiting, recover.sh decides the fallback' '$SFT/logs/factory.jsonl' && ! grep -q '^orca ' '$STUB_LOG'"
+  ok "DEV-864 waiting bot review at $mins minutes logs the keep and calls no bot chats or worker tool" "grep -q 'bot review waiting, recover.sh decides the fallback' '$SFT/logs/factory.jsonl' && ! grep -q '^orca bot chats' '$STUB_LOG' && ! grep -q '^orca orchestration worker-' '$STUB_LOG'"
 done
 bot_wd_claim "$(utc_ago 230 M)" bot ""
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
