@@ -316,12 +316,24 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   if lead_handoff_waiting "$F"; then
     HANDOFF_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
     HANDOFF_READY=$(jq -r '.leadReadyAt // empty' "$F" 2>/dev/null)
+    HANDOFF_TAKEN=$(jq -r '.leadTakenAt // empty' "$F" 2>/dev/null)
     HANDOFF_DONE=0
     # Only a settled worker or one with a pending question waits for a session handoff. A live
     # worker with no question keeps the usual live-worker checks and stage timeout below.
     if [ -n "$HANDOFF_READY" ] || lead_handoff_ready "$HANDOFF_D"; then
-      if [ -n "$HANDOFF_READY" ]; then
-        LR_EP=$(iso_to_epoch "$HANDOFF_READY" 2>/dev/null) || LR_EP=""
+      if [ -n "$HANDOFF_READY" ] || [ -n "$HANDOFF_TAKEN" ]; then
+        LR_EP=""
+        if [ -n "$HANDOFF_READY" ]; then
+          LR_EP=$(iso_to_epoch "$HANDOFF_READY" 2>/dev/null) || LR_EP=""
+        fi
+        # A session that takes a late handoff gets its own stageTimeoutMinutes from leadTakenAt,
+        # so a sweep cannot release the claim while that session is still working on it.
+        if [ -n "$HANDOFF_TAKEN" ]; then
+          HT_EP=$(iso_to_epoch "$HANDOFF_TAKEN" 2>/dev/null) || HT_EP=""
+          if [ -n "$HT_EP" ] && { [ -z "$LR_EP" ] || [ "$HT_EP" -gt "$LR_EP" ]; }; then
+            LR_EP=$HT_EP
+          fi
+        fi
         if [ -n "$LR_EP" ]; then
           LR_AGE=$(( ( $(now_epoch) - LR_EP ) / 60 ))
           if [ "$LR_AGE" -le "$LIMIT" ]; then

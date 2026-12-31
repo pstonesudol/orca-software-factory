@@ -1377,6 +1377,17 @@ state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY10"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-ready" 2>&1; rc=$?
 ok "handoff ready inside stageTimeoutMinutes: kept with the wait shown and logged" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a session handoff (1[0-9]m of 45m)' '$T/log/wd-lead-ready' && grep -q 'kept: script-started worker disp-1 is waiting for a session handoff' '$SFT/logs/factory.jsonl' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\"' '$F' >/dev/null"
+TAKEN10=$(utc_ago 10 M); TAKEN60=$(utc_ago 60 M)
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY60"
+jq --arg t "$TAKEN10" '.leadTakenAt=$t | .leadTakenFor="settled"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-taken-late" 2>&1; rc=$?
+ok "handoff ready an hour ago but taken 10 minutes ago: kept for the session that took it" "[ $rc = 0 ] && grep -q 'ok ENG-1: waiting for a session handoff (1[0-9]m of 45m)' '$T/log/wd-lead-taken-late' && ! grep -q 'worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\" and .leadTakenAt==\"$TAKEN10\"' '$F' >/dev/null"
+state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY60"
+jq --arg t "$TAKEN60" '.leadTakenAt=$t | .leadTakenFor="settled"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-taken-old" 2>&1; rc=$?
+ok "a taken handoff past stageTimeoutMinutes from leadTakenAt still releases with needs-human" "[ $rc = 0 ] && grep -q '^released ENG-1: script-started worker disp-1 waited 6[0-9]m for a session handoff' '$T/log/wd-lead-taken-old' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
 state dev "$OLD" "" "$OLD"; set_dispatch disp-1; set_lead disp-1 "$READY60"
 cp "$F" "$T/lead.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
