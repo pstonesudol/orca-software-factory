@@ -528,7 +528,10 @@ chmod +x "$SF/precheck-health.sh"
 BR_LINE='bot-review ENG-1 PR 5 project=Test App: stage fix finished with no blocker and no current approval; run bin/review-stage.sh start ENG-1 5 from this session'
 reset_status; clear_stubs; export STUB_remediate_OUT="$BR_LINE"; run health
 ok "health bot route: a script-started bot review request reaches a session as a decision line" "[ $rc = 0 ] && jq -e --arg l \"\$BR_LINE\" '.outcome==\"decision\" and (.decisions|index(\$l) != null)' '$(RJ health)' >/dev/null && grep -q 'bot-review ENG-1 PR 5' '$T/out'"
-unset STUB_remediate_OUT
+printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-health.sh
+reset_status; clear_stubs; export STUB_remediate_RC=3 STUB_remediate_OUT="$BR_LINE"; run health
+ok "health bot route: a bot-review line is still collected when remediate exits nonzero" "[ $rc = 0 ] && jq -e --arg l \"\$BR_LINE\" '.decisions|index(\$l) != null' '$(RJ health)' >/dev/null"
+unset STUB_remediate_OUT STUB_remediate_RC
 quiet_gates
 
 # 3. Intake: a clear ticket is claimed and started by script with no session.

@@ -395,7 +395,9 @@ job_main() {
           for cmd in approvals.sh release-holds.sh watchdog.sh recover.sh remediate.sh; do
             run_script "$cmd" "$SF/bin/$cmd"
             step_failure "$cmd" "$LAST_RC" "$LAST_OUT"
-            if [ "$cmd" = remediate.sh ] && [ "$LAST_RC" = 0 ]; then
+            if [ "$cmd" = remediate.sh ]; then
+              # A multi-project sweep exits nonzero when any one project fails; still collect
+              # every project's bot-review line so its review is requested.
               local rline
               while IFS= read -r rline || [ -n "$rline" ]; do
                 case "$rline" in
