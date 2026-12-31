@@ -126,13 +126,13 @@ Example success answer:
 10. When the ticket has `agent-ready`, no plan label and a state that is eligible or of type `started`, answer `already-released` with exit 0 and no writes.
 11. If work remains and an active claim exists (stage not `released` or `done`), or the ticket has `agent-ready` and is of type `started`, refuse with `already-started`. An unreadable claim gives `claim-unreadable`. The claim is checked again right before the first write, and a claim that appeared meanwhile refuses with `already-started` before anything is written.
 12. Write only what is needed, stopping at the first failure: move the state to `linear.eligibleStates[0]` when the state is not eligible, remove the plan approval label (`ideas.labels.childPlanLabel`, default `plan-approval-required`), then add `agent-ready` last.
-13. Read the ticket again and report from what Linear shows, not from the write exit codes, because a failed or timed out write may still have applied.
+13. Read the ticket again and report from what Linear shows, not from the write exit codes, because a failed or timed out write may still have applied. A state of type `started` counts as released there, matching step 10, so intake claiming the ticket right after `agent-ready` is added is not reported as a failure.
 
 A blocked ticket is not refused by `release`; the answer does not check blockers and the released and partly-released messages say the factory waits for any blockers before it takes the ticket.
 
 Final codes:
 
-- `released`: all three conditions hold after the fresh read.
+- `released`: all three conditions hold after the fresh read, or the ticket is of type `started` with `agent-ready` and no plan label because intake claimed it before the read.
 - `partly-released`: some work remains and the ticket changed. The message names what is done, what is left and that running the command again is safe, and says the factory waits for any blockers.
 - `release-failed`: some work remains and nothing changed.
 - `unconfirmed`: the second read failed; `changed` is `null` and all steps are `unknown`.

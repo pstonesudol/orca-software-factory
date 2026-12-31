@@ -152,9 +152,10 @@ case "$1 $2" in
     elif [ "$action" = add ]; then
       fail=0; [ "${STUB_WRITE_FAIL_STEP:-}" = agent ] && fail=1
       if [ "$fail" = 0 ] || [ "${STUB_WRITE_FAIL_APPLIED:-0}" = 1 ]; then
-        jq --arg k "$key" --arg l "$label" '
+        jq --arg k "$key" --arg l "$label" --arg st "${STUB_AGENT_ADD_STATE:-}" '
           map(if .identifier == $k then
                 (if (.labels | map(.name) | index($l)) == null then .labels += [{name:$l}] else . end)
+                | (if $st != "" and $l == "agent-ready" then .state = {name:$st, type:"started"} else . end)
               else . end)
         ' "$STUB_STATE_DIR/issues.json" > "$STUB_STATE_DIR/issues.tmp.json" && mv "$STUB_STATE_DIR/issues.tmp.json" "$STUB_STATE_DIR/issues.json"
       fi
@@ -255,7 +256,7 @@ reset_env() {
   unset STUB_REL_FAIL_KEY STUB_REL_TIMEOUT_KEY
   unset STUB_JQ_FAIL_MATCH STUB_CAT_FAIL_MATCH
   unset STUB_TICKET_READ_FAIL_KEY STUB_TICKET_READ_FAIL_ON_CALL STUB_TICKET_READ_TIMEOUT_KEY STUB_TICKET_READ_BAD_KEY STUB_TICKET_READ_WRONG_KEY STUB_TICKET_READ_NOTFOUND_KEY
-  unset STUB_WRITE_FAIL_STEP STUB_WRITE_FAIL_APPLIED
+  unset STUB_WRITE_FAIL_STEP STUB_WRITE_FAIL_APPLIED STUB_AGENT_ADD_STATE
   unset STUB_SIGNAL_ON STUB_SIGNAL_NAME
   export TEST_ORCA_TIMEOUT=5 TEST_DEADLINE=30
 }
@@ -579,6 +580,20 @@ reset_env
 add_issue ENG-1 "Test App" "In Progress" started '["agent-ready"]'
 run_cmd release ENG-1 --json
 ok "an agent-ready In Progress ticket is not moved" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.code==\"already-released\" and .changed==false' >/dev/null && no_writes"
+
+reset_env
+add_issue ENG-1 "Test App" Backlog backlog '["plan-approval-required"]'
+export STUB_AGENT_ADD_STATE="In Progress"
+run_cmd release ENG-1 --json
+unset STUB_AGENT_ADD_STATE
+ok "a ticket claimed after agent-ready is added answers released, not partly-released" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"released\" and .ok==true and .changed==true and .steps=={\"state\":\"done\",\"planApproval\":\"done\",\"agentReady\":\"done\"}' >/dev/null && [ \"\$(issue_state ENG-1)\" = 'In Progress' ]"
+
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '["plan-approval-required"]'
+export STUB_AGENT_ADD_STATE="In Progress"
+run_cmd release ENG-1 --json
+unset STUB_AGENT_ADD_STATE
+ok "a Todo ticket claimed after agent-ready is added answers released with state already" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"released\" and .ok==true and .changed==true and .steps=={\"state\":\"already\",\"planApproval\":\"done\",\"agentReady\":\"done\"}' >/dev/null && [ \"\$(issue_state ENG-1)\" = 'In Progress' ]"
 
 reset_env
 add_issue ENG-1 "Test App" Backlog backlog '["plan-approval-required"]'

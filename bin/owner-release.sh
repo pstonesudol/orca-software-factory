@@ -859,7 +859,7 @@ release_log() { # KEY CODE MESSAGE PROJECT CHANGED STEPS_JSON REMAINING_JSON
 run_release() {
   local rc init_plan=0 init_agent=0 init_state_eligible=0 init_state_started=0
   local need_state need_plan need_agent att_state=0 att_plan=0 att_agent=0 stop=0 wrc
-  local fin_state_eligible=0 fin_plan_absent=0 fin_agent=0 init_sig fin_sig changed
+  local fin_state_eligible=0 fin_state_started=0 fin_state_ok=0 fin_state_type fin_plan_absent=0 fin_agent=0 init_sig fin_sig changed
   local sstep pstep astep all_hold msg done_names left_names remaining_json
   local team init_remaining steps_json
 
@@ -966,12 +966,15 @@ run_release() {
   fi
 
   fin_state_name=$(jq -r '.stateName' "$WORK/ticket2.json")
+  fin_state_type=$(jq -r '.stateType' "$WORK/ticket2.json")
   if is_eligible_state "$fin_state_name"; then fin_state_eligible=1; fi
+  if [ "$fin_state_type" = started ]; then fin_state_started=1; fi
+  if [ "$fin_state_eligible" = 1 ] || [ "$fin_state_started" = 1 ]; then fin_state_ok=1; fi
   if ! label_present "$WORK/ticket2.json" "$PLAN_LABEL"; then fin_plan_absent=1; fi
   if label_present "$WORK/ticket2.json" "agent-ready"; then fin_agent=1; fi
   remaining_json=$(remaining_excluded "$WORK/ticket2.json")
 
-  sstep=$(classify_step "$init_state_eligible" "$att_state" "$fin_state_eligible")
+  sstep=$(classify_step "$init_state_eligible" "$att_state" "$fin_state_ok")
   if [ "$init_plan" = 1 ]; then init_plan_held=0; else init_plan_held=1; fi
   pstep=$(classify_step "$init_plan_held" "$att_plan" "$fin_plan_absent")
   astep=$(classify_step "$init_agent" "$att_agent" "$fin_agent")
@@ -982,7 +985,7 @@ run_release() {
   if [ "$init_sig" = "$fin_sig" ]; then changed=false; else changed=true; fi
 
   all_hold=0
-  if [ "$fin_state_eligible" = 1 ] && [ "$fin_plan_absent" = 1 ] && [ "$fin_agent" = 1 ]; then all_hold=1; fi
+  if [ "$fin_state_ok" = 1 ] && [ "$fin_plan_absent" = 1 ] && [ "$fin_agent" = 1 ]; then all_hold=1; fi
 
   if [ "$all_hold" = 1 ]; then
     msg="The ticket $KEY was released. The factory waits for any blockers before it takes the ticket."
@@ -996,7 +999,7 @@ run_release() {
   if [ "$changed" = true ]; then
     done_names=""
     left_names=""
-    if [ "$fin_state_eligible" = 1 ]; then done_names="$done_names state"; else left_names="$left_names state"; fi
+    if [ "$fin_state_ok" = 1 ]; then done_names="$done_names state"; else left_names="$left_names state"; fi
     if [ "$fin_plan_absent" = 1 ]; then done_names="$done_names plan-approval-required"; else left_names="$left_names plan-approval-required"; fi
     if [ "$fin_agent" = 1 ]; then done_names="$done_names agent-ready"; else left_names="$left_names agent-ready"; fi
     done_names=$(printf '%s' "$done_names" | sed 's/^ //')
