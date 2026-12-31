@@ -501,7 +501,7 @@ bot_wait_state() { # KEY FILE
        end) as $chat
     | if $chat == null then "none"
       elif $chat.closed == true then "closed"
-      elif (($chat.lastTurn | type) == "object" and ($chat.lastTurn.state // "") == "running") then "running"
+      elif (($chat.lastTurn | type) == "object" and (($chat.lastTurn.state // "") == "open" or ($chat.lastTurn.state // "") == "running")) then "running"
       else "silent" end
   ' 2>/dev/null) || state=""
   case "$state" in

@@ -1056,12 +1056,12 @@ ok "route markers mirrored worker case: second worker incomplete reply posts ins
 ok "route markers mirrored worker case: second worker incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\"' '$SFT/state/claims/test-app/ENG-84/state.json' >/dev/null"
 
 echo "--- DEV-864: one reviewer per review"
-chats_running() { # FILE [TITLE] -> one open running chat with id chat-1
+chats_running() { # FILE [TITLE] -> one open working chat with id chat-1
   local title=${2:-Code review for ENG-1 PR 12 head aaaaaaa}
-  printf '{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"title":"%s","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":{"state":"running"}}]}}\n' "$title" > "$1"
+  printf '{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"title":"%s","lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}\n' "$title" > "$1"
 }
 chats_state() { # FILE STATE CLOSED
-  printf '{"ok":true,"result":{"chats":[{"id":"chat-1","closed":%s,"title":"Code review for ENG-1 PR 12 head aaaaaaa","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":%s}]}}\n' "$3" "$2" > "$1"
+  printf '{"ok":true,"result":{"chats":[{"id":"chat-1","closed":%s,"title":"Code review for ENG-1 PR 12 head aaaaaaa","lastActivityAt":1767139200000,"lastTurn":%s}]}}\n' "$3" "$2" > "$1"
 }
 prep_bot_wait() { # KEY AGE_MIN [CHAT_ID] [HEAD]
   fresh_claim "$1"
@@ -1089,14 +1089,20 @@ ok "DEV-864 check running: reports still working and prints the next step" "grep
 ok "DEV-864 check running: keeps the bot route and sets botWorkingAt" "[ \"\$(field ENG-85 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-85 botWorkingAt)\" ]"
 ok "DEV-864 check running: logs that the chat is still working" "grep -q 'still working after 11 minutes' '$SFT/logs/factory.jsonl'"
 
+# A chat whose lastTurn.state is running (the owner answer wording) also waits.
+prep_bot_wait ENG-85 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+printf '{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"title":"Code review for ENG-85 PR 12 head aaaaaaa","lastActivityAt":1767139200000,"lastTurn":{"state":"running","at":1767139200000}}]}}\n' > "$T/chats85running"
+REVIEW_CHATS_JSON="$T/chats85running" "$SFT/bin/review-stage.sh" check ENG-85 > "$T/log/r85running" 2>&1; rc=$?
+ok "DEV-864 check running value: a lastTurn.state of running waits and keeps the bot route" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r85running' && grep -q 'still working after 11 minutes (hard limit 180)' '$T/log/r85running' && [ \"\$(field ENG-85 reviewRoute)\" = bot ]"
+
 # check falls back for a closed chat, a missing chat, a settled chat and a null lastTurn.
 for name in closed missing settled nullturn; do
   case "$name" in closed) key=ENG-86;; missing) key=ENG-87;; settled) key=ENG-88;; nullturn) key=ENG-89;; esac
   prep_bot_wait "$key" 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   case "$name" in
-    closed) chats_state "$T/chats-$name" '{"state":"running"}' true;;
-    missing) printf '{"ok":true,"result":{"chats":[{"id":"other","closed":false,"lastTurn":{"state":"running"}}]}}\n' > "$T/chats-$name";;
-    settled) chats_state "$T/chats-$name" '{"state":"settled"}' false;;
+    closed) chats_state "$T/chats-$name" '{"state":"open","at":1767139200000}' true;;
+    missing) printf '{"ok":true,"result":{"chats":[{"id":"other","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}\n' > "$T/chats-$name";;
+    settled) chats_state "$T/chats-$name" '{"state":"settled","at":1767139200000,"outcome":"success"}' false;;
     nullturn) chats_state "$T/chats-$name" null false;;
   esac
   : > "$STUB_LOG"
@@ -1145,11 +1151,11 @@ ok "DEV-864 invalid JSON: falls back at the hard limit" "[ $rc = 0 ] && grep -q 
 
 # Title lookup when botChatId is missing: finds the newest matching open chat, never another head.
 prep_bot_wait ENG-92 11 '' abcdef1234567890abcdef1234567890abcdef12
-printf '{"ok":true,"result":{"chats":[{"id":"c92","closed":false,"title":"Code review for ENG-92 PR 12 head abcdef1","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":{"state":"running"}}]}}\n' > "$T/chats92"
+printf '{"ok":true,"result":{"chats":[{"id":"c92","closed":false,"title":"Code review for ENG-92 PR 12 head abcdef1","lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}\n' > "$T/chats92"
 REVIEW_CHATS_JSON="$T/chats92" "$SFT/bin/review-stage.sh" check ENG-92 > "$T/log/r92a" 2>&1; rc=$?
 ok "DEV-864 title lookup: finds the running chat when botChatId is missing" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r92a' && [ \"\$(field ENG-92 reviewRoute)\" = bot ]"
 prep_bot_wait ENG-92 11 '' abcdef1234567890abcdef1234567890abcdef12
-printf '{"ok":true,"result":{"chats":[{"id":"c92other","closed":false,"title":"Code review for ENG-92 PR 12 head 9999999","lastActivityAt":"2026-12-30T00:00:00Z","lastTurn":{"state":"running"}}]}}\n' > "$T/chats92other"
+printf '{"ok":true,"result":{"chats":[{"id":"c92other","closed":false,"title":"Code review for ENG-92 PR 12 head 9999999","lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}\n' > "$T/chats92other"
 REVIEW_CHATS_JSON="$T/chats92other" "$SFT/bin/review-stage.sh" check ENG-92 > "$T/log/r92b" 2>&1; rc=$?
 ok "DEV-864 title lookup: another head does not match and falls back" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r92b' && [ \"\$(field ENG-92 reviewRoute)\" = worker-fallback ]"
 

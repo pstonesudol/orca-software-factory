@@ -11,7 +11,7 @@
 #     the fix worker, waits on CI, continues the merge queue or starts a review, or reports a blocker it cannot fix;
 #     no attempt is charged here and no merge is rerun); closed or no PR -> reset
 #   stage review, reviewRoute bot, no botReplyAt : skip and use no attempt inside stageRouting.botReplyTimeoutMinutes,
-#     and past it while the bot chat is still working (lastTurn.state running) or cannot be read, bounded by
+#     and past it while the bot chat is still working (lastTurn.state open) or cannot be read, bounded by
 #     limits.workerHardCapMinutes; once the chat is stopped or silent, or at the hard limit -> fall back to the worker
 #     route once. Decided before the attempt cap.
 #   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
