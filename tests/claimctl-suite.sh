@@ -115,6 +115,8 @@ ok "set-field reviewRoute with the same value writes no new reviewRouteAt" "jq -
 "$SFT/bin/claimctl.sh" set-field ENG-2 reviewRoute bot
 "$SFT/bin/claimctl.sh" set-field ENG-2 dispatchId disp-old
 "$SFT/bin/claimctl.sh" set-field ENG-2 heartbeatAt "2026-01-02T03:04:06Z"
+"$SFT/bin/claimctl.sh" set-json ENG-2 shortPlan true
+"$SFT/bin/claimctl.sh" set-json ENG-2 planKind '"short"'
 export WORKER_SHOW_MODE=settled-reclaimable
 "$SFT/bin/claimctl.sh" release ENG-2 released
 unset WORKER_SHOW_MODE
@@ -124,6 +126,7 @@ ok "re-claim sets stage claimed" "jq -e '.stage==\"claimed\"' '$(state ENG-2)' >
 ok "re-claim keeps attempts as a number and startedAt" "jq -e '(.attempts|type)==\"number\" and .attempts==2 and .startedAt==\"2026-01-02T03:04:05Z\"' '$(state ENG-2)' >/dev/null"
 ok "re-claim keeps issue, owner and repo history" "jq -e '.issue==\"ENG-2\" and .owner==\"factory-lead\" and .repo==\"acme/test-app\"' '$(state ENG-2)' >/dev/null"
 ok "re-claim clears releasedAt, dispatchId and heartbeatAt" "jq -e '(has(\"releasedAt\")|not) and (has(\"dispatchId\")|not) and (has(\"heartbeatAt\")|not)' '$(state ENG-2)' >/dev/null"
+ok "re-claim clears stale shortPlan and planKind marks" "jq -e '(has(\"shortPlan\")|not) and (has(\"planKind\")|not)' '$(state ENG-2)' >/dev/null"
 ok "re-claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-2' ]"
 ok "re-claim with an already-stopped worker leaves no staleDispatchIds behind" "jq -e 'has(\"staleDispatchIds\")|not' '$(state ENG-2)' >/dev/null"
 

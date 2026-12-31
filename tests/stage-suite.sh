@@ -132,6 +132,7 @@ ok "short architect spec: reads only the files named in or implied by the ticket
 ok "short architect spec: asks for a one-page plan with acceptance criteria and branch factory/ENG-861" "grep -q 'one-page plan and acceptance criteria' '$ARCH861' && grep -q 'factory/ENG-861' '$ARCH861'"
 ok "short architect spec: lets the planner switch to the full plan on any doubt or concern" "grep -q 'switch to the full plan yourself' '$ARCH861' && grep -q 'any doubt, a data, security or workflow concern' '$ARCH861'"
 ok "short architect spec: keeps the Files to change block and the shared check wrappers" "grep -q '## Files to change' '$ARCH861' && grep -q 'single fenced code block' '$ARCH861' && grep -q 'with-check.sh -- <command>' '$ARCH861' && grep -q 'with-lock.sh e2e -- <command>' '$ARCH861'"
+ok "short architect spec: keeps the UI screenshot target instructions" "grep -q 'screenshot targets' '$ARCH861' && grep -q 'themePersists' '$ARCH861' && grep -q 'phone variants' '$ARCH861'"
 ok "short architect spec: asks for ARCHITECT: DONE and a sentence that names the plan kind" "grep -q \"Reply 'ARCHITECT: DONE' and one sentence that says which kind of plan was written\" '$ARCH861'"
 
 claim_held ENG-862 '{"issue":"ENG-862","stage":"architect","shortPlan":true}'
