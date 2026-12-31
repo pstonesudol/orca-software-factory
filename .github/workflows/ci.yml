@@ -20,7 +20,7 @@ jobs:
     name: suites ${{ matrix.shard }}
     runs-on: ubuntu-latest
     # The shard plan (tests/suite-weights.tsv) balances to roughly 750 seconds a group across eight
-    # groups. Recent real runs put the slowest group under 20 minutes, and the hosted runners vary
+    # groups. The slowest group is expected to be under 20 minutes from recent five group runs, and the hosted runners vary
     # from run to run, so the 30 minute limit is headroom for slow runners and setup.
     timeout-minutes: 30
     strategy:
