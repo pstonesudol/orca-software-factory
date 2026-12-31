@@ -2576,10 +2576,6 @@ ensure_watch_label() {
 }
 # Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
 review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
-# Optional pre-merge commit status gate: the context that must pass on the exact commit being merged (absent or empty
-# means no gate), the pull request label that starts that run (default ci: macos), and the total wait in minutes for the
-# status to pass (default 180, covering a one hour macOS queue plus the run). All are per repository, so a repository
-# without the gate keeps merging unchanged.
 # Per-repository switch for opening a draft pull request when the developer stage finishes: GitHub only,
 # false unless repositories.<project>.draftDuringQa is the JSON boolean true.
 draft_during_qa() {
@@ -2591,6 +2587,10 @@ is_draft() { # REPO NUMBER
   out=$(cr_view "$1" "$2" isDraft 2>/dev/null) || return 1
   printf '%s\n' "$out" | jq -e '.isDraft == true' >/dev/null 2>&1
 }
+# Optional pre-merge commit status gate: the context that must pass on the exact commit being merged (absent or empty
+# means no gate), the pull request label that starts that run (default ci: macos), and the total wait in minutes for the
+# status to pass (default 180, covering a one hour macOS queue plus the run). All are per repository, so a repository
+# without the gate keeps merging unchanged.
 pre_merge_status() { repo_value '.preMergeStatus // empty'; }
 pre_merge_status_label() { repo_value '.preMergeStatusLabel | if type=="string" and length>0 then . else "ci: macos" end'; }
 pre_merge_status_wait_minutes() { repo_value '.preMergeStatusWaitMinutes | if type=="number" and .>=1 and .==floor then . else 180 end'; }

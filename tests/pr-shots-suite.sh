@@ -393,10 +393,11 @@ cat > "$MANIFEST" <<'EOF'
 EOF
 printf 'Summary\n\nAuthored by AI\n' > "$T/body-draft"
 HEAD_FULL=$(git -C "$W" rev-parse HEAD)
+C_DRAFT_BEFORE=$(asset_commit)
 : > "$STUB_PR_BODY"; : > "$STUB_LOG"
 rc=0; "$B/pr.sh" ENG-1 "feat: draft open (ENG-1)" "$T/body-draft" --draft > "$T/log/pr-draft.out" 2>&1 || rc=$?
 ok "draft open exits 0 and creates a draft" "[ $rc = 0 ] && grep -q '^gh pr create .* --draft$' '$STUB_LOG'"
-ok "draft open skips the screenshots block" "! grep -q '^## Screenshots' '$STUB_PR_BODY' && ! grep -q '^orca tab create' '$STUB_LOG' && ! asset_files | grep -q 'ENG-1/$HEAD7/hero-light.png'"
+ok "draft open skips the screenshots block" "! grep -q '^## Screenshots' '$STUB_PR_BODY' && ! grep -q '^orca tab create' '$STUB_LOG' && [ \"\$(asset_commit)\" = '$C_DRAFT_BEFORE' ]"
 ok "draft open leaves the body ending in Authored by AI" "[ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
 : > "$STUB_PR_BODY"; : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$HEAD_FULL" "$B/pr.sh" ENG-1 "feat: final (ENG-1)" "$T/body-draft" --ready > "$T/log/pr-ready.out" 2>&1 || rc=$?

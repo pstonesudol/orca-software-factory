@@ -2123,7 +2123,7 @@ def claim_out:
          then {status: "merging", reason: (if $stage == "merge-queue" then "stage is merge-queue" else "stage is merging" end)}
        elif $stage == "review" and $review_fresh and $live != true and ($past | not)
          then {status: "merging", reason: "review approved, waiting for the tests or the merge queue"}
-       elif $draft_qa and ($past | not) and ($live == true)
+       elif $draft_qa and ($past | not) and ($live != false)
          then {status: "working", reason: "draft pull request open while QA runs"}
        elif $worker_stage and $live == false and $dl.kind != "ci" and ($past | not) and $handing_over
          then {status: "working", reason: "handing over to the next worker"}

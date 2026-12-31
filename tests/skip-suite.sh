@@ -389,13 +389,13 @@ printf 'Summary\n\nAuthored by AI\n' > "$T/body-draft"
 : > "$STUB_PR_BODY"; : > "$STUB_LOG"
 rc=0; "$B/pr.sh" ENG-50 "feat: draft (ENG-50)" "$T/body-draft" --draft > "$T/pr-draft.out" 2>&1 || rc=$?
 ok "draft open exits 0 and adds no skip line yet" "[ $rc = 0 ] && ! grep -q 'Skipped stages' '$STUB_PR_BODY' && [ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
-: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+: > "$STUB_PR_BODY"
 rc=0; STUB_PR_HEAD="$H50" "$B/pr.sh" ENG-50 "feat: final (ENG-50)" "$T/body-draft" --ready > "$T/pr-ready.out" 2>&1 || rc=$?
 ok "finalize adds the skip line above Authored by AI" "[ $rc = 0 ] && grep -qxF 'Skipped stages: triage, spec (the policy asked for it).' '$STUB_PR_BODY' && skip_line_above_ai '$STUB_PR_BODY' 'Skipped stages: triage, spec (the policy asked for it).'"
 "$B/claimctl.sh" release ENG-50 released >/dev/null 2>&1 || true
 update "$P" 'del(.repositories."Test App".draftDuringQa) | .stages.skip=["triage","spec"]'
 
-# pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.# pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.
+# pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.
 echo "--- pr exits 5 when the per-ticket claim lock is busy"
 "$B/claimctl.sh" lock ENG-1
 CLOCK="$SFT/state/locks/claim-test-app-ENG-1"
