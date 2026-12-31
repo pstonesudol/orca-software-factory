@@ -268,10 +268,18 @@ job_main() {
     if [ -x "$SF/$name" ]; then gpath="$SF/$name"
     elif [ -x "$SF/prechecks/$name" ]; then gpath="$SF/prechecks/$name"
     else gpath="$SF/$name"; fi
-    env -u FACTORY_PROJECT "$gpath" > "$LAST_OUT" 2>&1; LAST_RC=$?
+    if [ "$name" = precheck-health.sh ]; then
+      env -u FACTORY_PROJECT PRECHECK_HEALTH_COLLECT=1 "$gpath" > "$LAST_OUT" 2>&1; LAST_RC=$?
+    else
+      env -u FACTORY_PROJECT "$gpath" > "$LAST_OUT" 2>&1; LAST_RC=$?
+    fi
     if [ "$LAST_RC" = 2 ]; then
       printf '\n--- retried once ---\n' >> "$LAST_OUT"
-      env -u FACTORY_PROJECT "$gpath" >> "$LAST_OUT" 2>&1; LAST_RC=$?
+      if [ "$name" = precheck-health.sh ]; then
+        env -u FACTORY_PROJECT PRECHECK_HEALTH_COLLECT=1 "$gpath" >> "$LAST_OUT" 2>&1; LAST_RC=$?
+      else
+        env -u FACTORY_PROJECT "$gpath" >> "$LAST_OUT" 2>&1; LAST_RC=$?
+      fi
     fi
     record_output "$name" "$LAST_RC" "$LAST_OUT"
     case "$LAST_RC" in

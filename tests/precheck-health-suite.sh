@@ -999,6 +999,11 @@ run
 ok "factory pull request with no claim directory exits 0 (orphaned claim)" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 ok "an orphaned pull request decision names the repository and project" "grep -q 'orphan-pr 7 acme/test-app project=Test App' '$T/out'"
 
+healthy; claims_reset
+# shellcheck disable=SC2034 # read by the eval'd ok() assertion
+out=$(PRECHECK_HEALTH_COLLECT=1 STUB_PR_LIST_JSON='[{"number":7,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"},{"number":8,"headBranch":"factory/ENG-2","labels":[],"mergeable":"clean"}]' "$SF/precheck-health.sh" 2> "$T/err"); rc=$?
+ok "collect mode reports every orphaned pull request, not only the first" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \$(printf '%s\n' \"\$out\" | grep -c '^orphan-pr') = 2 ] && printf '%s\n' \"\$out\" | grep -q 'orphan-pr 7 acme/test-app project=Test App' && printf '%s\n' \"\$out\" | grep -q 'orphan-pr 8 acme/test-app project=Test App'"
+
 healthy
 run STUB_PR_LIST_JSON="$(factory_pr '[]' conflict)"
 ok "mergeable conflict exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
