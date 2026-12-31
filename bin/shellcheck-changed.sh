@@ -94,9 +94,12 @@ while IFS= read -r f; do
   [ -n "$f" ] || continue
   [ -f "$f" ] || continue
   case "$f" in
-    *.sh) SHELL_FILES+=("$f"); continue;;
+    *.sh|*.bash|*.ksh) SHELL_FILES+=("$f"); continue;;
   esac
-  first=$(head -n 1 -- "$f" 2>/dev/null | tr -d '\000') || first=""
+  if ! first=$(head -n 1 -- "$f" 2>"$ERR_FILE" | tr -d '\000'); then
+    MSG=$(head -n 1 "$ERR_FILE" 2>/dev/null || true)
+    die "cannot read $f${MSG:+: $MSG}"
+  fi
   case "$first" in
     '#!'*)
       if printf '%s' "$first" | grep -Eq "$SHEBANG_RE"; then

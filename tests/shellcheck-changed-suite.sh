@@ -114,6 +114,21 @@ done
 ok "shebangs: checks exactly the five shell files" 'grep -qxF -- "-S warning -- dashscript envbash kshscript plain.sh shscript" "$T/calls"'
 ok "shebangs: leaves out markdown, binary and python files" '! grep -q "notes.md" "$T/out" && ! grep -q "blob.bin" "$T/out" && ! grep -q "tool" "$T/out" && ! grep -q "README.md" "$T/out"'
 
+echo "--- extension-only .sh, .bash and .ksh files count without a shebang"
+reset_stub
+new_repo extensions
+printf '# base\n' > "$R/README.md"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf 'echo sourced\n' > "$R/lib.bash"
+printf 'echo ksh\n' > "$R/lib.ksh"
+printf 'echo plain\n' > "$R/plain.sh"
+printf 'echo no suffix\n' > "$R/sourced"
+run_sc "$R" "$RUN_PATH" --base main
+ok "extensions: exit 0" '[ "$RC" = 0 ]'
+ok "extensions: checks .bash, .ksh and .sh without a shebang" "grep -qx 'lib.bash' '$T/out' && grep -qx 'lib.ksh' '$T/out' && grep -qx 'plain.sh' '$T/out' && grep -qxF -- '-S warning -- lib.bash lib.ksh plain.sh' '$T/calls'"
+ok "extensions: leaves out the suffixless file without a shebang" '! grep -q "sourced" "$T/out" && ! grep -q "sourced" "$T/calls"'
+
 echo "--- a deleted script is left out, a rename uses the new name, and a name with a space works"
 reset_stub
 new_repo moves
@@ -236,6 +251,18 @@ reset_stub
 STUB_VERSION_RC=1
 run_sc "$R" "$RUN_PATH" --base main
 ok "unreadable shellcheck version: exit 2 without SKIPPED" '[ "$RC" = 2 ] && grep -q "could not read shellcheck version" "$T/err" && ! grep -q "SKIPPED" "$T/out" && ! grep -q "SKIPPED" "$T/err"'
+
+echo "--- an unreadable changed file fails closed with exit 2 instead of SKIPPED"
+reset_stub
+new_repo unreadable
+printf '# base\n' > "$R/README.md"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '#!/bin/bash\necho hidden\n' > "$R/hidden"
+chmod 000 "$R/hidden"
+run_sc "$R" "$RUN_PATH" --base main
+ok "unreadable file: exit 2 without SKIPPED" '[ "$RC" = 2 ] && grep -q "cannot read hidden" "$T/err" && ! grep -q "SKIPPED" "$T/out" && ! grep -q "SKIPPED" "$T/err"'
+chmod 644 "$R/hidden"
 
 echo "--- it works from a subdirectory and when the script is outside the repository"
 reset_stub
