@@ -126,7 +126,7 @@ backdate_repo() { # MINUTES
 echo "--- 1. two refreshes at once"
 reset_env
 cat > "$T/slow-before.sh" <<'S'
-sleep 1
+sleep 5
 S
 export USAGE_BEFORE="$T/slow-before.sh"
 refresh_req --json
