@@ -1216,4 +1216,44 @@ jq --arg t "$OLD180" '.stageStartedAt=$t | .updatedAt=$t | .startedAt=$t' "$SFT/
 REVIEW_CHATS_JSON="$T/chats94" "$SFT/bin/recover.sh" > "$T/log/r98cap" 2>&1; rc=$?
 ok "DEV-864 recover past 45m at the hard cap: falls back instead of idle deferral" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl' && grep -q 'reason: hard limit' '$SFT/logs/factory.jsonl' && ! grep -q 'idle [0-9]*m, the watchdog handles it' '$T/log/r98cap' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-98 reviewRoute)\" = worker-fallback ] && [ \"\$(field ENG-98 attempts)\" = 1 ]"
 
+# F1: a fallback that becomes due after the ordinary stage timeout keeps a fresh bounded progress time,
+# so watchdog.sh does not release the claim and recover.sh starts the backup worker instead of deferring.
+for spec in 60:ENG-100:silent 180:ENG-101:working; do
+  mins=${spec%%:*}; rest=${spec#*:}; key=${rest%%:*}; kind=${rest#*:}
+  prep_bot_wait "$key" "$mins" chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  OLD_F1=$(utc_ago "$mins" M)
+  jq --arg t "$OLD_F1" '.stageStartedAt=$t | .updatedAt=$t | .startedAt=$t' "$SFT/state/claims/test-app/$key/state.json" > "$SFT/state/claims/test-app/$key/state.json.tmp" && mv "$SFT/state/claims/test-app/$key/state.json.tmp" "$SFT/state/claims/test-app/$key/state.json"
+  if [ "$kind" = silent ]; then
+    chats_state "$T/chats-f1-$mins" '{"state":"settled","at":1767139200000,"outcome":"success"}' false
+  else
+    chats_running "$T/chats-f1-$mins"
+  fi
+  : > "$STUB_LOG"
+  REVIEW_CHATS_JSON="$T/chats-f1-$mins" "$SFT/bin/review-stage.sh" check "$key" > "$T/log/f1-check-$mins" 2>&1; rc=$?
+  ok "DEV-864 F1 check at $mins minutes: prints FALLBACK and records worker-fallback with a fresh reviewRouteAt" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/f1-check-$mins' && [ \"\$(field $key reviewRoute)\" = worker-fallback ] && [ -n \"\$(field $key reviewRouteAt)\" ]"
+  : > "$STUB_LOG"
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/f1-wd-$mins" 2>&1; rc=$?
+  ok "DEV-864 F1 at $mins minutes: watchdog keeps the fresh fallback instead of releasing it" "[ $rc = 0 ] && ! grep -q 'WOULD release' '$T/log/f1-wd-$mins' && grep -q 'ok $key:' '$T/log/f1-wd-$mins'"
+  : > "$STUB_LOG"
+  "$SFT/bin/recover.sh" > "$T/log/f1-rec-$mins" 2>&1; rc=$?
+  ok "DEV-864 F1 at $mins minutes: recover starts the backup worker instead of idle deferral" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'idle [0-9]*m, the watchdog handles it' '$T/log/f1-rec-$mins' && [ \"\$(field $key reviewRoute)\" = worker-fallback ] && [ \"\$(field $key attempts)\" = 1 ]"
+done
+
+# F1 failure B: recover records worker-fallback but starts no worker (over the global cap); the next sweep
+# keeps the claim on the fresh reviewRouteAt and retries the backup worker instead of releasing it.
+prep_bot_wait ENG-102 11 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+chats_state "$T/chats-f1-cap" null false
+cp "$SFT/intake-policy.json" "$T/pol-f1-cap.bak"
+jq '.limits.maxConcurrentImplementations=0' "$SFT/intake-policy.json" > "$T/pol-f1-cap" && mv "$T/pol-f1-cap" "$SFT/intake-policy.json"
+: > "$STUB_LOG"
+REVIEW_CHATS_JSON="$T/chats-f1-cap" "$SFT/bin/recover.sh" > "$T/log/f1-cap1" 2>&1; rc=$?
+ok "DEV-864 F1 over cap: recover records worker-fallback and starts no worker" "[ $rc = 0 ] && [ \"\$(field ENG-102 reviewRoute)\" = worker-fallback ] && [ -n \"\$(field ENG-102 reviewRouteAt)\" ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'over global implementation cap' '$T/log/f1-cap1'"
+: > "$STUB_LOG"
+"$SFT/bin/watchdog.sh" --dry > "$T/log/f1-cap-wd" 2>&1; rc=$?
+ok "DEV-864 F1 over cap: watchdog keeps the claim instead of releasing it" "[ $rc = 0 ] && ! grep -q 'WOULD release' '$T/log/f1-cap-wd' && grep -q 'ok ENG-102:' '$T/log/f1-cap-wd'"
+cp "$T/pol-f1-cap.bak" "$SFT/intake-policy.json"
+: > "$STUB_LOG"
+"$SFT/bin/recover.sh" > "$T/log/f1-cap2" 2>&1; rc=$?
+ok "DEV-864 F1 over cap: next recover sweep retries and starts the backup worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'idle [0-9]*m, the watchdog handles it' '$T/log/f1-cap2' && [ \"\$(field ENG-102 attempts)\" = 1 ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

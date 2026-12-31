@@ -26,6 +26,8 @@
 # A waiting bot review (stage review, reviewRoute bot, no botReplyAt) with no startInProgress mark and a readable
 # botSentAt age of at most limits.workerHardCapMinutes plus limits.stageTimeoutMinutes is kept with an ok line and no
 # Orca call, so recover.sh decides the fallback; a missing or unreadable botSentAt gets no exemption.
+# A review route change records reviewRouteAt, which counts as progress like a stage change, so a claim switched to
+# worker-fallback gets a fresh stage timeout to start the backup worker instead of being released at once.
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
 # failures release regardless of the worker, so the DEV-547 guarantees stay intact.
 # A Done or Canceled ticket is left alone: the watchdog prints and logs one skip line and changes nothing, and an

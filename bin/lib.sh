@@ -378,12 +378,12 @@ _factory_marker_wait() {
 }
 _factory_running_record
 _factory_marker_wait "$@"
-# Newest of heartbeatAt, stageStartedAt, updatedAt, startedAt. A stage change is progress
-# by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
-# is newer. ISO-8601 UTC timestamps sort chronologically as strings.
-progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
-# Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
-progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
+# Newest of heartbeatAt, stageStartedAt, updatedAt, startedAt and reviewRouteAt. A stage change
+# or a review route change is progress by itself, and merge.sh writes heartbeatAt while it waits
+# on CI, so count from whichever is newer. ISO-8601 UTC timestamps sort chronologically as strings.
+progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt, .reviewRouteAt] | map(select(. != null)) | sort | last // empty' "$1"; }
+# Newest of stageStartedAt, updatedAt, startedAt and reviewRouteAt: progress that is not a heartbeat.
+progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt, .reviewRouteAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 # local_branch_head REPO_DIR BRANCH: print the commit id of refs/heads/BRANCH in REPO_DIR when readable, else nothing.
 local_branch_head() {
   local repo=$1 branch=$2 head

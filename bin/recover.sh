@@ -13,7 +13,9 @@
 #   stage review, reviewRoute bot, no botReplyAt : skip and use no attempt inside stageRouting.botReplyTimeoutMinutes,
 #     and past it while the bot chat is still working (lastTurn.state open) or cannot be read, bounded by
 #     limits.workerHardCapMinutes; once the chat is stopped or silent, or at the hard limit -> fall back to the worker
-#     route once. Decided before the ordinary idle deferral and the attempt cap.
+#     route once. Decided before the ordinary idle deferral and the attempt cap. The route change records
+#     reviewRouteAt, which counts as progress like a stage change, so a fallback that starts no worker gets the
+#     ordinary stage timeout to retry instead of being skipped as idle at once.
 #   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
 #     handled like ci-wait/merge-queue (never relaunched; no PR resets the claim)
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
