@@ -166,8 +166,8 @@ ok "the policy maps project names to slugs including derived and GitLab slugs" "
 ok "an unknown project keeps its name with a null repository" "echo '$RJ' | jq -e '(.merged_by_repository | map(select(.project == \"Unknown Project\")) | .[0]) == {project:\"Unknown Project\", repository:null, merged:1}' >/dev/null"
 ok "the first and last day and the first line's day are partial" "echo '$RJ' | jq -e --arg fd '$PREV_DAY' '(.merged_by_day | length) == 8 and .merged_by_day[0].partial == true and .merged_by_day[-1].partial == true and (.merged_by_day | map(select(.day == \$fd)) | .[0].partial) == true and ([.merged_by_day[] | select(.partial == true)] | length) == 3' >/dev/null"
 ok "old worker-report json fields stay present with their values" "echo '$RJ' | jq -e --arg ft '$PREV_END' '(.days == 7) and ((.cutoff | type) == \"string\") and (.workers_total == 0) and (.workers_per_merged == 0) and ((.tickets | length) == 4) and (.unmerged_workers == 0) and (.by_stage == []) and (.fix_rounds.total == 0) and (.cost.total == null) and (.usage == null) and (.log_first_time == \$ft) and (.log_lines == 6) and (.policy_read == true)' >/dev/null"
-RT=$(FACTORY_POLICY="$POL" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --no-usage)
 # shellcheck disable=SC2034 # RT is read inside eval
+RT=$(FACTORY_POLICY="$POL" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --no-usage)
 ok "old text output stays unchanged and does not mention the new fields" "printf '%s\n' \"\$RT\" | grep -q '^Worker report, last 7 days$' && printf '%s\n' \"\$RT\" | grep -q 'workers per merged pull request: 0' && ! printf '%s\n' \"\$RT\" | grep -q 'merged_by_day' && ! printf '%s\n' \"\$RT\" | grep -q 'log_first_time'"
 GAP=$T/gap.jsonl
 FIRST3=$(utc_ago 3 d)

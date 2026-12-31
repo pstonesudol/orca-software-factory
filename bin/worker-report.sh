@@ -96,8 +96,10 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   | ({failed_check:0, review_finding:0, conflict:0, restart:0, unknown:0} + $bc_raw) as $by_cause
   | ($w | map(select(.stage == "fix"))) as $wf
   | ($wf | map(select((disp_key as $d | ($fr_dispatch | index($d)) == null)) | disp_key) | unique | length) as $not_recorded
-  | ($merged | map(. as $k | {issue:$k, workers:($w | map(select(.issue == $k)) | length),
-       prs:($m | map(select(.issue == $k) | .pr) | unique)})) as $per
+  | ($w | group_by(.issue) | map({key:(.[0].issue | tojson), value:length}) | from_entries) as $w_by_issue
+  | ($m | group_by(.issue) | map({key:(.[0].issue | tojson), value:(map(.pr) | unique)}) | from_entries) as $mprs_by_issue
+  | ($merged | map(. as $k | {issue:$k, workers:($w_by_issue[($k | tojson)] // 0),
+       prs:($mprs_by_issue[($k | tojson)] // [])})) as $per
   | ($per | map(.workers) | add // 0) as $mw
   | ($per | map(.prs | length) | add // 0) as $mp
   | (reduce $m[] as $e ({seen:{}, list:[]};
