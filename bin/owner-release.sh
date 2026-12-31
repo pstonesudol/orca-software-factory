@@ -759,12 +759,16 @@ read_ticket() { # KEY OUT_JSON
            else error("labels") end) as $rawlabels
           | ($rawlabels | map(label_name) | unique) as $labels
           | ($i.state) as $st
-          | (if ($i.project | type) == "object" then ($i.project.name // null)
-             elif ($i.project | type) == "string" then $i.project
-             else null end) as $proj
+          | (if ($i | has("project") | not) or ($i.project == null) then null
+             elif ($i.project | type) == "object" then
+               (if ($i.project.name == null) then null
+                elif (($i.project.name | type) == "string") and (($i.project.name | length) > 0) then $i.project.name
+                else error("project") end)
+             elif ($i.project | type) == "string" then
+               (if ($i.project | length) > 0 then $i.project else null end)
+             else error("project") end) as $proj
           | if ($st | type) != "object" or (($st.name | type) != "string") or (($st.name | length) == 0)
                or (($st.type | type) != "string") or (($st.type | length) == 0) then error("state")
-            elif ($proj | type) != "string" or ($proj | length) == 0 then error("project")
             else
               {key: $k, project: $proj,
                stateName: ($st.name | gsub("[[:cntrl:]]+"; " ")),
@@ -823,9 +827,12 @@ run_release() {
   if ! read_ticket "$KEY" "$WORK/ticket1.json"; then
     emit_release 6 false false ticket-unreadable "The ticket $KEY could not be read from Linear." "" not-tried not-tried not-tried '[]'
   fi
-  REL_PROJECT=$(jq -r '.project' "$WORK/ticket1.json" 2>/dev/null)
+  REL_PROJECT=$(jq -r '.project // ""' "$WORK/ticket1.json" 2>/dev/null)
   init_remaining=$(remaining_excluded "$WORK/ticket1.json")
 
+  if [ -z "$REL_PROJECT" ]; then
+    emit_release 4 false false unknown-project "The ticket $KEY has no Linear project, so it is not configured for the factory." "" not-tried not-tried not-tried "$init_remaining"
+  fi
   if ! grep -Fxq -- "$REL_PROJECT" "$WORK/projects.txt"; then
     emit_release 4 false false unknown-project "The project $REL_PROJECT is not configured for the factory." "$REL_PROJECT" not-tried not-tried not-tried "$init_remaining"
   fi

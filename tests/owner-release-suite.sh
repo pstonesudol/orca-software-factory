@@ -537,6 +537,18 @@ reset_env
 add_issue ENG-1 "Unknown Project" Todo unstarted '[]'
 refuse_case "an unknown project" ENG-1 4 unknown-project
 reset_env
+add_issue ENG-1 "Test App" Todo unstarted '["plan-approval-required"]'
+issue_set ENG-1 '.project=null'
+: > "$STUB_LOG"
+run_cmd release ENG-1 --json
+ok "a ticket with no project refuses unknown-project with project null and zero writes" "[ $rc = 4 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"unknown-project\" and .project==null and .changed==false' >/dev/null && no_writes"
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '["plan-approval-required"]'
+issue_set ENG-1 'del(.project)'
+: > "$STUB_LOG"
+run_cmd release ENG-1 --json
+ok "a ticket with a missing project field refuses unknown-project with zero writes" "[ $rc = 4 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"unknown-project\" and .project==null and .changed==false' >/dev/null && no_writes"
+reset_env
 add_issue ENG-1 "Test App" Done completed '[]'
 refuse_case "a Done ticket" ENG-1 4 finished
 reset_env
