@@ -1,13 +1,20 @@
 #!/bin/bash
 # usage.sh [--days N] [--json]
 # Reads token usage from Claude Code session records and the OpenCode database (both read only)
-# and prints one JSON document of tokens per merged pull request, by stage and model.
+# and prints one JSON document of tokens and estimated list-price cost per merged pull request,
+# by stage and model.
 # It matches usage to worker starts by dispatch id, keeps Factory Lead usage as coordination
 # and reports usage that cannot be matched to a stage as unmatched.
+# Prices come from the dated table below; models without a price stay unpriced and are reported
+# separately, never counted as zero. The cost is an estimate at list price that may differ from the
+# real bill.
 # Overrides: FACTORY_USAGE_CLAUDE_DIR, FACTORY_USAGE_OPENCODE_DB, FACTORY_USAGE_LEAD_RE,
 # FACTORY_LOG and FACTORY_SF. Writes only to a temporary directory removed on exit.
 # Bash 3.2 safe, uses only jq, sqlite3 and standard tools. No network calls.
 set -uo pipefail
+
+# Dated list-price table in USD per million tokens. Update rates, checked date and sources together.
+PRICE_TABLE='{"checked":"2026-12-29","currency":"USD","unit":"per million tokens","sources":["https://platform.claude.com/docs/en/about-claude/pricing","https://models.dev"],"models":{"claude-opus-5-6":{"provider":"any","input":4,"cache_write_5m":5,"cache_write_1h":8,"cache_read":0.20,"output":20},"claude-opus-5":{"provider":"any","input":5,"cache_write_5m":6.25,"cache_write_1h":10,"cache_read":0.50,"output":25},"claude-sonnet-5-6":{"provider":"any","input":2,"cache_write_5m":2.50,"cache_write_1h":4,"cache_read":0.10,"output":10},"claude-sonnet-5":{"provider":"any","input":2,"cache_write_5m":2.50,"cache_write_1h":4,"cache_read":0.20,"output":10},"deepseek-v4.1-flash":{"provider":"opencode-go","input":0.15,"cache_write_5m":null,"cache_write_1h":null,"cache_read":0.003,"output":0.60}}}'
 
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 LOG="${FACTORY_LOG:-$SF/logs/factory.jsonl}"
@@ -143,6 +150,8 @@ else
             cwd:(.cwd // ""),
             input:((.message.usage.input_tokens // 0) | num),
             cache_write:((.message.usage.cache_creation_input_tokens // 0) | num),
+            cache_write_5m:(if ((.message.usage.cache_creation? | type) == "object") then ((.message.usage.cache_creation.ephemeral_5m_input_tokens // 0) | num) else 0 end),
+            cache_write_1h:(if ((.message.usage.cache_creation? | type) == "object") then ((.message.usage.cache_creation.ephemeral_1h_input_tokens // 0) | num) else 0 end),
             cache_read:((.message.usage.cache_read_input_tokens // 0) | num),
             output:((.message.usage.output_tokens // 0) | num)
           }
@@ -328,6 +337,8 @@ else
           cwd: ($smap[$sid].dir // $smap[$root].dir // ""),
           input: (($tok.input // 0) | num),
           cache_write: (($tok.cache.write // 0) | num),
+          cache_write_5m: 0,
+          cache_write_1h: 0,
           cache_read: (($tok.cache.read // 0) | num),
           output: ((($tok.output // 0) | num) + (($tok.reasoning // 0) | num)),
           dispatch: dispatch_of($sid; $smap; $dmap; ($row.time_created | num); 0)
@@ -349,6 +360,61 @@ fi
 
 jq -n -c "$TS_JQ"'
   def total_of: (.fresh_input // 0) + (.cache_write // 0) + (.cache_read // 0) + (.output // 0);
+  def price_key:
+    if . == null then ""
+    else (tostring | split("/") | last | sub("-[0-9]{8}$"; "")) end;
+  def price_of($model; $provider; $prices):
+    ($prices.models[($model | price_key)] // null) as $p
+    | if $p == null then null
+      elif ($p.provider == "any" or $p.provider == $provider) then $p
+      else null end;
+  def unpriced_reason($model):
+    ($model | price_key) as $k
+    | if ($k | test("^claude-haiku-5[-.]5$")) then
+        "no rate or source was supplied; prompts over 100,000 tokens cost more, so it must be priced per request"
+      elif ($k == "opus" or $k == "sonnet" or $k == "haiku") then "model alias without a version"
+      else "not in the price table" end;
+  def row_cost($prices):
+    . as $r
+    | price_of($r.model; $r.provider; $prices) as $p
+    | ($r.cache_write_5m // 0) as $w5r
+    | ($r.cache_write_1h // 0) as $w1r
+    | ($r.cache_write // 0) as $cw
+    | (if ($w5r + $w1r) > $cw then {w5:0, w1:0, unknown:$cw}
+       else {w5:$w5r, w1:$w1r, unknown:($cw - $w5r - $w1r)} end) as $split
+    | if $p == null then
+        {usd:null,
+         unpriced_tokens:(($r.input // 0) + $cw + ($r.cache_read // 0) + ($r.output // 0)),
+         assumed_cache_write_tokens:0}
+      else
+        ($p.cache_write_5m // $p.input) as $r5
+        | ($p.cache_write_1h // $p.input) as $r1
+        | (((($r.input // 0) * $p.input)
+            + ($split.w5 * $r5)
+            + ($split.w1 * $r1)
+            + ($split.unknown * $p.input)
+            + (($r.cache_read // 0) * $p.cache_read)
+            + (($r.output // 0) * $p.output)) / 1000000) as $usd
+        | {usd:$usd,
+           unpriced_tokens:0,
+           assumed_cache_write_tokens:($split.unknown
+             + (if $p.cache_write_5m == null then $split.w5 else 0 end)
+             + (if $p.cache_write_1h == null then $split.w1 else 0 end))}
+      end;
+  def cost_sum($arr):
+    if ($arr | length) == 0 then {usd:0, unpriced_tokens:0, assumed_cache_write_tokens:0}
+    else
+      ($arr | map(select(.usd != null))) as $priced
+      | {usd:(if ($priced | length) == 0 then null else ($priced | map(.usd) | add) end),
+         unpriced_tokens:($arr | map(.unpriced_tokens) | add // 0),
+         assumed_cache_write_tokens:($arr | map(.assumed_cache_write_tokens) | add // 0)}
+    end;
+  def r6: if . == null then null else ((. * 1000000 | round) / 1000000) end;
+  def round_cost: {usd:(.usd | r6), unpriced_tokens:.unpriced_tokens, assumed_cache_write_tokens:.assumed_cache_write_tokens};
+  def per_cost($c; $n):
+    {usd:(if $c.usd == null then null else (($c.usd / $n) | r6) end),
+     unpriced_tokens:(($c.unpriced_tokens / $n) | r6),
+     assumed_cache_write_tokens:(($c.assumed_cache_write_tokens / $n) | r6)};
   def tok_sum($arr):
     {
       fresh_input: ($arr | map(.fresh_input) | add // 0),
@@ -463,18 +529,67 @@ jq -n -c "$TS_JQ"'
           $r + {group:"unmatched", stage:null, reason:"no-dispatch", place:($d | place_of)}
         end
     )) as $classified
-  | ($classified | map({
-      group:.group, stage:.stage, model:(.model // "unknown"),
-      reason:(.reason // null), place:(.place // null),
-      fresh_input:.input, cache_write:.cache_write, cache_read:.cache_read, output:.output,
-      total:(.input + .cache_write + .cache_read + .output)
-    })) as $flat
+  | ($classified | map(. as $r
+      | ($r | row_cost($prices)) as $rc
+      | {
+          group:$r.group, stage:$r.stage, model:($r.model // "unknown"),
+          provider:($r.provider // null),
+          reason:($r.reason // null), place:($r.place // null),
+          issue:(if $r.dispatch != null and (($dmap[$r.dispatch] // null) != null) then $dmap[$r.dispatch].issue else null end),
+          fresh_input:$r.input, cache_write:$r.cache_write, cache_read:$r.cache_read, output:$r.output,
+          total:($r.input + $r.cache_write + $r.cache_read + $r.output),
+          usd:$rc.usd, unpriced_tokens:$rc.unpriced_tokens,
+          assumed_cache_write_tokens:$rc.assumed_cache_write_tokens
+        })) as $flat
   | ($flat | group_by([.group, (.stage // ""), (.model // "")])
-     | map(tok_sum(.) + {group:.[0].group, stage:.[0].stage, model:.[0].model})
+     | map(tok_sum(.) + {group:.[0].group, stage:.[0].stage, model:.[0].model,
+                         cost:(cost_sum(.) | round_cost)})
      | sort_by([.group, (.stage // ""), .model])) as $rows
   | (($claude_status == "ok" or $claude_status == "partial") or ($oc_status == "ok" or $oc_status == "partial")) as $any_readable
   | ($any_readable
      | if $any_readable then tok_sum($flat) else null end) as $totals
+  | (if $any_readable then {
+       all: cost_sum($flat),
+       merged: cost_sum($flat | map(select(.group == "merged"))),
+       not_merged: cost_sum($flat | map(select(.group == "not_merged"))),
+       coordination: cost_sum($flat | map(select(.group == "coordination"))),
+       unmatched: cost_sum($flat | map(select(.group == "unmatched")))
+     } else null end) as $ct
+  | (if ($merged_prs > 0 and $ct != null) then {
+       all: per_cost($ct.all; $merged_prs),
+       merged: per_cost($ct.merged; $merged_prs),
+       not_merged: per_cost($ct.not_merged; $merged_prs),
+       coordination: per_cost($ct.coordination; $merged_prs),
+       unmatched: per_cost($ct.unmatched; $merged_prs)
+     } else null end) as $cpr
+  | ($flat | map(select(.usd == null))
+     | group_by([.model, (.provider // "")])
+     | map({
+         model: .[0].model,
+         provider: .[0].provider,
+         tokens: (map(.total) | add // 0),
+         reason: unpriced_reason(.[0].model)
+       })
+     | sort_by([-(.tokens), .model, (.provider // "")])) as $unpriced
+  | ($flat | map(select(.group == "merged" and .issue != null))
+     | group_by(.issue)
+     | map(. as $trows
+         | (cost_sum($trows)) as $tc
+         | {issue:$trows[0].issue,
+            prs:($merged_map[$trows[0].issue] // []),
+            usd:$tc.usd,
+            unpriced_tokens:$tc.unpriced_tokens})
+     | sort_by([
+         (if .unpriced_tokens == 0 then 0 else 1 end),
+         (if .unpriced_tokens == 0 then -(if .usd == null then 0 else .usd end)
+          elif .usd == null then 1 else 0 end),
+         (if (.unpriced_tokens > 0 and .usd != null) then -.usd else 0 end),
+         .issue
+       ])) as $ranked_tickets
+  | ($ranked_tickets[0:10] | map(.usd |= r6)) as $top_tickets
+  | (if ($ranked_tickets | length) > 10 then
+       ($ranked_tickets[10:] | map(select(.unpriced_tokens > 0)) | length)
+     else 0 end) as $unpriced_not_shown
   | {
       days:$days,
       cutoff:$cutoff,
@@ -501,9 +616,25 @@ jq -n -c "$TS_JQ"'
             place: (.[0].place // "other"),
             total: (map(.total) | add // 0)
           })
-        | sort_by(.reason, .place))
+        | sort_by(.reason, .place)),
+      cost:{
+        estimate:true,
+        prices:$prices,
+        totals:(if $ct == null then null else {
+          all:($ct.all | round_cost),
+          merged:($ct.merged | round_cost),
+          not_merged:($ct.not_merged | round_cost),
+          coordination:($ct.coordination | round_cost),
+          unmatched:($ct.unmatched | round_cost)
+        } end),
+        per_merged_pr:$cpr,
+        unpriced:$unpriced,
+        top_tickets:$top_tickets,
+        unpriced_tickets_not_shown:$unpriced_not_shown
+      }
     }
-' --argjson days "$DAYS" --arg cutoff "$CUTOFF" --argjson cutoff_ms "$CUTOFF_MS" \
+' --argjson prices "$PRICE_TABLE" \
+  --argjson days "$DAYS" --arg cutoff "$CUTOFF" --argjson cutoff_ms "$CUTOFF_MS" \
   --arg lead_re "$LEAD_RE" \
   --arg claude_status "$CLAUDE_STATUS" --arg claude_msg "$CLAUDE_MSG" \
   --arg oc_status "$OC_STATUS" --arg oc_msg "$OC_MSG" \

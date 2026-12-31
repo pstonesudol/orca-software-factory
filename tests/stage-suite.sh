@@ -253,6 +253,20 @@ ok "review spec: requires the REVIEW verdict line" "grep -q 'REVIEW: APPROVED' '
 ok "review spec: requires the HEAD line with the head commit reviewed" "grep -q 'HEAD: <the head commit you reviewed>' '$REVIEW' && grep -q 'full head sha' '$REVIEW'"
 ok "review spec: requires the MODEL line" "grep -q 'MODEL: <your model id>' '$REVIEW'"
 ok "review spec: keeps the marked finding shapes and why-missed" "grep -q 'FINDING <n> \[blocking\]: <finding text>' '$REVIEW' && grep -q 'FINDING <n> \[non-blocking\]: <finding text>' '$REVIEW' && grep -q 'why-missed' '$REVIEW'"
+echo "--- every stage prompt carries the local check wrapper rule"
+for stage in triage architect spec dev qa review fix; do
+  if [ "$stage" = fix ]; then
+    SPEC=$("$SF/bin/stage.sh" ENG-1 "$stage" "$T/fix-extra.md" 2>"$T/err"); rc=$?
+  else
+    SPEC=$("$SF/bin/stage.sh" ENG-1 "$stage" 2>"$T/err"); rc=$?
+  fi
+  ok "stage.sh $stage: exit 0 with the local check rule" "[ $rc = 0 ] && [ -s '$SPEC' ]"
+  ok "$stage spec: requires with-check.sh -- <command> for every local check" "grep -q 'every local check (test suites, lint, typecheck, shellcheck, actionlint, unit tests, builds used as a check and the policy test commands) as .*with-check.sh -- <command>' '$SPEC'"
+  ok "$stage spec: names bash -c for a compound command" "grep -q 'with bash -c for a compound command' '$SPEC'"
+  ok "$stage spec: wraps each suite or shard on its own and forbids parallel suites in one wrapper" "grep -q 'wrap each suite or shard on its own and never start several suites in parallel inside one wrapper' '$SPEC'"
+  ok "$stage spec: sends e2e only through with-lock.sh e2e" "grep -q 'run e2e through .*with-lock.sh e2e -- <command> only' '$SPEC'"
+  ok "$stage spec: says a waiting line is not a hang and do not stop and restart" "grep -q 'waiting for a free check slot line is not a hang' '$SPEC' && grep -q 'do not stop and restart it, because that loses its place' '$SPEC'"
+done
 echo "--- recorded answers for a held ticket appear in a labelled block in every stage spec"
 HELD_ANSWER_TEXT=$'Question: which port?\nAnswer: use 8080 and keep the v1 API.'
 claim_held ENG-10 "$(jq -nc --arg a "$HELD_ANSWER_TEXT" '{issue:"ENG-10",stage:"claimed",heldAnswer:$a,heldOutcome:"released",heldAnsweredBy:"architect"}')"
