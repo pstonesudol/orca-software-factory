@@ -2720,7 +2720,6 @@ docs_only() { # KEY
   fi
   return 1
 }
-# Wording shared by logs and the PR skip line.
 # The label that opts a qualifying ticket into the short plan. An empty string turns the opt-in off.
 short_plan_label() { jq -r '.stages.shortPlanLabel // "short-plan"' "$POL"; }
 # The label that always forces normal planning. An empty string turns the force off.
