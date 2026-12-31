@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -55,9 +55,10 @@ jobs:
       - name: Test suites shard
         env:
           SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           set -eo pipefail
-          plan="$(bash scripts/shard-suites.sh --shards 5 "$SHARD")"
+          plan="$(bash scripts/shard-suites.sh --shards "$SHARD_TOTAL" "$SHARD")"
           if [ -z "$plan" ]; then
             echo "no test suites planned for shard $SHARD" >&2
             exit 1
