@@ -461,7 +461,7 @@ EOS
 done
 chmod +x "$SF/bin/score-summary.sh"
 clear_stubs() {
-  unset STUB_approvals_RC STUB_approvals_OUT STUB_release_holds_RC STUB_watchdog_RC STUB_recover_RC STUB_remediate_RC STUB_remediate_OUT \
+  unset STUB_approvals_RC STUB_approvals_OUT STUB_release_holds_RC STUB_release_holds_OUT STUB_watchdog_RC STUB_recover_RC STUB_recover_OUT STUB_remediate_RC STUB_remediate_OUT \
     STUB_cleanup_RC STUB_cleanup_OUT STUB_score_failures_RC STUB_score_failures_OUT STUB_intake_start_RC STUB_intake_start_OUT \
     STUB_idea_list_RC STUB_idea_list_OUT STUB_idea_split_RC STUB_idea_split_OUT STUB_SCORE_RC
 }
@@ -509,6 +509,55 @@ EOS
 reset_status; clear_stubs; run health
 ok "health: work the scripts finished leaves nothing to decide and starts no session" "[ $rc = 1 ] && [ ! -s '$T/out' ] && grep -q '^recover ' '$T/calls' && grep -q '^remediate ' '$T/calls' && jq -e '.outcome==\"quiet\"' '$(RJ health)' >/dev/null"
 ok "health scripts run in the planned order" "[ \"\$(grep -oE '^(approvals|release-holds|watchdog|recover|remediate|cleanup|score-failures) ' '$T/calls' | tr -d ' ' | tr '\\n' ' ')\" = 'approvals release-holds watchdog recover remediate cleanup score-failures ' ]"
+# DEV-885: failed recover and release-holds lines are failures even when the script exits 0.
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+echo "dry-run recover WOULD resume ENG-1 stage dev"
+exit 0
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs; export STUB_recover_OUT='resume of ENG-1 failed'; run health
+ok "DEV-885 stub: a failed recover resume line is a failure report even when recover exits 0" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/out' && jq -e '.outcome==\"failure\" and (.decisions|length)==0 and (.failures|length)==1 and .failures[0].script==\"recover.sh\" and .failures[0].exitCode==1 and .failures[0].lines==[\"resume of ENG-1 failed\"]' '$(RJ health)' >/dev/null && grep -q '^score-failures ' '$T/calls'"
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+echo "dry-run release-holds WOULD release ENG-1: blockerIssue ENG-9 settled (resume stage architect)"
+exit 0
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs; export STUB_release_holds_OUT='skip ENG-1: cannot clear hold'; run health
+ok "DEV-885 stub: a failed release-holds hold clear is a failure report even when it exits 0" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/out' && jq -e '.outcome==\"failure\" and (.decisions|length)==0 and (.failures|length)==1 and .failures[0].script==\"release-holds.sh\" and .failures[0].exitCode==1 and .failures[0].lines==[\"skip ENG-1: cannot clear hold\"]' '$(RJ health)' >/dev/null && grep -q '^score-failures ' '$T/calls'"
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+echo "dry-run recover WOULD resume ENG-1 stage dev"
+exit 0
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs
+LONG_FAIL=$(printf 'resume of ENG-1 failed\n'; for i in $(seq 1 25); do echo "later output line $i"; done)
+export STUB_recover_OUT="$LONG_FAIL"; run health
+ok "DEV-885 stub: a failed line followed by more than 20 lines is still in the failure" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and (.failures|length)==1 and .failures[0].script==\"recover.sh\" and .failures[0].lines==[\"resume of ENG-1 failed\"]' '$(RJ health)' >/dev/null"
+reset_status; clear_stubs; export STUB_recover_RC=5 STUB_recover_OUT='resume of ENG-1 failed'; run health
+ok "DEV-885 stub: a failed recover line is a failure even when recover exits 5" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and (.failures|length)==1 and .failures[0].script==\"recover.sh\" and .failures[0].exitCode==1 and .failures[0].lines==[\"resume of ENG-1 failed\"] and ([.outputs[]|select(.script==\"recover.sh\" and .exitCode==5)]|length)==1' '$(RJ health)' >/dev/null"
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+echo "dry-run recover WOULD resume ENG-1 stage dev"
+echo "dry-run release-holds WOULD release ENG-1: blockerIssue ENG-9 settled (resume stage architect)"
+exit 0
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs; export STUB_recover_OUT=$'skip ENG-1: stage dev busy (per-ticket claim lock held); retry next sweep\nskip ENG-1: stage dev start result unknown (worker may be running); leaving the claim active for the next sweep\nresumed ENG-1 at dev' STUB_release_holds_OUT='ok ENG-1: waiting for PR 5'; run health
+ok "DEV-885 stub: routine recover and release-holds lines stay quiet with no failures" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$(RJ health)' >/dev/null"
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+echo "dry-run recover WOULD resume ENG-1 stage dev"
+exit 0
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs; export STUB_recover_OUT='resume of ENG-1 failed'; run health
+IDR=$(jq -r .id "$(RJ health)")
+"$SF/bin/sweep.sh" ack health "$IDR" >/dev/null 2>&1; ar=$?
+export STUB_recover_OUT=$'resume of ENG-1 failed\nchanged output line 1\nchanged output line 2'; run health
+ok "DEV-885 stub: the same failed line stays quiet inside the repeat window when other output lines changed" "[ $ar = 0 ] && [ $rc = 1 ] && grep -q '\"reason\":\"repeat-window\"' '$SF/logs/factory.jsonl' && [ ! -f '$(RJ health)' ]"
 # A wake on the first gate must still run the health scripts when a later gate read fails.
 cat > "$SF/precheck-health.sh" <<'EOS'
 #!/bin/bash
@@ -857,6 +906,7 @@ case "$*" in
     case "$*" in *"statusCheckRollup"*) echo '[{"name":"build","state":"pass","queued":false,"at":null}]';; *) emit_pr;; esac
     exit 0;;
   "pr list "*)
+    if [ "${STUB_F34_NO_PR:-0}" = 1 ]; then echo '[]'; exit 0; fi
     case "$*" in
       *"--head factory/ENG-2"*) printf '['; emit_pr6; printf ']\n'; exit 0;;
       *"--head factory/ENG-1"*) printf '['; emit_pr; printf ']\n'; exit 0;;
@@ -879,7 +929,9 @@ case "$1 $2" in
   "orchestration worker-show") echo '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"}}}'; exit 0;;
   "orchestration inbox") echo '{"ok":true,"result":{"messages":[]}}'; exit 0;;
   "orchestration send") echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}'; exit 0;;
-  "linear issue") echo '{"ok":true,"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"In Progress"}}}}'; exit 0;;
+  "linear issue")
+    if [ "$3" = "ENG-9" ]; then echo '{"ok":true,"result":{"issue":{"identifier":"ENG-9","labels":[],"state":{"name":"Done"}}}}'; exit 0; fi
+    echo '{"ok":true,"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"In Progress"}}}}'; exit 0;;
   "linear label"|"linear comment"|"linear status") exit 0;;
 esac
 exit 0
@@ -948,6 +1000,42 @@ mkdir -p "$F34_CLAIMS/ENG-2"
 jq -n --arg t "$OLD" '{issue:"ENG-2",repo:"acme/test-app",stage:"merge-queue",prNumber:6,mergeSubject:"Test 6 (#6)",stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$F34_CLAIMS/ENG-2/state.json"
 STUB_F34_PR6_FAIL=1 run health
 ok "F34 watchdog failure on another claim: a failure report with no rerun decision" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"watchdog.sh\" and .exitCode==2)]|length)==1 and ([.decisions[]|select(test(\"WOULD rerun merge\"))]|length)==0' '$(RJ health)' >/dev/null"
-unset STUB_MERGE_LOG STUB_MERGE_DONE STUB_F34_LABELS STUB_F34_PR6_COUNT
+# 12. DEV-885: real health gate and scripts report failed recover and hold clear lines.
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+cp "$SF/bin/claimctl.sh" "$T/claimctl.real"
+f34_reset
+mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"
+NOW=$(f34_now)
+jq -n --arg t "$NOW" '{issue:"ENG-1",repo:"acme/test-app",stage:"dev",dispatchId:"disp-1",stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$F34_CLAIMS/ENG-1/state.json"
+cat > "$SF/bin/run.sh" <<'EOS'
+#!/bin/bash
+echo "run $*" >> "$STUB_LOG"
+exit 1
+EOS
+chmod +x "$SF/bin/run.sh"
+STUB_F34_NO_PR=1 run health
+ok "DEV-885 real: a failed recover resume is reported under recover.sh" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"recover.sh\" and (.lines|index(\"resume of ENG-1 failed\"))!=null)]|length)==1' '$(RJ health)' >/dev/null"
+cp "$T/claimctl.real" "$SF/bin/claimctl.sh"
+{ head -n 1 "$T/claimctl.real"; cat <<'EOS'
+if [ "${STUB_FAIL_CLEAR_HOLD:-0}" = 1 ] && [ "${1:-}" = "set-field" ] && [ "${2:-}" = "ENG-1" ] && [ "${3:-}" = "onHold" ] && [ "${4:-}" = "false" ]; then
+  exit 1
+fi
+EOS
+tail -n +2 "$T/claimctl.real"; } > "$SF/bin/claimctl.sh"
+chmod +x "$SF/bin/claimctl.sh"
+f34_reset
+NOW=$(f34_now)
+jq -n --arg t "$NOW" '{issue:"ENG-1",repo:"acme/test-app",stage:"triage",onHold:true,blockerIssue:"ENG-9",stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$F34_CLAIMS/ENG-1/state.json"
+STUB_F34_NO_PR=1 STUB_FAIL_CLEAR_HOLD=1 run health
+ok "DEV-885 real: a failed hold clear is reported under release-holds.sh and leaves onHold true" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"release-holds.sh\" and (.lines|index(\"skip ENG-1: cannot clear hold\"))!=null)]|length)==1' '$(RJ health)' >/dev/null && jq -e '.onHold==true' '$F34_CLAIMS/ENG-1/state.json' >/dev/null"
+IDH=$(jq -r .id "$(RJ health)")
+"$SF/bin/sweep.sh" ack health "$IDH" >/dev/null 2>&1; ah=$?
+jq --arg t "$(old_iso 61)" '.acknowledgedAt=$t | .ackedAt=$t' "$SF/state/sweeps/health/ack.json" > "$T/a" && mv "$T/a" "$SF/state/sweeps/health/ack.json"
+STUB_F34_NO_PR=1 STUB_FAIL_CLEAR_HOLD=1 run health
+ok "DEV-885 real: a failing hold clear is reported again after the repeat window" "[ $ah = 0 ] && [ $rc = 0 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"release-holds.sh\" and (.lines|index(\"skip ENG-1: cannot clear hold\"))!=null)]|length)==1' '$(RJ health)' >/dev/null && jq -e '.onHold==true' '$F34_CLAIMS/ENG-1/state.json' >/dev/null"
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+cp "$T/claimctl.real" "$SF/bin/claimctl.sh"; chmod +x "$SF/bin/claimctl.sh"
+rm -rf "$HOME/orca/workspaces/test-app/eng-1-work"
+unset STUB_MERGE_LOG STUB_MERGE_DONE STUB_F34_LABELS STUB_F34_PR6_COUNT STUB_F34_NO_PR STUB_FAIL_CLEAR_HOLD
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
