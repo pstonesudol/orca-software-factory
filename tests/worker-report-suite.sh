@@ -195,6 +195,12 @@ MPJ=$(FACTORY_POLICY="$T/multi-policy.json" FACTORY_LOG="$ROLL" "$D/bin/worker-r
 ok "a policy with several JSON documents is ignored instead of failing" "[ $MPRC = 0 ] && [ ! -s '$T/mp.err' ] && echo '$MPJ' | jq -e '.policy_read == false and .merged_prs == 5 and ([.merged_by_repository[].repository] | unique) == [null]' >/dev/null"
 FACTORY_POLICY="$T/multi-policy.json" FACTORY_LOG="$ROLL" "$D/bin/worker-report.sh" --no-usage > "$T/mp.txt" 2>"$T/mp-text.err"; MPTRC=$?
 ok "a policy with several JSON documents also keeps the text report working" "[ $MPTRC = 0 ] && [ ! -s '$T/mp-text.err' ] && grep -q '^merged tickets: 4 (pull requests: 5)$' '$T/mp.txt'"
+BIGPOL=$T/big-policy.json
+jq -n '{repositories: (reduce range(0; 4000) as $i ({}; .["Project \($i)"] = {github: "acme/repo-\($i)"}))}' > "$BIGPOL"
+BIGROLL=$T/bigroll.jsonl
+printf '{"time":"%s","project":"Project 3999","issue":"ENG-70","stage":"dev","event":"merged","pr":70}\n' "$NOW" > "$BIGROLL"
+BPJ=$(FACTORY_POLICY="$BIGPOL" FACTORY_LOG="$BIGROLL" "$D/bin/worker-report.sh" --json --no-usage --days 7 2>"$T/bp.err"); BPRC=$?
+ok "a large policy is read through a file binding and still maps projects" "[ $BPRC = 0 ] && [ ! -s '$T/bp.err' ] && echo '$BPJ' | jq -e '.policy_read == true and (.merged_by_repository | map(select(.project == \"Project 3999\")) | .[0].repository) == \"repo-3999\"' >/dev/null"
 LEGACY=$T/legacy-time.jsonl
 printf '{"time":"zzz-handwritten","project":"Alpha App","issue":"ENG-60","stage":"dev","event":"worker_start"}\n' > "$LEGACY"
 LJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$LEGACY" "$D/bin/worker-report.sh" --json --no-usage --days 7)

@@ -35,12 +35,11 @@ esac
 NOW=$(date -u +%FT%TZ)
 CUTOFF=$(date -u -v-"${DAYS}"d +%FT%TZ 2>/dev/null || date -u -d "$DAYS days ago" +%FT%TZ)
 POLICY="${FACTORY_POLICY:-$SF/intake-policy.json}"
-POLICY_JSON=null
+POLICY_FILE=/dev/null
 POLICY_READ=false
 if [ -f "$POLICY" ] && [ -r "$POLICY" ]; then
-  p=$(jq -s -c 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' "$POLICY" 2>/dev/null) || p=""
-  if [ -n "$p" ]; then
-    POLICY_JSON=$p
+  if jq -s -e 'length == 1 and (.[0] | type) == "object"' "$POLICY" >/dev/null 2>&1; then
+    POLICY_FILE=$POLICY
     POLICY_READ=true
   fi
 fi
@@ -64,7 +63,7 @@ else
   USAGE_FILE=/dev/null
 fi
 
-DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOFF" --arg now "$NOW" --argjson days "$DAYS" --argjson policy "$POLICY_JSON" --argjson policy_read "$POLICY_READ" --slurpfile usagefile "$USAGE_FILE" '
+DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOFF" --arg now "$NOW" --argjson days "$DAYS" --argjson policy_read "$POLICY_READ" --slurpfile policyfile "$POLICY_FILE" --slurpfile usagefile "$USAGE_FILE" '
   def norm_cause: if . == "failed_check" or . == "review_finding" or . == "conflict" or . == "restart" or . == "unknown" then . else "unknown" end;
   def disp_key: (.dispatch // "") | if type == "string" then . else "" end;
   def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
@@ -77,9 +76,11 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
     ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
       | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
     | if (type == "string") and length > 0 and test(SLUG) then . else null end;
+  def policy_doc:
+    if (($policyfile | length) == 1) and (($policyfile[0] | type) == "object") then $policyfile[0] else null end;
   def policy_repo($p):
-    if ($p != null) and (($policy.repositories // {}) | type) == "object" and (($policy.repositories // {}) | has($p))
-    then (($policy.repositories[$p]) | if type == "object" then . else {} end | repo_slug(.))
+    if ($p != null) and (((policy_doc.repositories) // {}) | type) == "object" and (((policy_doc.repositories) // {}) | has($p))
+    then (((policy_doc.repositories[$p]) | if type == "object" then . else {} end) | repo_slug(.))
     else null end;
   [inputs | (fromjson? // empty) | select(type == "object")] as $objs
   | ([ $objs[] | .time | valid_ts | select(. != null) ] | unique
