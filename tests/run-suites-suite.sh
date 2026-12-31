@@ -174,18 +174,26 @@ wait_pid_gone() { # PIDFILE
   fi
   return 0
 }
-startwindow_case() { # NAME SIGNAL EXPECTED_RC
-  local name="$1" sig="$2" expected_rc="$3" dir="$T/case-$1" rc n gone
+# startwindow_case holds the ps stub until this case releases it, so a loaded
+# machine still gives the started suite time to write its pid files.
+startwindow_case() { # NAME SIGNAL EXPECTED_RC [SUITE_DELAY_SECONDS]
+  local name="$1" sig="$2" expected_rc="$3" delay="${4:-0}" dir="$T/case-$1" rc n gone ready in_window
   mkdir -p "$dir/tests" "$dir/bin"
   cat > "$dir/bin/ps" <<EOF
 #!/bin/bash
 touch "$dir/ps.called"
-sleep 1
+n=0
+while [ "\$n" -lt 600 ] && [ ! -f "$dir/ps.release" ]; do
+  sleep 0.1
+  n=\$((n + 1))
+done
+touch "$dir/ps.done"
 exec /bin/ps "\$@"
 EOF
   chmod +x "$dir/bin/ps"
   cat > "$dir/tests/astartwin-suite.sh" <<EOF
 #!/bin/bash
+sleep $delay
 echo \$\$ > "$dir/suite.pid"
 sleep 300 &
 echo \$! > "$dir/child.pid"
@@ -197,24 +205,33 @@ EOF
   rpid=$!
   set +m
   n=0
-  while [ "$n" -lt 100 ] && [ ! -f "$dir/ps.called" ]; do
+  ready=0
+  while [ "$n" -lt 300 ]; do
+    if [ -f "$dir/ps.called" ] && [ -s "$dir/suite.pid" ] && [ -s "$dir/child.pid" ]; then
+      ready=1
+      break
+    fi
     sleep 0.1
     n=$((n + 1))
   done
   kill -"$sig" "$rpid" 2>/dev/null || true
+  in_window=0
+  if [ "$ready" = 1 ] && [ ! -f "$dir/ps.done" ]; then in_window=1; fi
+  touch "$dir/ps.release"
   rc=0
   wait "$rpid" || rc=$?
-  ok "the ps stub marked the $sig process group lookup window" '[ -f "$dir/ps.called" ]'
-  ok "the runner exits $expected_rc after $sig during the process group lookup" '[ "$rc" = "$expected_rc" ]'
+  ok "$name: $sig was sent after both pid files existed and while the ps stub still ran" '[ "$in_window" = 1 ]'
+  ok "$name: the runner exits $expected_rc after $sig during the process group lookup" '[ "$rc" = "$expected_rc" ]'
   gone=0
   wait_pid_gone "$dir/suite.pid" && gone=1
-  ok "the just-started suite process is gone after $sig during the lookup" '[ "$gone" = 1 ]'
+  ok "$name: the just-started suite process is gone after $sig during the lookup" '[ "$gone" = 1 ]'
   gone=0
   wait_pid_gone "$dir/child.pid" && gone=1
-  ok "the just-started suite child process is gone after $sig during the lookup" '[ "$gone" = 1 ]'
+  ok "$name: the just-started suite child process is gone after $sig during the lookup" '[ "$gone" = 1 ]'
 }
 startwindow_case term TERM 143
 startwindow_case int INT 130
+startwindow_case slowstart TERM 143 2
 
 echo "--- SIGINT is not ignored in a started suite"
 fx="$T/case-sig/tests"
