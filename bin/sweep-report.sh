@@ -2,7 +2,8 @@
 # sweep-report.sh [--days N] [--since DATE --until DATE] [--json]
 # Read only report of Factory Lead sessions and tokens per day plus sweep_run outcomes:
 #   Claude records under ~/.claude/projects/*bots-factory-lead* (one count per message id)
-#   OpenCode session_v2 rows through sqlite3 -readonly (only counters, dates and ids; never message text)
+#   OpenCode session_v2 metadata joined to session_message usage records through sqlite3 -readonly
+#   (only counters, dates and ids; never message text)
 #   logs/factory.jsonl event sweep_run outcomes
 # A missing source prints "not reported", never 0. Exit 0, or 2 on bad arguments.
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
@@ -112,7 +113,18 @@ OPEN_STATUS="not reported"
 OPEN_DAILY="$T/opencode.tsv"
 ODB="${FACTORY_OPENCODE_DB:-${OPENCODE_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db}}"
 if [ -r "$ODB" ] && command -v sqlite3 >/dev/null 2>&1; then
-  if sqlite3 -readonly -separator $'\t' "$ODB" "SELECT date(CASE WHEN time_created < 100000000000 THEN time_created ELSE time_created/1000 END,'unixepoch'), id, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write FROM session_v2 WHERE directory LIKE '%factory-lead%';" > "$T/opencode.rows" 2>/dev/null; then
+  if sqlite3 -readonly -separator $'\t' "$ODB" "SELECT date(CASE WHEN m.time_created < 100000000000 THEN m.time_created ELSE m.time_created/1000 END,'unixepoch'),
+       m.session_id,
+       SUM(COALESCE(CAST(json_extract(m.data,'\$.tokens.input') AS INTEGER),0)),
+       SUM(COALESCE(CAST(json_extract(m.data,'\$.tokens.output') AS INTEGER),0) + COALESCE(CAST(json_extract(m.data,'\$.tokens.reasoning') AS INTEGER),0)),
+       SUM(COALESCE(CAST(json_extract(m.data,'\$.tokens.cache.read') AS INTEGER),0)),
+       SUM(COALESCE(CAST(json_extract(m.data,'\$.tokens.cache.write') AS INTEGER),0))
+     FROM session_message m JOIN session_v2 s ON s.id = m.session_id
+     WHERE s.directory LIKE '%factory-lead%'
+       AND m.type IN ('assistant','compaction')
+       AND json_valid(m.data)
+       AND json_type(m.data,'\$.tokens') = 'object'
+     GROUP BY 1, m.session_id;" > "$T/opencode.rows" 2>/dev/null; then
     OPEN_STATUS="reported"
     awk -F '\t' -v daysfile="$DAYSFILE" '
       BEGIN { while ((getline d < daysfile) > 0) { order[++n]=d; sess[d]=0; ti[d]=0; to[d]=0; cr[d]=0; cw[d]=0; active[d]=0 } }

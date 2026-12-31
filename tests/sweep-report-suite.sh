@@ -15,7 +15,12 @@ cat > "$H/.claude/projects/-x--orca-bots-factory-lead/a.jsonl" <<'JSON'
 {"type":"assistant","timestamp":"2026-12-23T23:59:59.000Z","sessionId":"s2","message":{"id":"m3","usage":{"input_tokens":30,"output_tokens":4,"cache_read_input_tokens":8,"cache_creation_input_tokens":3}}}
 JSON
 if command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 "$H/.local/share/opencode/opencode.db" "CREATE TABLE session_v2(id text primary key, directory text, tokens_input integer, tokens_output integer, tokens_cache_read integer, tokens_cache_write integer, time_created integer); INSERT INTO session_v2 VALUES('o1','/x/.orca/bots/factory-lead',100,20,5,1,1797981190000); INSERT INTO session_v2 VALUES('o2','/x/.orca/bots/code-reviewer',999,999,999,999,1797981190000);"
+  sqlite3 "$H/.local/share/opencode/opencode.db" "CREATE TABLE session_v2(id text primary key, parent_id text, directory text, time_created integer);
+CREATE TABLE session_message(id text primary key, session_id text, type text, seq integer, time_created integer, data text);
+INSERT INTO session_v2 VALUES('o1',NULL,'/x/.orca/bots/factory-lead',1797981190000),('o2',NULL,'/x/.orca/bots/code-reviewer',1797981190000);
+INSERT INTO session_message VALUES('m1','o1','assistant',1,1797981190000,'{\"tokens\":{\"input\":100,\"output\":20,\"reasoning\":2,\"cache\":{\"read\":5,\"write\":1}}}');
+INSERT INTO session_message VALUES('m2','o1','assistant',2,1797981200000,'{\"tokens\":{\"input\":50,\"output\":10,\"reasoning\":0,\"cache\":{\"read\":7,\"write\":2}}}');
+INSERT INTO session_message VALUES('m3','o2','assistant',1,1797981190000,'{\"tokens\":{\"input\":999,\"output\":999,\"reasoning\":0,\"cache\":{\"read\":999,\"write\":999}}}');"
 fi
 cat > "$SF/logs/factory.jsonl" <<'JSON'
 {"time":"2026-12-22T02:00:00Z","event":"sweep_run","kind":"intake","outcome":"quiet","seconds":1,"claimed":0,"started":0}
@@ -28,7 +33,7 @@ ok "JSON has three day rows in range" "[ $rc = 0 ] && jq -e '.days|length==2' '$
 ok "duplicate Claude message ids count once and sessions are distinct per day" "jq -e '.days[0].claude.sessions==1 and .days[0].claude.tokens.input==10 and .days[0].claude.tokens.output==2 and .days[0].claude.tokens.cacheRead==5 and .days[0].claude.tokens.cacheWrite==1' '$T/out' >/dev/null"
 ok "OpenCode-origin Claude records are excluded from the Claude totals" "jq -e '.days[0].claude.sessions==1 and .days[0].claude.tokens.input==10 and .days[0].claude.tokens.output==2' '$T/out' >/dev/null"
 if command -v sqlite3 >/dev/null 2>&1; then
-  ok "OpenCode Factory Lead session is counted and other directories ignored" "jq -e '.days[0].opencode.sessions==1 and .days[0].opencode.tokens.input==100' '$T/out' >/dev/null"
+  ok "OpenCode Factory Lead session usage is summed from session_message and other directories ignored" "jq -e '.days[0].opencode.sessions==1 and .days[0].opencode.tokens.input==150 and .days[0].opencode.tokens.output==32 and .days[0].opencode.tokens.cacheRead==12 and .days[0].opencode.tokens.cacheWrite==3' '$T/out' >/dev/null"
 else
   ok "OpenCode source absent reports not reported" "jq -e '.sources.opencode==\"not reported\"' '$T/out' >/dev/null"
 fi
