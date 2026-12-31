@@ -69,7 +69,7 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
-| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote`, `owner-approve` and `questions`, plus `actions`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); `actions` is present when the report carries the `actions` object; `questions` is present when the report carries the `questions` list; a missing field means an older factory, so treat it as empty | both | Never null |
+| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote`, `owner-approve` and `questions`, plus `actions`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); `owner-release` is present when `bin/owner-release.sh` exists and is described in [OWNER-RELEASE-JSON.md](OWNER-RELEASE-JSON.md); `actions` is present when the report carries the `actions` object; `questions` is present when the report carries the `questions` list; a missing field means an older factory, so treat it as empty | both | Never null |
 | `actions` | object | Dashboard action availability block | both | Never null; individual fields are never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
@@ -121,6 +121,7 @@ Any other value, including the string `"true"` or the number `1`, a missing key,
 `approve` is never null.
 
 `actions` is additive under version 1.
+The release switch `dashboard.actions.release` is not part of `actions`; `bin/owner-release.sh list --json` reports it in `releaseEnabled`, as described in [OWNER-RELEASE-JSON.md](OWNER-RELEASE-JSON.md).
 A consumer treats a missing `actions` object as all false.
 With a readable policy that has a `repositories` map and with `bin/owner-approve.sh` present, `bin/status.sh` applies the same switch rule as `bin/owner-approve.sh`, so a `false` here predicts its `switch-off` refusal.
 Otherwise the answer can differ: an unreadable policy makes `bin/owner-approve.sh` answer `policy-unreadable`, a missing `bin/owner-approve.sh` leaves nothing to answer, and a valid policy object without a `repositories` map is reported here as `approve: false` even when the switch is true, while `bin/owner-approve.sh` reads only the switch and does not require the map.
