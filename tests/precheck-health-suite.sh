@@ -74,6 +74,7 @@ case "$1 $2" in
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
     case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "orca: simulated worker-show failure for $d" >&2; exit 1;; esac
+    if [ -n "$d" ] && [ -f "$T/worker-$d.json" ]; then cat "$T/worker-$d.json"; [ -z "${STUB_WORKER_RC:-}" ] || exit "$STUB_WORKER_RC"; exit 0; fi
     if [ -n "${STUB_WORKER_JSON:-}" ]; then printf '%s\n' "$STUB_WORKER_JSON"; else
       if [ "${STUB_WORKER_DOWN:-0}" = 1 ]; then echo '{"ok":true,"result":{"stage":"settled"}}';
       else echo '{"ok":true,"result":{"stage":"running"}}'; fi
@@ -127,7 +128,7 @@ defaults() {
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
   rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
   unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_WORKER_SHOW_FAIL_IDS STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW STUB_PR_5_LABELS_JSON STUB_PR_6_LABELS_JSON
-  rm -f "$STUB_LINEAR_LABELS_FILE"
+  rm -f "$STUB_LINEAR_LABELS_FILE" "$T"/worker-*.json
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
@@ -236,6 +237,13 @@ defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","di
 open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
 run STUB_THREADS=1 STUB_WORKER_JSON='{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}}}}'
 ok "F20: a settled fix worker still reports the unresolved thread and wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-threads 4 acme/test-app' '$T/out'"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-old","dispatchStage":"fix","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+printf '%s\n' '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}},"handedOnTo":"disp-new"}}' > "$T/worker-disp-old.json"
+printf '%s\n' '{"ok":true,"result":{"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running"}}}}' > "$T/worker-disp-new.json"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1
+ok "F20: a settled fix worker whose successor is still live stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-old' '$STUB_LOG' && grep -q 'worker-show --dispatch disp-new' '$STUB_LOG' && ! grep -q 'graphql' '$STUB_LOG'"
 
 defaults
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"fix","dispatchId":"disp-1","dispatchStage":"fix","leadPending":"disp-1","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'

@@ -132,12 +132,15 @@ worker_chain_in_flight() { # DISPATCH
       ] | map(if . == null then "" else tostring end) | join("\u001f") end' 2>/dev/null) || return 0
     [ -n "$line" ] || return 0
     IFS=$'\x1f' read -r state stage detail handed <<< "$line"
+    if [ -n "$handed" ]; then
+      hops=$((hops+1)); [ "$hops" -le 5 ] || return 0
+      d=$handed
+      continue
+    fi
     case "$state" in succeeded|failed|stopped|abandoned) return 1;; esac
     case "$stage" in settled|process_stopped|released) return 1;; esac
     case "$detail" in settled|process_stopped|released) return 1;; esac
-    [ -n "$handed" ] || return 0
-    hops=$((hops+1)); [ "$hops" -le 5 ] || return 0
-    d=$handed
+    return 0
   done
   return 1
 }
