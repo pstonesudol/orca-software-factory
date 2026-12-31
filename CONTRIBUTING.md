@@ -40,17 +40,20 @@ for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh autom
 shopt -s nullglob
 for s in tests/*-suite.sh; do bash "$s"; done
 
-# 3. shellcheck (ci.yml "lint" job, which also lints ci-macos.yml through actionlint below)
+# 3. shellcheck changed shell files only (normal local run; reports a difference from lint)
+bash bin/shellcheck-changed.sh --base origin/main --severity warning --want-version 0.11.0
+
+# 4. shellcheck every script (mirror of the ci.yml "lint" job, which stays the full check on the pull request)
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
   koalaman/shellcheck:v0.11.0 -S warning \
   automations/*.sh bin/*.sh docs/assets/*.sh prechecks/*.sh setup/*.sh \
   scripts/*.sh shim/gh shim/glab shim/orca tests/*.sh tests/live/*.sh
 
-# 4. actionlint (ci.yml "lint" job)
+# 5. actionlint (ci.yml "lint" job)
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt rhysd/actionlint:1.7.12
 ```
 
-When docker is not usable, checks 3 and 4 can be run from local `shellcheck` and `actionlint` binaries with the same arguments, and the docker-based checks should be noted as not run.
+When docker is not usable, checks 4 and 5 can be run from local `shellcheck` and `actionlint` binaries with the same arguments, and the docker-based checks should be noted as not run. Check 3 prints SKIPPED when no shell file changed against the base branch.
 
 To run only the suites affected by your change, one at a time, on the Mac:
 
