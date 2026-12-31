@@ -47,7 +47,7 @@ chmod +x "$T/stub/"*
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/init.log" 2>&1 || { cat "$T/init.log"; exit 1; }
 SF="$HOME/.orca/software-factory"; P="$SF/intake-policy.json"
-jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
+jq '.enabled=true | .merge.allowBotMerge=true' "$P" > "$T/p" && mv "$T/p" "$P"
 
 defaults() {
   unset STUB_STATE_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL
@@ -88,6 +88,17 @@ ok "merge-approved label exits 0" "[ $rc = 0 ]"
 defaults; awaiting
 run STUB_COMMENTS_JSON='[{"author":"owner","body":"/merge","createdAt":"2026-01-01T00:00:00Z"}]'
 ok "owner /merge comment after awaitingSince exits 0" "[ $rc = 0 ]"
+
+defaults; awaiting
+set_overlap '.merge.allowBotMerge=false'
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "an approved awaiting claim with global allowBotMerge false exits 1 quietly and reads no approval signal" "[ $rc = 1 ] && [ ! -s '$T/out' ] && [ ! -s '$T/err' ] && ! grep -q 'issues/7/comments' '$STUB_LOG'"
+
+defaults; awaiting
+set_overlap '.merge.allowBotMerge=true | .repositories["Test App"].allowBotMerge=false'
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "an approved awaiting claim with repository allowBotMerge false exits 1 quietly and reads no approval signal" "[ $rc = 1 ] && [ ! -s '$T/out' ] && [ ! -s '$T/err' ] && ! grep -q 'issues/7/comments' '$STUB_LOG'"
+set_overlap '.repositories["Test App"].allowBotMerge=true | del(.repositories["Test App"].allowBotMerge)'
 
 defaults; awaiting
 run STUB_STATE=merged

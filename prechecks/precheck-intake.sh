@@ -1,6 +1,7 @@
 #!/bin/bash
 # Deterministic gate: wake the AI only if the factory is enabled, a non-held concurrency slot is free, the held
-# claims are under limits.maxHeldClaims, and at least one eligible ticket exists: team and project per repository,
+# claims are under limits.maxHeldClaims, an awaiting-approval claim with an owner approval signal is in a repository
+# whose allowBotMerge is true, or at least one eligible ticket exists: team and project per repository,
 # state per linear.eligibleStates (Todo), label agent-ready, no excluded label, title not starting with an excluded
 # prefix (linear.excludedTitlePrefixes), assignee per policy (linear.assignee, "me" means the owner), and in linear.onlyIssues when that list is non-empty.
 # Exit codes: 0 = work exists, wake the AI. 1 = nothing to do (a normal skip). 2 = the precheck itself failed; the reason is printed on stderr.
@@ -107,6 +108,11 @@ while IFS= read -r FACTORY_PROJECT; do
           [ $RC -eq 0 ] || err "cannot read PR state for $REPO#$PR (exit $RC): $(head -c 300 "$ERRF")"
           STATE=$(printf '%s\n' "$STATE_JSON" | jq -er .state) || err "cannot parse PR state for $REPO#$PR"
           case "$STATE" in merged|closed) wake "awaiting-settled $k $PR";; esac
+          ALLOW=$(jq -r --arg p "$FACTORY_PROJECT" '
+            .merge.allowBotMerge == true and
+            (.repositories[$p] | type == "object" and ((has("allowBotMerge") | not) or .allowBotMerge == true))
+          ' "$P" 2>"$ERRF") || err "cannot read allowBotMerge for $FACTORY_PROJECT: $(head -c 300 "$ERRF")"
+          if [ "$ALLOW" != true ]; then bump; continue; fi
           "$SF/bin/approval.sh" "$k" "$PR" >/dev/null 2>"$ERRF"; RC=$?
           case $RC in
             0) wake "awaiting-approval $k $PR";;
