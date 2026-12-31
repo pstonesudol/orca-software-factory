@@ -156,6 +156,7 @@ trap 'signal_exit TERM 143' TERM
 trap 'signal_exit INT 130' INT
 trap 'signal_exit HUP 129' HUP
 
+# Keep this variable list in step with agent_session_detected in bin/owner-approve.sh.
 agent_session_detected() {
   local v val
   for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE CLAUDE_CODE_IS_COWORK \
@@ -745,6 +746,8 @@ read_ticket() { # KEY OUT_JSON
     else
       .result.issue as $i
       | if ($i.identifier | type) != "string" or $i.identifier != $k then error("id")
+        elif ($i | has("title")) and ($i.title != null) and (($i.title | type) != "string") then error("title")
+        elif ($i | has("url")) and ($i.url != null) and (($i.url | type) != "string") then error("url")
         elif ($i | has("labels") | not) then error("labels")
         else
           (if ($i.labels | type) == "array" then $i.labels
