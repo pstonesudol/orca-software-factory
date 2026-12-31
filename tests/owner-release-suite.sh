@@ -170,6 +170,16 @@ chmod +x "$T/stub/gh" "$T/stub/orca"
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 REAL_JQ=$(command -v jq) || { echo "jq is required" >&2; exit 2; }
 export STUB_REAL_JQ="$REAL_JQ"
+cat > "$T/stub/jq" <<'EOS'
+#!/bin/bash
+if [ -n "${STUB_JQ_FAIL_MATCH:-}" ]; then
+  case "$*" in
+    *"$STUB_JQ_FAIL_MATCH"*) echo "jq forced failure" >&2; exit 3;;
+  esac
+fi
+exec "$STUB_REAL_JQ" "$@"
+EOS
+chmod +x "$T/stub/jq"
 for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
 cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
@@ -233,6 +243,7 @@ reset_env() {
   unset STUB_LIST_FAIL_PROJECT STUB_LIST_TIMEOUT_PROJECT STUB_LIST_BADJSON_PROJECT STUB_LIST_PARTIAL_PROJECT STUB_LIST_TRUNCATED_PROJECT STUB_LIST_WORKSPACE_ERROR_PROJECT STUB_LIST_EXCLUDE_KEYS
   unset STUB_PROJECT_LIST_FAIL STUB_PROJECT_LIST_BAD STUB_PROJECT_LIST_PARTIAL
   unset STUB_REL_FAIL_KEY STUB_REL_TIMEOUT_KEY
+  unset STUB_JQ_FAIL_MATCH
   unset STUB_TICKET_READ_FAIL_KEY STUB_TICKET_READ_FAIL_ON_CALL STUB_TICKET_READ_TIMEOUT_KEY STUB_TICKET_READ_BAD_KEY STUB_TICKET_READ_WRONG_KEY STUB_TICKET_READ_NOTFOUND_KEY
   unset STUB_WRITE_FAIL_STEP STUB_WRITE_FAIL_APPLIED
   unset STUB_SIGNAL_ON STUB_SIGNAL_NAME
@@ -389,7 +400,38 @@ run_cmd list --json
 unset STUB_REL_FAIL_KEY
 ok "an unreadable relation gives blockers null and blockersComplete false" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.blockersComplete == false and (.tickets[] | select(.key==\"ENG-5\") | .blockers == null) and (.tickets[] | select(.key==\"ENG-1\") | .blockers != null)' >/dev/null"
 
-echo "--- list paging and failures"
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '[]'
+write_rel ENG-1 '[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"BLK-9","state":null}}]'
+export STUB_TICKET_READ_FAIL_KEY=BLK-9
+run_cmd list --json
+unset STUB_TICKET_READ_FAIL_KEY
+ok "a failed blocker state lookup gives blockers null and blockersComplete false" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.blockersComplete == false and (.tickets[] | select(.key==\"ENG-1\") | .blockers == null)' >/dev/null"
+
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '[]'
+add_issue ENG-2 "Test App" Todo unstarted '[]'
+write_rel ENG-1 '[]'
+export STUB_REL_TIMEOUT_KEY=ENG-2 TEST_DEADLINE=1
+run_cmd list --json
+unset STUB_REL_TIMEOUT_KEY
+export TEST_DEADLINE=30
+ok "the overall deadline leaves timed-out blockers null and blockersComplete false" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.blockersComplete == false and (.tickets[] | select(.key==\"ENG-2\") | .blockers == null)' >/dev/null"
+
+echo "--- list local failure and paging"
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '[]'
+export STUB_JQ_FAIL_MATCH=raw.ndjson
+run_cmd list --json
+unset STUB_JQ_FAIL_MATCH
+ok "a failed candidate jq step answers local-error with tickets null and exit 6" "[ $rc = 6 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .code==\"local-error\" and .tickets==null and .failedProjects==[]' >/dev/null"
+reset_env
+add_issue ENG-1 "Test App" Todo unstarted '[]'
+export STUB_JQ_FAIL_MATCH=final.ndjson
+run_cmd list --json
+unset STUB_JQ_FAIL_MATCH
+ok "a failed final assembly jq step answers local-error with tickets null and exit 6" "[ $rc = 6 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .code==\"local-error\" and .tickets==null and .failedProjects==[]' >/dev/null"
+
 make_page() { # N ISSUES_JSON META_EXTRA_JSON
   printf '{"ok":true,"result":{"issues":%s,"truncated":false,"meta":%s}}\n' "$2" "$3" > "$T/pages$1.json"
 }
@@ -697,7 +739,7 @@ done
 echo "--- contract documents"
 DOC="$D/docs/OWNER-RELEASE-JSON.md"
 ok "docs/OWNER-RELEASE-JSON.md exists and links STATUS-JSON.md" "[ -f '$DOC' ] && grep -Fq '[STATUS-JSON.md](STATUS-JSON.md)' '$DOC'"
-for code in ok bad-arguments policy-unreadable projects-unreadable update-running agent-session switch-off ticket-unreadable unknown-project finished idea needs-human not-owner-ticket already-started claim-unreadable linear-unreadable already-released released partly-released release-failed unconfirmed interrupted; do
+for code in ok bad-arguments policy-unreadable projects-unreadable update-running agent-session switch-off ticket-unreadable unknown-project finished idea needs-human not-owner-ticket already-started claim-unreadable linear-unreadable local-error already-released released partly-released release-failed unconfirmed interrupted; do
   ok "the contract documents code $code" "grep -Fq -- '$code' '$DOC'"
 done
 for ec in 143 130 129; do
