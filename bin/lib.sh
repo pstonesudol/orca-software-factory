@@ -2818,9 +2818,11 @@ docs_only() { # KEY
   fi
   return 1
 }
-# The label that opts a qualifying ticket into the short plan. An empty string turns the opt-in off.
+# The label that opts a qualifying ticket into the short plan. When set in policy it must be a
+# non-empty label name with no comma or control character, which validate-policy.sh enforces.
 short_plan_label() { jq -r '.stages.shortPlanLabel // "short-plan"' "$POL"; }
-# The label that always forces normal planning. An empty string turns the force off.
+# The label that always forces normal planning. When set in policy it must be a non-empty label
+# name with no comma or control character, which validate-policy.sh enforces.
 normal_plan_label() { jq -r '.stages.normalPlanLabel // "normal-plan"' "$POL"; }
 # Which Architect prompt a ticket gets: short or normal. Short needs the short-plan label AND
 # shortPlan true on the claim; the normal-plan label always wins. Fail safe: an unreadable ticket
