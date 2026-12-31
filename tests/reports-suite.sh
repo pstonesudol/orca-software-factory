@@ -723,6 +723,7 @@ while [ "$idx" -lt "$total" ]; do
   done
   run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$TABLE_SCORES"
   [ "$RC" = 0 ] || TABLE_RC=1
+  # shellcheck disable=SC2034 # TABLE_RC is read inside eval
   jq -r '.reports.scores.data.lowScoreReasons[].reason // ""' "$T/out.json" >> "$T/table-out.txt" 2>/dev/null || TABLE_RC=1
 done
 # shellcheck disable=SC2034 # TABLE_RC is read inside eval
