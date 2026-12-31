@@ -138,6 +138,13 @@ echo "--- open: bin/pr.sh creates the merge request through the API (POST .../me
 "$SF/bin/pr.sh" ENG-9 "feat: widgets (ENG-9)" <(echo body) > "$T/pr.out" 2>&1
 ok "pr.sh calls glab api ... merge_requests -X POST, never gh" "grep -q 'merge_requests -X POST' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG'"
 
+echo "--- draft create flag is ignored and mark ready is unsupported"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.body"
+rc=0; bash -c ". '$SF/bin/forge.sh'; cr_create $REPO main factory/ENG-9 'feat: draft' <(echo body) --draft" > "$T/pr-draft.out" 2>&1 || rc=$?
+ok "GitLab cr_create with --draft still posts a normal merge request" "[ $rc = 0 ] && grep -q 'merge_requests -X POST' '$STUB_LOG' && ! grep -q 'draft' '$STUB_LOG.body'"
+rc=0; bash -c "FORGE=gitlab; . '$SF/bin/forge.sh'; cr_mark_ready $REPO 9" > "$T/mark-ready.out" 2>&1 || rc=$?
+ok "GitLab cr_mark_ready exits FG_UNSUPPORTED with a clear message" "[ $rc = 5 ] && grep -q 'not supported on GitLab (cr_mark_ready)' '$T/mark-ready.out'"
+
 echo "--- review comment: posted as a plain note (POST .../notes), never a discussion"
 : > "$STUB_LOG"
 echo "findings" > "$T/review.md"; printf 'QA: PASS\ncriteria covered\n' > "$T/qa.md"

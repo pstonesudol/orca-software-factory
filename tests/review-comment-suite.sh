@@ -14,6 +14,7 @@ cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
+  *"--json isDraft"*) printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   "pr view"*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
   "pr comment"*) exit 0;;
@@ -63,7 +64,12 @@ ok "valid QA file: posts the comment" "grep -q '^gh pr comment 12 -R acme/test-a
 ok "valid QA file: records reviewApproved on the claim" "[ \"\$(jq -r .reviewApproved '$SF/state/claims/test-app/ENG-1/state.json')\" = true ]"
 ok "valid QA file: records reviewPostedHead on the claim" "[ \"\$(jq -r .reviewPostedHead '$SF/state/claims/test-app/ENG-1/state.json')\" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]"
 
-echo "--- a CHANGES REQUESTED review clears an earlier approval and records the posted head too"
+echo "--- a draft pull request is refused and posts nothing"
+: > "$STUB_LOG"
+rc=0; STUB_IS_DRAFT=true "$SF/bin/review-comment.sh" ENG-1 12 APPROVED "$T/review.md" "$T/qa-valid.md" reviewer-model qa-model > "$T/rc-draft.out" 2>&1 || rc=$?
+ok "draft PR: review-comment refuses and posts no comment" "[ $rc -ne 0 ] && grep -q 'refusing to post a review comment on draft pull request 12' '$T/rc-draft.out' && ! grep -q '^gh pr comment' '$STUB_LOG'"
+
+echo "--- a CHANGES REQUESTED review clears an earlier approval and records the posted head too"echo "--- a CHANGES REQUESTED review clears an earlier approval and records the posted head too"
 mkdir -p "$SF/state/claims/test-app/ENG-2"
 echo '{"issue":"ENG-2","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-2/state.json"
 : > "$STUB_LOG"

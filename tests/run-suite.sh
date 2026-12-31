@@ -47,6 +47,8 @@ case "$*" in
     if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"
     else printf '[{"name":"build","state":"pass"}]\n'; fi
     exit 0;;
+  *"--json isDraft"*)
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   *"--json headRefOid"*)
     [ "${STUB_PR_HEAD_FAIL:-0}" = 1 ] && { echo "gh: simulated head read failure" >&2; exit 1; }
     printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-${STUB_HEAD_SHA:-def456}}"; exit 0;;
@@ -1345,4 +1347,18 @@ ok "DEV-757 F18: a root-cause start clears the earlier lastFixRoundKind and last
 
 cp "$T/pol.before-818" "$SFT/intake-policy.json"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo "--- review worker refuses to start while the claim's pull request is a draft"
+new_claim ENG-425
+F425="$SFT/state/claims/test-app/ENG-425/state.json"
+set_pr ENG-425 5
+"$SFT/bin/claimctl.sh" set-stage ENG-425 review
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true "$SFT/bin/run.sh" ENG-425 review claude/claude-sonnet-5-6 > "$T/run425.out" 2>&1 || rc=$?
+ok "review draft guard: run.sh exits 2 with a clear message and starts no worker" "[ $rc = 2 ] && grep -q 'refusing to start a review worker for ENG-425: PR 5 is still a draft' '$T/run425.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "review draft guard: the claim keeps its stage and records no dispatch" "jq -e '.stage==\"review\" and (has(\"dispatchId\")|not) and (has(\"startInProgress\")|not)' '$F425' >/dev/null"
+: > "$STUB_LOG"
+rc=0; STUB_IS_DRAFT=false "$SFT/bin/run.sh" ENG-425 review claude/claude-sonnet-5-6 > "$T/run425b.out" 2>&1 || rc=$?
+ok "review draft guard: a ready pull request starts the review worker as before" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ]"
+"$SFT/bin/claimctl.sh" set-stage ENG-425 done >/dev/null 2>&1 || true
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

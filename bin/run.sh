@@ -99,6 +99,14 @@ append_docker_note() { # SPEC_FILE STAGE_NAME
       log "$K" "$logstage" "docker-ok probe returned unexpected status: $st";;
   esac
 }
+if [ "$S" = review ]; then
+  REVIEW_PR=$(fix_pr_number "$K" "$(claim_dir "$K")/state.json" 2>/dev/null || true)
+  if [[ "$REVIEW_PR" =~ ^[0-9]+$ ]] && is_draft "$REPO_GH" "$REVIEW_PR"; then
+    echo "refusing to start a review worker for $K: PR $REVIEW_PR is still a draft; mark it ready first"
+    log "$K" review "refused: PR $REVIEW_PR is still a draft"
+    exit 2
+  fi
+fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=""
 if [ "$S" != fix ]; then

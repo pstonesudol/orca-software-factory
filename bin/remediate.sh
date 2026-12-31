@@ -595,6 +595,11 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   LOCK_HELD=1
+  if draft_during_qa && is_draft "$REPO_GH" "$PR"; then
+    echo "skip $K PR $PR: draft pull request is still in QA"
+    [ "$DRY" = 1 ] || log "$K" remediate "skipped draft pull request PR $PR (draftDuringQa)"
+    unlock_claim; continue
+  fi
   PENDING_ATTEMPTS=0
   PENDING_CLASH=0
   PENDING_REVIEW=0

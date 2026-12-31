@@ -409,6 +409,15 @@ ok "lookup caps keep the Linear issue calls at 2 and forge PR lookups at 1" "[ \
 okj "lookup cap: active claims keep titles and forge priority favors the active claim" '.claims | (map(select(.issue == "ENG-40"))[0] | .title == "Active newest" and .pr.state == "open" and .pr.checks == "passing") and (map(select(.issue == "ENG-41"))[0] | .title == "Active second" and .pr.state == null and .pr.checks == null)' "$T/log/out"
 okj "lookup cap: claims past the cap keep null title, issueUrl, PR state and checks" '.claims | (map(select(.issue == "ENG-42"))[0] | .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null) and (map(select(.issue == "ENG-43"))[0] | .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null)' "$T/log/out"
 
+echo "--- 15. draft-in-QA state from the forge is surfaced"
+new_fx
+mk_claim test-app ENG-901 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-901",repo:"acme/test-app",stage:"qa",draftOpen:true,prNumber:901,stageStartedAt:$t,dispatchId:"disp-draft-901"}')"
+STUB_LINEAR_ISSUES=$(jq -nc '{"ENG-901": {result:{issue:{identifier:"ENG-901",title:"Draft ticket",url:"https://linear.app/acme/issue/ENG-901",state:{name:"In Progress",type:"started"},labels:[]}}}}')
+STUB_PR_MAP=$(jq -nc '{"acme/test-app#901": {state:"OPEN", isDraft:true, statusCheckRollup:[{name:"build",conclusion:null,status:"IN_PROGRESS"}]}}')
+run_remote "$FX"
+ok "draft-in-QA remote fixture exits 0" "[ $RC = 0 ]"
+okj "remote draft PR in QA reports pr.state draft and the draft-in-QA working reason" '.claims | any(.[]; .issue == "ENG-901" and .pr.state == "draft" and .status == "working" and .statusReason == "draft pull request open while QA runs" and .worker.live == true)' "$T/log/out"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

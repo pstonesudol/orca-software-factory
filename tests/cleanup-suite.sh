@@ -35,6 +35,11 @@ case "$1 $2" in
   "pr view")
     shift 2; num=$1
     if [ -e "$STUB_CTRL/view/$num.fail" ]; then echo "simulated gh view failure" >&2; exit 1; fi
+    case " $* " in
+      *" isDraft "*)
+        d=$(cat "$STUB_CTRL/view/$num.draft" 2>/dev/null || echo false)
+        printf '{"isDraft":%s}\n' "$d"; exit 0;;
+    esac
     state=$(cat "$STUB_CTRL/view/$num" 2>/dev/null || echo open)
     head=$(cat "$STUB_CTRL/view/$num.head" 2>/dev/null)
     printf '{"state":"%s","headSha":"%s"}\n' "$state" "$head"
@@ -3074,4 +3079,21 @@ set_idle_marker DEV-820 disp-820 "$OLD_IDLE_EPOCH"
 run_cleanup_659
 ok "cleanup treats dispatchStage root-cause with stage fix as at its stage and stops nothing" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -q 'stopped worker disp-820' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-820\" and (has(\"stoppedDispatchId\")|not)' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo "--- DEV-858: a finished ticket with a draft PR is released without bin/finish.sh"
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+for pair in "DEV-870:Done" "DEV-871:Canceled"; do
+  key=${pair%%:*}; st=${pair##*:}
+  reset_fixtures
+  set_claim "$key" qa
+  set_pr_number "$key" 870
+  jq '.draftOpen=true' "$SF/state/claims/test-app/$key/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/$key/state.json"
+  set_ticket "$key" "$st"
+  set_pr_list "$key" '[{"number":870,"state":"open"}]'
+  set_pr_view 870 open
+  printf 'true' > "$STUB_CTRL/view/870.draft"
+  run_cleanup_659
+  ok "$st ticket with a draft PR in QA: claim released and no finish.sh run" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim $key (ticket $st)\$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
+done
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -1651,6 +1651,14 @@ ok "a claim in an extra review round with stop false and no onHold still exits 0
 okj "an extra review round claim is active work counted in slotsUsed, not held and not waiting for the owner" '(.claims | any(.[]; .issue == "ENG-141" and .stage == "fix" and .status == "working" and .needsOwner == false and .ownerAction == null)) and (.limits.slotsUsed == 1) and (.limits.held == 1)' "$T/log/out"
 okj "the same review state with stop true and onHold true stays held and appears in ownerQueue as a decision" '(.claims | any(.[]; .issue == "ENG-142" and .status == "needs-you-decision" and .needsOwner == true and .ownerAction == "answer the open question on the ticket")) and (.ownerQueue | any(.[]; .issue == "ENG-142" and .type == "decision")) and (.ownerQueue | all(.[]; .issue != "ENG-141"))' "$T/log/out"
 
+echo "--- draft-in-QA status reason"
+new_fx
+mk ENG-901; jq -nc --arg t "$(ago 5)" '{issue:"ENG-901",repo:"acme/test-app",stage:"qa",draftOpen:true,prNumber:901,stageStartedAt:$t,dispatchId:"disp-draft-901"}' > "$FX/state/claims/test-app/ENG-901/state.json"
+STUB_ORCA_WORKER_MAP='{"disp-draft-901":{ok:true,result:{stage:"running"}}}' run_sf "$FX"
+ok "draft-in-QA fixture exits 0" "[ $RC = 0 ]"
+check_shape "draft-in-QA" "$T/log/out"
+okj "stage qa with draftOpen and a live worker reports working with the draft reason" '.claims | any(.[]; .issue == "ENG-901" and .stage == "qa" and .status == "working" and .statusReason == "draft pull request open while QA runs" and .worker.live == true)' "$T/log/out"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

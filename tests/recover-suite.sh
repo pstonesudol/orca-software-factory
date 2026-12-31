@@ -50,6 +50,8 @@ case "$*" in
       *"compare/main...${STUB_NEW_HEAD:-newhead}"*) printf '%s\n' "${STUB_NEW_MB-newmb}";;
       *) printf '%s\n' "${STUB_MERGE_BASE:-mb}";;
     esac; exit 0;;
+  "pr view "*"--json isDraft"*)
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   "pr view "*)
     printf '{"state":"%s","headSha":"%s"}\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
@@ -1797,4 +1799,20 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/recover.sh" > "$T/log/recover-handback-818" 2>&1; rc=$?
 ok "an owner hand-back clears fixRounds, rootCause and the accepted note along with the owner ask fields" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && [ ! -e '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo "--- draft in QA is skipped by recover without a repair or an attempt count"
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_IS_DRAFT=true "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa" 2>&1; rc=$?
+ok "draft in QA: recover exits 0 and skips the draft with no worker start" "[ $rc = 0 ] && grep -q 'skip ENG-1: draft pull request PR 5 is still in QA, not released or relaunched' '$T/log/recover-draft-qa' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "draft in QA: attempts stays 0 and the claim stays at stage qa" "jq -e '.stage==\"qa\" and .attempts==0 and .draftOpen==true' '$F' >/dev/null"
+: > "$STUB_LOG"
+STUB_IS_DRAFT=true "$SFT/bin/recover.sh" --dry > "$T/log/recover-draft-qa-dry" 2>&1; rc=$?
+ok "draft in QA dry run: skipped with no attempt count or change" "[ $rc = 0 ] && grep -q 'skip ENG-1: draft pull request PR 5 is still in QA' '$T/log/recover-draft-qa-dry' && jq -e '.stage==\"qa\" and .attempts==0' '$F' >/dev/null"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

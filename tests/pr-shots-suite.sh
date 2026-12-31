@@ -23,6 +23,22 @@ if [ "$1" = pr ] && [ "$2" = create ]; then
     prev=$a
   done
   echo "https://github.com/acme/test-app/pull/1"
+  exit 0
+fi
+if [ "$1" = pr ] && [ "$2" = edit ]; then
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = --body-file ] && [ -n "${STUB_PR_BODY:-}" ] && cp "$a" "$STUB_PR_BODY"
+    prev=$a
+  done
+  exit 0
+fi
+if [ "$1" = pr ] && [ "$2" = ready ]; then exit 0; fi
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  case "$*" in
+    *"--json isDraft"*) echo '{"isDraft":false}'; exit 0;;
+    *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-}"; exit 0;;
+  esac
 fi
 exit 0
 EOF
@@ -370,7 +386,25 @@ ok "the file URL percent-encodes the literal percent signs so the browser cannot
 rm -rf "$W/safe" "$(dirname "$W")/outside.html"
 ok "the worktree stays clean after the percent-encoded path test" "[ -z \"\$(git -C '$W' status --porcelain)\" ]"
 
-echo "--- policy validation and doctor"
+echo "--- draft open skips the screenshot block and finalize applies it"
+update "$P" '.repositories["Test App"].draftDuringQa=true | .prScreenshots="always"'
+cat > "$MANIFEST" <<'EOF'
+{"targets":[{"name":"hero","target":"docs/assets/hero.light.svg","variant":"light"}]}
+EOF
+printf 'Summary\n\nAuthored by AI\n' > "$T/body-draft"
+HEAD_FULL=$(git -C "$W" rev-parse HEAD)
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: draft open (ENG-1)" "$T/body-draft" --draft > "$T/log/pr-draft.out" 2>&1 || rc=$?
+ok "draft open exits 0 and creates a draft" "[ $rc = 0 ] && grep -q '^gh pr create .* --draft$' '$STUB_LOG'"
+ok "draft open skips the screenshots block" "! grep -q '^## Screenshots' '$STUB_PR_BODY' && ! grep -q '^orca tab create' '$STUB_LOG' && ! asset_files | grep -q 'ENG-1/$HEAD7/hero-light.png'"
+ok "draft open leaves the body ending in Authored by AI" "[ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$HEAD_FULL" "$B/pr.sh" ENG-1 "feat: final (ENG-1)" "$T/body-draft" --ready > "$T/log/pr-ready.out" 2>&1 || rc=$?
+ok "finalize exits 0 and marks the draft ready" "[ $rc = 0 ] && grep -q '^gh pr ready 1 -R acme/test-app$' '$STUB_LOG'"
+ok "finalize includes the screenshots block in the final body" "grep -q '^## Screenshots$' '$STUB_PR_BODY' && grep -q '^!\\[hero-light\\]' '$STUB_PR_BODY' && grep -q '^orca tab create .*hero.light.svg' '$STUB_LOG' && asset_files | grep -qx 'ENG-1/$HEAD7/hero-light.png'"
+ok "finalize keeps the body ending in Authored by AI" "[ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
+
+echo "--- policy validation and doctor"echo "--- policy validation and doctor"
 V="$D/setup/validate-policy.sh"
 jq '.prScreenshots="ui-only"' "$P" > "$T/valid-shots.json"
 "$V" "$T/valid-shots.json" > "$T/log/v-shots" 2>&1; rc=$?

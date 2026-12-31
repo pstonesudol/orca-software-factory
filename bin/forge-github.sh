@@ -399,8 +399,16 @@ forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]
 }
 
 # ---- writes ----
-forge_github_create() { gh pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file "$5"; }
+forge_github_create() { # REPO BASE HEAD TITLE BODYFILE [--draft]
+  local repo=$1 base=$2 head=$3 title=$4 body=$5 flag=${6:-}
+  case "$flag" in
+    "") gh pr create -R "$repo" --base "$base" --head "$head" --title "$title" --body-file "$body";;
+    --draft) gh pr create -R "$repo" --base "$base" --head "$head" --title "$title" --body-file "$body" --draft;;
+    *) echo "forge-github: unsupported cr_create flag: $flag" >&2; return 2;;
+  esac
+}
 forge_github_set_title_body() { gh pr edit "$2" -R "$1" --title "$3" --body-file "$4"; }
+forge_github_mark_ready() { gh pr ready "$2" -R "$1"; }
 
 forge_github_comment() { # REPO NUM FLAG VALUE
   local repo=$1 num=$2; shift 2

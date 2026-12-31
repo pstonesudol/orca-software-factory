@@ -3,8 +3,8 @@
 #
 #   start  KEY PR                 bot route: message the Code Reviewer bot with the PR number, head sha, plan path and checklist.
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
-#                                 Exit 0 request sent, 2 refused because the PR conflicts with its base (no
-#                                   request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
+#                                 Exit 0 request sent, 2 refused because the PR conflicts with its base or is still a
+#                                   draft (no request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
 #                                   claim lock; no request is sent, retry start on the next sweep), 6 stopped (the claim's
 #                                   reviewRounds.stop is true at the review round limit; no request is sent and the claim
 #                                   stays parked until findings.sh resume), 7 a start may already be in progress for this
@@ -119,6 +119,11 @@ case $CMD in
     echo "$RS_LINE"
     log "$K" review "$RS_LINE"
     exit 6
+  fi
+  if is_draft "$REPO_GH" "$PR"; then
+    echo "refusing to request a review for $K: PR $PR is still a draft; mark it ready first. No review was requested."
+    log "$K" review "refused: PR $PR is still a draft"
+    exit 2
   fi
   MST_INFO=$(merge_state_pr_detail "$REPO_GH" "$PR")
   ST=${MST_INFO%% *}; ST_SRC=${MST_INFO#* }

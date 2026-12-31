@@ -52,6 +52,7 @@ case "$*" in
     if [ -s "$lf" ]; then printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"; else printf '{"labels":[]}\n'; fi
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  *"--json isDraft"*) printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   *"--json state "*) printf '{"state":"%s"}\n' "${STUB_PR_STATE:-open}"; exit 0;;
   *"--json statusCheckRollup"*)
     [ "${STUB_CHECKS_FAIL:-0}" = 1 ] && { echo "gh: simulated checks read failure" >&2; exit 1; }
@@ -3914,4 +3915,21 @@ jq '.limits.maxRemediationAttempts=2 | del(.stageRouting.codeReviewer)' "$SFT/in
 rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo "--- draft during QA is skipped by remediate only when draftDuringQa is on"
+jq '.repositories["Test App"].draftDuringQa=false' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_IS_DRAFT=true STUB_UNRESOLVED_THREADS=1 run)
+ok "draft off: a draft PR still gets the normal fix worker as before" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start' '$STUB_LOG')\" = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim qa 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_IS_DRAFT=true STUB_UNRESOLVED_THREADS=1 run)
+ok "draft on: a claim at stage qa with a draft PR is skipped with no worker, attempt or blocker scan" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: draft pull request is still in QA' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^gh api graphql' '$STUB_LOG' && jq -e '.attempts==0 and .stage==\"qa\"' '$F' >/dev/null"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_IS_DRAFT=true STUB_UNRESOLVED_THREADS=1 run)
+ok "draft on: any draft pull request is skipped entirely without a repair or an attempt count" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: draft pull request is still in QA' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^gh api graphql' '$STUB_LOG' && jq -e '.attempts==0 and .stage==\"released\"' '$F' >/dev/null"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

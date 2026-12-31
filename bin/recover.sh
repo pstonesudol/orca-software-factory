@@ -238,6 +238,20 @@ for K in $("$SF/bin/claimctl.sh" active); do
     fi
     unlock_claim; continue
   fi
+  # A draft pull request open while QA runs belongs to the QA stage: skip it without a repair,
+  # a relaunch or an attempt count, and before the pending-CI path can read it as a merge-stage PR.
+  if [ "$STAGE" = "qa" ] && draft_during_qa; then
+    DQ_PR=$(claim_pr_number "$F")
+    if ! [[ "$DQ_PR" =~ ^[0-9]+$ ]]; then
+      DQ_LIST=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || DQ_LIST=""
+      DQ_PR=$(printf '%s\n' "$DQ_LIST" | jq -r 'if type=="array" then (.[0].number // empty) else empty end' 2>/dev/null) || DQ_PR=""
+    fi
+    if [[ "$DQ_PR" =~ ^[0-9]+$ ]] && is_draft "$REPO_GH" "$DQ_PR"; then
+      echo "skip $K: draft pull request PR $DQ_PR is still in QA, not released or relaunched"
+      [ "$DRY" = 1 ] || log "$K" recover "draft pull request PR $DQ_PR in QA skipped without an attempt"
+      unlock_claim; continue
+    fi
+  fi
   if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.

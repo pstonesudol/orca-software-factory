@@ -31,6 +31,7 @@ repositories.<project>.mergeMode
 repositories.<project>.testCommands
 repositories.<project>.prTitleRule
 repositories.<project>.prScreenshots
+repositories.<project>.draftDuringQa
 repositories.<project>.allowBotMergeLocked
 repositories.<project>.reviewWait
 repositories.<project>.reviewWait.checks
@@ -1177,6 +1178,14 @@ ok "docs/POLICY.md contains no em dash or en dash" '[ -z "$out" ]'
 out="$(docs_link_problems "$D")"
 ok "README.md, docs/GUIDE.md and docs/INIT.md link to the page and README carries the required row wording" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
+
+ok "draftDuringQa is present in the example policy as false" 'jq -e '.["repositories"]["<Project Name>"].draftDuringQa == false' "$D/policy/intake-policy.example.json" >/dev/null'
+ok "docs/POLICY.md documents repositories.<project>.draftDuringQa" 'grep -Fq '\''| `repositories.<project>.draftDuringQa` | boolean | `false` |'\'' "$D/docs/POLICY.md"'
+"$D/bin/validate-policy.sh" --offline "$D/policy/intake-policy.example.json" > "$T/val-draft-ok" 2>&1 || true
+ok "validate-policy checks draftDuringQa on the example policy" "grep -q 'PASS  .*: optional draftDuringQa is true or false' '$T/val-draft-ok'"
+jq '.repositories["<Project Name>"].draftDuringQa="yes"' "$D/policy/intake-policy.example.json" > "$T/bad-draft-policy.json"
+rc=0; "$D/bin/validate-policy.sh" --offline "$T/bad-draft-policy.json" > "$T/val-draft-bad" 2>&1 || rc=$?
+ok "validate-policy rejects a non-boolean draftDuringQa value" "[ $rc = 1 ] && grep -q 'FAIL  .*optional draftDuringQa is true or false' '$T/val-draft-bad'"
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -179,7 +179,7 @@ case "$*" in
     if [ -n "${STUB_UPDATE_OUT:-}" ]; then echo "$STUB_UPDATE_OUT"; else echo "Updated branch"; fi
     if [ -n "${STUB_UPDATE_ERR:-}" ]; then printf '%s\n' "$STUB_UPDATE_ERR" >&2; fi
     exit "${STUB_UPDATE_RC:-0}";;
-  "pr comment"*|"pr create"*|"label create"*|"pr edit"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+  "pr comment"*|"pr create"*|"label create"*|"pr edit"*|"pr ready"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
   "pr merge"*)
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     if [ -n "${STUB_MERGE_OUT:-}" ]; then printf '%s\n' "$STUB_MERGE_OUT" >&2; fi
@@ -449,12 +449,21 @@ ok "cr_squash_merge pins the GitHub merge with --match-head-commit when an expec
 rc=0; bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1 || rc=$?
 ok "cr_squash_merge refuses a missing expected head without calling gh" "[ $rc = 2 ] && [ ! -s '$STUB_LOG' ]"
 
+echo "--- draft create and mark ready"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+printf 'body\n' > "$T/body"
+bash -c ". '$D/bin/forge.sh'; cr_create acme/repo main factory/ENG-1 'feat: draft' '$T/body' --draft" >/dev/null 2>&1
+ok "cr_create with --draft appends --draft to gh pr create" "grep -q -- '^gh pr create -R acme/repo --base main --head factory/ENG-1 --title feat: draft --body-file $T/body --draft\$' '$STUB_LOG'"
+bash -c ". '$D/bin/forge.sh'; cr_mark_ready acme/repo 5" >/dev/null 2>&1
+ok "cr_mark_ready runs gh pr ready with the pull request number and repository" "grep -q -- '^gh pr ready 5 -R acme/repo\$' '$STUB_LOG'"
+ok "both draft write operations are recorded as writes" "[ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 2 ]"
+
 echo "--- FORGE_READONLY guard"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
 # shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 ERR=$(FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
 ok "a write is refused: exit 99, a message, no gh call" "[ $rc = 99 ] && echo \"\$ERR\" | grep -q 'blocked write' && [ ! -e '$STUB_LOG.write' ] && [ ! -s '$STUB_LOG' ]"
-for op in cr_create cr_set_title_body cr_label_create cr_label_add cr_label_remove cr_label_swap cr_update_from_base cr_squash_merge; do
+for op in cr_create cr_set_title_body cr_mark_ready cr_label_create cr_label_add cr_label_remove cr_label_swap cr_update_from_base cr_squash_merge; do
   rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; $op acme/repo 5 x x x" >/dev/null 2>&1 || rc=$?
   ok "$op is refused when read only" "[ $rc = 99 ]"
 done

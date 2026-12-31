@@ -21,6 +21,22 @@ if [ "$1" = pr ] && [ "$2" = create ]; then
     prev=$a
   done
   echo "https://github.com/acme/test-app/pull/1"
+  exit 0
+fi
+if [ "$1" = pr ] && [ "$2" = edit ]; then
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = --body-file ] && [ -n "${STUB_PR_BODY:-}" ] && cp "$a" "$STUB_PR_BODY"
+    prev=$a
+  done
+  exit 0
+fi
+if [ "$1" = pr ] && [ "$2" = ready ]; then exit 0; fi
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  case "$*" in
+    *"--json isDraft"*) echo '{"isDraft":false}'; exit 0;;
+    *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-}"; exit 0;;
+  esac
 fi
 exit 0
 EOF
@@ -359,7 +375,27 @@ ok "a claim without skipReasons keeps the policy wording" "[ $rc = 0 ] && grep -
 ok "a claim without skipReasons still puts the line above Authored by AI" "skip_line_above_ai '$STUB_PR_BODY' 'Skipped stages: triage, spec (the policy asked for it).'"
 for k in ENG-30 ENG-31 ENG-32 ENG-33 ENG-36; do "$B/claimctl.sh" release "$k" released; done
 
-# pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.
+echo "--- draft open delays the skip line until finalize"
+update "$P" '.repositories."Test App".draftDuringQa=true | .stages.skip=["triage","spec"]'
+mkdir -p "$HOME/orca/workspaces/test-app/eng-50-test"
+"$B/claimctl.sh" claim ENG-50 >/dev/null 2>&1 || true
+"$B/claimctl.sh" set-stage ENG-50 qa
+"$B/claimctl.sh" skip ENG-50
+W50="$HOME/orca/workspaces/test-app/eng-50-test"
+git -C "$W50" init -q -b factory/ENG-50
+git -C "$W50" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m "feat: draft"
+H50=$(git -C "$W50" rev-parse HEAD)
+printf 'Summary\n\nAuthored by AI\n' > "$T/body-draft"
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-50 "feat: draft (ENG-50)" "$T/body-draft" --draft > "$T/pr-draft.out" 2>&1 || rc=$?
+ok "draft open exits 0 and adds no skip line yet" "[ $rc = 0 ] && ! grep -q 'Skipped stages' '$STUB_PR_BODY' && [ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H50" "$B/pr.sh" ENG-50 "feat: final (ENG-50)" "$T/body-draft" --ready > "$T/pr-ready.out" 2>&1 || rc=$?
+ok "finalize adds the skip line above Authored by AI" "[ $rc = 0 ] && grep -qxF 'Skipped stages: triage, spec (the policy asked for it).' '$STUB_PR_BODY' && skip_line_above_ai '$STUB_PR_BODY' 'Skipped stages: triage, spec (the policy asked for it).'"
+"$B/claimctl.sh" release ENG-50 released >/dev/null 2>&1 || true
+update "$P" 'del(.repositories."Test App".draftDuringQa) | .stages.skip=["triage","spec"]'
+
+# pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.# pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.
 echo "--- pr exits 5 when the per-ticket claim lock is busy"
 "$B/claimctl.sh" lock ENG-1
 CLOCK="$SFT/state/locks/claim-test-app-ENG-1"

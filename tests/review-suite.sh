@@ -32,6 +32,7 @@ case "$*" in
   api\ repos/acme/test-app/compare/*\ --jq\ .merge_base_commit.sha)
     [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge base failure" >&2; exit 1; }
     echo "${STUB_MERGE_BASE_SHA:-basetip000}"; exit 0;;
+  *"--json isDraft"*) printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   "pr view"*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
 esac
@@ -1055,4 +1056,13 @@ BODY84="$SFT/tmp/review-comment-ENG-84-12.md"
 ok "route markers mirrored worker case: second worker incomplete reply posts instead of sending back again" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ \"\$(field ENG-84 fileCheckSentBotHead)\" = '$H84' ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY84'"
 ok "route markers mirrored worker case: second worker incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\"' '$SFT/state/claims/test-app/ENG-84/state.json' >/dev/null"
 
-echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
+echo "--- review-stage.sh start refuses a draft pull request"
+fresh_claim ENG-64
+cp "$SFT/state/claims/test-app/ENG-64/state.json" "$T/eng64.before"
+: > "$STUB_LOG"
+rc=0; STUB_IS_DRAFT=true "$SFT/bin/review-stage.sh" start ENG-64 42 > "$T/log/r64" 2>&1 || rc=$?
+ok "draft PR: start exits 2 and reports the draft refusal" "[ $rc = 2 ] && grep -q 'refusing to request a review for ENG-64: PR 42 is still a draft' '$T/log/r64'"
+ok "draft PR: no review request is sent and the claim is unchanged" "! grep -q '^orca orchestration send ' '$STUB_LOG' && cmp -s '$SFT/state/claims/test-app/ENG-64/state.json' '$T/eng64.before'"
+ok "draft PR: the refusal is logged" "grep -q 'refused: PR 42 is still a draft' '$SFT/logs/factory.jsonl'"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

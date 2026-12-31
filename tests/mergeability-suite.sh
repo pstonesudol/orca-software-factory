@@ -57,6 +57,20 @@ if [ "$1" = pr ] && [ "$2" = edit ]; then
     echo "gh: HTTP 500 could not edit pull request" >&2
     exit 1
   fi
+  exit 0
+fi
+if [ "$1" = pr ] && [ "$2" = ready ]; then
+  if [ "${STUB_PR_READY_FAIL:-0}" = 1 ]; then
+    echo "gh: HTTP 500 could not mark pull request ready" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  case "$*" in
+    *"--json isDraft"*) printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
+    *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-1111111111111111111111111111111111111111}"; exit 0;;
+  esac
 fi
 exit 0
 EOF
@@ -371,8 +385,77 @@ ok "unknown: prints the unknown line" "grep -q 'mergeability of factory/ENG-4 ag
 ok "unknown: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
 ok "unknown: claim advances to ci-wait" "[ \"\$(state_field ENG-4 stage)\" = ci-wait ]"
 
+echo "--- draft-open: draftDuringQa opens a draft pull request, sets stage qa and draftOpen true"
+jq '.repositories["Test App"].draftDuringQa=false' "$P" > "$T/pol" && mv "$T/pol" "$P"
+W20=$(make_wt ENG-20 main)
+printf 'draft off\n' > "$W20/draftoff.txt"
+git -C "$W20" add draftoff.txt && git -C "$W20" commit -q -m "feat: draft off"
+"$B/claimctl.sh" claim ENG-20 || exit 1
+: > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-20 "feat: draft off (ENG-20)" "$T/body" --draft > "$T/log/pr-draft-off.out" 2> "$T/log/pr-draft-off.err" || rc=$?
+ok "draft-off: pr.sh --draft refuses with exit 2" "[ $rc = 2 ]"
+ok "draft-off: message says draftDuringQa is off or the forge is not GitHub" "grep -q 'draftDuringQa is off or the forge is not GitHub' '$T/log/pr-draft-off.err'"
+ok "draft-off: nothing is pushed or opened" "! origin_has factory/ENG-20 && ! grep -q '^gh pr create ' '$STUB_LOG' && [ \"\$(state_field ENG-20 stage)\" = claimed ]"
+
+jq '.repositories["Test App"].draftDuringQa=true' "$P" > "$T/pol" && mv "$T/pol" "$P"
+W21=$(make_wt ENG-21 main)
+printf 'draft open\n' > "$W21/draft.txt"
+git -C "$W21" add draft.txt && git -C "$W21" commit -q -m "feat: draft open"
+H21=$(git -C "$W21" rev-parse HEAD)
+"$B/claimctl.sh" claim ENG-21 || exit 1
+: > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-21 "feat: draft open (ENG-21)" "$T/body" --draft > "$T/log/pr-draft.out" 2> "$T/log/pr-draft.err" || rc=$?
+ok "draft-open: pr.sh --draft exits 0 and pushes the branch" "[ $rc = 0 ] && origin_has factory/ENG-21"
+ok "draft-open: gh pr create carries --draft" "grep -q '^gh pr create .* --draft$' '$STUB_LOG'"
+ok "draft-open: claim stage is qa, draftOpen is true and prNumber is recorded" "[ \"\$(state_field ENG-21 stage)\" = qa ] && [ \"\$(state_field ENG-21 draftOpen)\" = true ] && [ \"\$(state_field ENG-21 prNumber)\" = 1 ]"
+ok "draft-open: log records the draft PR URL" "grep -q 'draft PR opened https://github.com/acme/test-app/pull/1' '$SFT/logs/factory.jsonl'"
+
+echo "--- ready: --ready refuses a local head mismatch and marks ready on a matching head"
+git -C "$W21" branch factory/ENG-21-ready-check
+H21_NEW=$(git -C "$W21" rev-parse HEAD)
+# Make a newer local commit for the mismatch case first.
+printf 'newer\n' > "$W21/newer.txt"
+git -C "$W21" add newer.txt && git -C "$W21" commit -q -m "feat: newer local commit"
+: > "$STUB_LOG"; rm -f "$T/log/ready-edit-body"
+rc=0; STUB_PR_HEAD="$H21" STUB_PR_EDIT_BODY="$T/log/ready-edit-body" "$B/pr.sh" ENG-21 "feat: final (ENG-21)" "$T/body" --ready > "$T/log/pr-ready-mismatch.out" 2>&1 || rc=$?
+ok "ready-mismatch: pr.sh --ready refuses because local head differs from the draft head" "[ $rc = 2 ] && grep -q 'local branch factory/ENG-21 is' '$T/log/pr-ready-mismatch.out' && grep -q 'but the draft head is' '$T/log/pr-ready-mismatch.out'"
+ok "ready-mismatch: no title, body or ready call is made" "! grep -q '^gh pr edit ' '$STUB_LOG' && ! grep -q '^gh pr ready ' '$STUB_LOG' && [ \"\$(state_field ENG-21 draftOpen)\" = true ] && [ \"\$(state_field ENG-21 stage)\" = qa ]"
+# Reset the branch to the tested head for the successful ready case.
+git -C "$W21" reset -q --hard "$H21_NEW"
+: > "$STUB_LOG"; rm -f "$T/log/ready-edit-body"
+rc=0; STUB_PR_HEAD="$H21_NEW" STUB_PR_EDIT_BODY="$T/log/ready-edit-body" "$B/pr.sh" ENG-21 "feat: final (ENG-21)" "$T/body" --ready > "$T/log/pr-ready.out" 2>&1 || rc=$?
+ok "ready: pr.sh --ready exits 0 when the local head equals the draft head" "[ $rc = 0 ]"
+ok "ready: applies the final title and body through gh pr edit" "grep -q '^gh pr edit 1 -R acme/test-app --title feat: final (ENG-21) --body-file ' '$STUB_LOG' && grep -q '^Summary' '$T/log/ready-edit-body'"
+ok "ready: marks the draft ready with gh pr ready" "grep -q '^gh pr ready 1 -R acme/test-app$' '$STUB_LOG'"
+ok "ready: clears draftOpen and hands the claim to review" "[ \"\$(state_field ENG-21 draftOpen)\" = false ] && [ \"\$(state_field ENG-21 stage)\" = review ]"
+
+echo "--- draft-rework: a second --draft reuses the one open draft, keeps it a draft and pushes the new head"
+W22=$(make_wt ENG-22 main)
+printf 'rework one\n' > "$W22/rw.txt"
+git -C "$W22" add rw.txt && git -C "$W22" commit -q -m "feat: rework one"
+"$B/claimctl.sh" claim ENG-22 || exit 1
+: > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-22 "feat: rework (ENG-22)" "$T/body" --draft > "$T/log/pr-rework1.out" 2>&1 || rc=$?
+ok "draft-rework: first draft open succeeds" "[ $rc = 0 ] && [ \"\$(state_field ENG-22 prNumber)\" = 1 ] && origin_has factory/ENG-22"
+printf 'rework two\n' > "$W22/rw.txt"
+git -C "$W22" add rw.txt && git -C "$W22" commit -q -m "feat: rework two"
+H22=$(git -C "$W22" rev-parse HEAD)
+: > "$STUB_LOG"; rm -f "$T/log/rework-edit-body"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_PR_EDIT_BODY="$T/log/rework-edit-body" "$B/pr.sh" ENG-22 "feat: rework final (ENG-22)" "$T/body" --draft > "$T/log/pr-rework2.out" 2>&1 || rc=$?
+ok "draft-rework: second --draft exits 0 and reuses the one open draft" "[ $rc = 0 ] && [ \"\$(tail -n 1 '$T/log/pr-rework2.out')\" = 'https://github.com/acme/test-app/pull/7' ]"
+ok "draft-rework: no second change request is created; the existing one gets the new title and body" "[ \"\$(grep -c '^gh pr create ' '$STUB_LOG')\" = 1 ] && grep -q '^gh pr edit 7 -R acme/test-app --title feat: rework final (ENG-22) --body-file ' '$STUB_LOG'"
+ok "draft-rework: it stays draft, draftOpen stays true and stage stays qa" "grep -q '^gh pr create .* --draft$' '$STUB_LOG' && ! grep -q '^gh pr ready ' '$STUB_LOG' && [ \"\$(state_field ENG-22 draftOpen)\" = true ] && [ \"\$(state_field ENG-22 stage)\" = qa ] && [ \"\$(state_field ENG-22 prNumber)\" = 7 ]"
+ok "draft-rework: the new head is what was pushed to the branch" "[ \"\$(git --git-dir='$T/origin.git' rev-parse refs/heads/factory/ENG-22)\" = '$H22' ] && grep -q 'recovered PR https://github.com/acme/test-app/pull/7: applied the new title and body' '$SFT/logs/factory.jsonl'"
+
 echo "--- gitlab-create-exists: FORGE=gitlab recovery runs bin/pr.sh end to end against the glab stub"
 jq '.repositories["Test App"] = ((.repositories["Test App"] | del(.github)) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/test-app",baseBranch:"main"})' "$P" > "$T/pol" && mv "$T/pol" "$P"
+W23=$(make_wt ENG-23 main)
+printf 'gitlab draft refused\n' > "$W23/gl-draft.txt"
+git -C "$W23" add gl-draft.txt && git -C "$W23" commit -q -m "feat: gitlab draft refused"
+"$B/claimctl.sh" claim ENG-23 || exit 1
+: > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-23 "feat: gitlab draft (ENG-23)" "$T/body" --draft > "$T/log/pr-gitlab-draft.out" 2> "$T/log/pr-gitlab-draft.err" || rc=$?
+ok "gitlab draft-off: pr.sh --draft refuses on GitLab without pushing or opening" "[ $rc = 2 ] && grep -q 'draftDuringQa is off or the forge is not GitHub' '$T/log/pr-gitlab-draft.err' && ! origin_has factory/ENG-23 && ! grep -q '^glab ' '$STUB_LOG' && [ \"\$(state_field ENG-23 stage)\" = claimed ]"
 W19=$(make_wt ENG-19 main)
 printf 'gitlab recovery\n' > "$W19/gitlab.txt"
 git -C "$W19" add gitlab.txt && git -C "$W19" commit -q -m "feat: gitlab recovery"
