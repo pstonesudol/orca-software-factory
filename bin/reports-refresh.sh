@@ -79,7 +79,7 @@ if [ $# -gt 0 ] && [ "$1" = "decide" ]; then
              | [ .[] as $slug
                  | ([($s.reports.mergeTimes.repositories // [])[]? | select(type == "object" and .repository == $slug)] | first // null) as $row
                  | if $row == null then true else old($row.attemptAt; 3600; $now) end ]
-             | all
+             | any
            end) as $md
         | ($td or $cd or $md)
       end

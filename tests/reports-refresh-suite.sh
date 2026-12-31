@@ -193,6 +193,27 @@ ok "two projects with one slug are read once under the first project" "[ \"$(cal
 show_req
 ok "the shared slug appears once in the slow merge rows" "jq -e '.slowReports.mergeTimes.repositories | length == 1 and .[0].project == \"Acme One\" and .[0].repository == \"shared\"' '$T/show.out' >/dev/null 2>&1"
 
+reset_env
+jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"},"Acme Billing":{github:"acme/billing",slug:"billing"}}}' > "$SF/intake-policy.json"
+refresh_req --json; wait_done
+jq --arg old "$(utc_ago 90 M)" --arg recent "$(utc_ago 10 M)" '
+  .reports.mergeTimes.repositories |= map(
+    if .repository == "storefront" then .attemptAt = $old | .good.calculatedAt = $old
+    elif .repository == "billing" then .attemptAt = $recent | .good.calculatedAt = $recent
+    else . end)
+' "$SF/state/reports/state.json" > "$SF/state/reports/state.json.tmp" && mv "$SF/state/reports/state.json.tmp" "$SF/state/reports/state.json"
+: > "$STUB_LOG"
+refresh_req --json
+ok "one due repository with fresh local reports returns started" "[ $RC = 0 ] && jq -e '.result == \"started\"' '$T/ref.out' >/dev/null 2>&1"
+wait_done
+ok "a due repository is read while another recent repository is not" "[ \"$(calls merge)\" = 1 ] && grep -q 'merge --project Acme Storefront ' '$STUB_LOG' && ! grep -q 'Acme Billing' '$STUB_LOG' && [ \"$(calls usage)\" = 0 ] && [ \"$(calls context)\" = 0 ]"
+reset_env
+jq -n '{enabled:true,linear:{excludedProjects:["Acme Storefront"]},repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
+refresh_req --json; wait_done
+: > "$STUB_LOG"
+refresh_req --json
+ok "no eligible repository with fresh local reports returns fresh" "[ $RC = 0 ] && jq -e '.result == \"fresh\"' '$T/ref.out' >/dev/null 2>&1 && [ ! -s '$STUB_LOG' ]"
+
 echo "--- 5. failures keep the last good result"
 reset_env
 refresh_req --json; wait_done
