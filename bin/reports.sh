@@ -183,24 +183,21 @@ def secret_value:
   + "|\\\\+\"(?:[^\"\\\\]|\\\\.)*\\\\+\""
   + "|\"(?:[^\"\\\\]|\\\\.)*+(?:\"|\\z)"
   + "|\u0027(?:[^\u0027\\\\]|\\\\.)*+(?:\u0027|\\z)"
-  + "|\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*\\}"
-  + "|\\[(?:[^\\[\\]]|\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\])*\\]"
+  + "|\\{[^{}]*\\}"
+  + "|\\[[^\\[\\]]*\\]"
   + "|[^\\s]+"
   + ")";
-def key_unit:
-  "(?:\\[[^\\]\\n]{0,120}\\]|\\*{1,3}|\\\\+[\"\u0027]?\\]?\\\\*|[\"\u0027]\\]?|\\]|\\.[A-Za-z0-9_-]{1,32})";
-def key_suffix:
-  "(?:" + key_unit + "){0,4}";
+def secret_word:
+  "(?:passwd|password|token|secret|authorization|api[-_]?key)";
+def key_wrap_char:
+  "(?:[*`\"\u0027]|\\\\|\\])";
+def key_tail:
+  "(?:\\[[^\\]\\n]{0,120}\\]|\\.[A-Za-z0-9_-]{1,32}|" + key_wrap_char + "){0,6}";
 def key_expr:
-  "[A-Za-z0-9_.-]{0,40}?(?:token|password|secret|api[-_]?key)[A-Za-z0-9_.-]{0,32}" + key_suffix;
-def type_expr:
-  "[A-Za-z_][A-Za-z0-9_.]*(?:<[A-Za-z0-9_., |?<>:\\[\\]]{0,40}>|\\[[A-Za-z0-9_., |?<>:\\[\\]]{0,40}\\])*(?:\\s*\\|\\s*[A-Za-z_][A-Za-z0-9_.<>\\[\\]]*)*";
-def typed_re:
-  "(?i)(?<![A-Za-z0-9_.-])(?<pre>" + key_expr + "\\s*:\\s*)"
-  + "(?<v>" + type_expr + "\\s*[:=!<>~]*=[:=!<>~]*>?\\s*" + secret_value + ")";
+  "[A-Za-z0-9_.-]{0,40}?" + secret_word + "[A-Za-z0-9_.-]{0,32}" + key_tail;
 def keyed_re:
-  "(?i)(?<![A-Za-z0-9_.-])(?<pre>" + key_expr + "\\s*[:=!<>~]+>?\\s*)"
-  + "(?<v>" + secret_value + ")";
+  "(?i)(?<![A-Za-z0-9_.-])(?<pre>" + key_expr
+  + "[*`]{0,3}\\s*[*`]{0,3}[|:=!<>~]+>?[*`]{0,3}\\s*)[\\s\\S]*";
 def strip_secrets:
   gsub("-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)"; "[removed]")
   | gsub("(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|lin_(?:api|oauth)_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,})"; "[removed]")
@@ -208,7 +205,6 @@ def strip_secrets:
   | gsub("(?i)(?<k>\\\\*[\"\u0027]?\\bAuthorization\\\\*[\"\u0027]?\\s*:\\s*\\\\*[\"\u0027]?\\s*(?:Basic|Bearer|Token|Api-?Key))\\\\*[\"\u0027]?\\s+(?<v>" + secret_value + ")"; .k + " [removed]")
   | gsub("(?i)(?<k>--(?:token|password|secret|api[-_]?key)[A-Za-z0-9_.-]*)(?:\\s*[=:]\\s*|\\s+)(?<v>" + secret_value + ")"; .k + " [removed]")
   | gsub("(?<=://)[^/\\s:@]*:[^/\\s]*@"; "[removed]@")
-  | gsub(typed_re; .pre + "[removed]")
   | gsub(keyed_re; .pre + "[removed]");
 def clean_text($home; $max):
   if type == "string" then

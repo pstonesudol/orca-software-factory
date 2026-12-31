@@ -453,7 +453,7 @@ ok "keyed values consume commas, semicolons, escaped quotes, escaped JSON and un
 ok "URL userinfo is removed up to the last at sign before the host" "jq -e '[.reports.scores.data.lowScoreReasons[].reason] | index(\"db https://[removed]@host/x\") != null' '$T/reg-out.json' >/dev/null 2>&1"
 ok "key spellings and ApiKey authorization headers are removed" "! grep -Eq 'zzzz9999|qqqq8888|HEADERSECRET' '$T/reg-out.json'"
 ok "paths after ./ and // are removed" "! grep -Eq 'bob/d|bob/e' '$T/reg-out.json'"
-ok "escaped JSON keyed secrets keep the closing brace and remove only the value" "jq -e '[.reports.scores.data.lowScoreReasons[].reason | select(. != null and contains(\"token\") and endswith(\"[removed]}\"))] | length == 1' '$T/reg-out.json' >/dev/null 2>&1"
+ok "escaped JSON keyed secrets drop the closing brace and the value" "jq -e '[.reports.scores.data.lowScoreReasons[].reason | select(. != null and contains(\"token\") and endswith(\"[removed]\"))] | length == 1' '$T/reg-out.json' >/dev/null 2>&1"
 ok "cleaned review reasons have no planted secret or path" "! grep -Eq 'defGHI123|bTAILSECRET|SECRETTAIL|ESCAPEDSECRET1|ssw0rd|zzzz9999|qqqq8888|HEADERSECRET|/Users/' '$T/reg-out.json'"
 
 echo "--- 6c. review round two cleaning cases"
@@ -521,13 +521,13 @@ ok "typed, subscript, triple-quoted, nested and markdown keyed secrets are remov
 FIX_OK=$(jq -r '
   [.reports.scores.data.lowScoreReasons[].reason] as $r
   | ($r | index("password: [removed]") != null)
-    and ($r | index("const apiKey: [removed];") != null)
+    and ($r | index("const apiKey: [removed]") != null)
     and ($r | index("token: [removed]") != null)
     and ($r | index("password=[removed]") != null)
     and ($r | index("**password**: [removed]") != null)
     and (($r | map(select(contains("secrets") and endswith("[removed]"))) | length) == 1)
     and (($r | map(select(contains("tokens") and endswith("[removed]"))) | length) == 1)
-    and (($r | map(select(contains("token") and endswith("[removed]}"))) | length) == 1)
+    and (($r | map(select(startswith("{") and endswith("[removed]"))) | length) == 1)
   ' "$T/fix-out.json" 2>/dev/null)
 ok "typed and keyed assignments keep their keys and replace only the value" "[ \"\$FIX_OK\" = true ]"
 
@@ -546,12 +546,106 @@ ok "chained subscripts, typed generics, triple single quotes and bold typed keys
 FIX2_OK=$(jq -r '
   [.reports.scores.data.lowScoreReasons[].reason] as $r
   | ($r | index("db_secret: [removed]") != null)
-    and ($r | index("let api_key: [removed];") != null)
+    and ($r | index("let api_key: [removed]") != null)
     and ($r | index("**password**: [removed]") != null)
     and (($r | map(select(contains("secrets") and endswith("[removed]"))) | length) == 1)
     and (($r | map(select(contains("tokens") and endswith("[removed]"))) | length) == 1)
   ' "$T/fix2-out.json" 2>/dev/null)
 ok "similar typed and chained subscript assignments keep their keys and replace only the value" "[ \"\$FIX2_OK\" = true ]"
+
+echo "--- 6f. stricter rule: drop the rest of the reason after a secret keyword"
+FIX3A_SCORES="$CLEAN/logs/fix3a-scores.jsonl"
+REG_SCORES="$FIX3A_SCORES"
+reg_score 70 'password: String? = "Leak01"'
+reg_score 71 'password: &str = "Leak02"'
+reg_score 72 "password: &'static str = \"Leak03\""
+reg_score 73 'password: *string = "Leak04"'
+reg_score 74 'password: String! = "Leak05"'
+reg_score 75 'password: (str) = "Leak06"'
+reg_score 76 'password: "str" = "Leak07"'
+reg_score 77 'password: unsigned char = "Leak08"'
+reg_score 78 'password: Annotated[str, Field(min_length=3)] = "Leak09"'
+reg_score 79 'password: str, default = "Leak10"'
+start_ms=$(_now_ms)
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$FIX3A_SCORES"
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+check_states "strict typed cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/fix3a-out.json"
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "strict typed secret forms finish within 5 seconds" "[ $elapsed_ms -le 5000 ]"
+ok "strict typed secret forms are all removed" "! grep -Eq 'Leak0[1-9]|Leak10' '$T/fix3a-out.json'"
+ok "strict typed keyed forms keep password and drop type and value" "jq -e '[.reports.scores.data.lowScoreReasons[].reason] | map(select(. == \"password: [removed]\")) | length == 10' '$T/fix3a-out.json' >/dev/null 2>&1"
+
+FIX3B_SCORES="$CLEAN/logs/fix3b-scores.jsonl"
+REG_SCORES="$FIX3B_SCORES"
+reg_score 80 'secrets["db"] = "Leak11"'
+reg_score 81 'tokens["prod"]: "Leak12"'
+reg_score 82 'password="""Leak13"""'
+reg_score 83 '{"token": {"value": "Leak14"}}'
+reg_score 84 '**password**: Leak15'
+reg_score 85 '**password:** Leak16'
+reg_score 86 '**Password:** `Leak17`'
+reg_score 87 '**password:** "Leak 18"'
+reg_score 88 'password: []byte("Leak19")'
+reg_score 89 'password := []byte("Leak20")'
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$FIX3B_SCORES"
+check_states "strict subscript and markdown cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/fix3b-out.json"
+ok "strict subscript, triple-quoted, nested and markdown forms are removed" "! grep -Eq 'Leak1[1-9]|Leak20' '$T/fix3b-out.json'"
+# shellcheck disable=SC2034 # FIX3B_OK is read inside eval
+FIX3B_OK=$(jq -r '
+  [.reports.scores.data.lowScoreReasons[].reason] as $r
+  | ($r | index("secrets[\"db\"] = [removed]") != null)
+    and ($r | index("tokens[\"prod\"]: [removed]") != null)
+    and ($r | index("password=[removed]") != null)
+    and ($r | index("{\"token\": [removed]") != null)
+    and ($r | index("**password**: [removed]") != null)
+    and ($r | index("**password:** [removed]") != null)
+    and ($r | index("**Password:** [removed]") != null)
+    and ($r | index("password: [removed]") != null)
+    and ($r | index("password := [removed]") != null)
+  ' "$T/fix3b-out.json" 2>/dev/null)
+ok "strict subscript and markdown forms keep their key and separator" "[ \"\$FIX3B_OK\" = true ]"
+
+FIX3C_SCORES="$CLEAN/logs/fix3c-scores.jsonl"
+REG_SCORES="$FIX3C_SCORES"
+reg_score 90 'password = r"abc Leak21"'
+reg_score 91 'password = b"abc Leak22"'
+reg_score 92 'password = f"abc Leak23"'
+reg_score 93 'password: str = os.environ.get("PW", "Leak24")'
+reg_score 94 'password = ("Leak25 more")'
+reg_score 95 'password = os.getenv("X", "Leak26")'
+reg_score 96 'password = default || "Leak27"'
+reg_score 97 'password = "abc" + "Leak28"'
+reg_score 98 '`password`: Leak29'
+reg_score 99 '`DB_PASSWORD` = "Leak30"'
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$FIX3C_SCORES"
+check_states "strict prefixed and backtick cleaning fixture" ok ok ok
+cp "$T/out.json" "$T/fix3c-out.json"
+ok "strict prefixed, fallback and backtick secret forms are removed" "! grep -Eq 'Leak2[1-9]|Leak30' '$T/fix3c-out.json'"
+# shellcheck disable=SC2034 # FIX3C_OK is read inside eval
+FIX3C_OK=$(jq -r '
+  [.reports.scores.data.lowScoreReasons[].reason] as $r
+  | ($r | index("password = [removed]") != null)
+    and ($r | index("password: [removed]") != null)
+    and ($r | index("`password`: [removed]") != null)
+    and ($r | index("`DB_PASSWORD` = [removed]") != null)
+  ' "$T/fix3c-out.json" 2>/dev/null)
+ok "strict prefixed, fallback and backtick forms keep their key and separator" "[ \"\$FIX3C_OK\" = true ]"
+
+FIX3D_SCORES="$CLEAN/logs/fix3d-scores.jsonl"
+REG_SCORES="$FIX3D_SCORES"
+GENERIC_REASON="password: a$(awk 'BEGIN { for (i = 0; i < 30; i++) printf "<a>" }') Leak31"
+reg_score 100 "$GENERIC_REASON"
+start_ms=$(_now_ms)
+run_dir "$REPORTS" "$CLEAN" "$CLEAN_LOG" "$FIX3D_SCORES"
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+check_states "repeated generic secret fixture" ok ok ok
+cp "$T/out.json" "$T/fix3d-out.json"
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "repeated generic secret fixture finishes within 5 seconds" "[ $elapsed_ms -le 5000 ]"
+ok "repeated generic secret does not turn the scores report unavailable" "jq -e '(.reports.scores.state == \"ok\") and ([.reports.scores.data.lowScoreReasons[].reason] | index(\"password: [removed]\") != null)' '$T/fix3d-out.json' >/dev/null 2>&1"
+ok "repeated generic secret is removed" "! grep -Fq 'Leak31' '$T/fix3d-out.json'"
 
 echo "--- 7. path functions copied from bin/status.sh are identical"
 extract_path_defs() {
