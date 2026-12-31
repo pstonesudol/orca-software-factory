@@ -396,6 +396,18 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
     A=$(jq -r '.attempts // 0' "$F")
   fi
+  # Reconcile journaled claim updates under the held claim lock before reading the round record or
+  # counters below, so a write journaled while another process held the lock (a busy clear, a busy
+  # round-record spend) still decides this sweep's round kind. The dry run never changes the claim.
+  if [ "$DRY" = 0 ]; then
+    if ! fold_pending_updates "$(dirname "$F")/pending-updates" "$F"; then
+      echo "skip $K: could not reconcile journaled claim updates"
+      log "$K" recover "could not reconcile journaled claim updates, skipping"
+      unlock_claim; continue
+    fi
+    LAST_FIX_KIND=$(last_fix_round_kind "$F")
+    A=$(jq -r '.attempts // 0' "$F")
+  fi
   # A start killed before it recorded its dispatch leaves startInProgress on the claim. Resolve it
   # once here, before any conflict skip or round limit can release or skip the claim: a skip or
   # release drops the mark, which would lose track of a worker that may still be running. This
@@ -564,6 +576,20 @@ for K in $("$SF/bin/claimctl.sh" active); do
       round_budget_ok "$F" "$ROUND_KIND" || ROUND_BUDGET_OK=0
     fi
   fi
+  # GitHub sometimes has not worked out yet whether an open pull request can be merged. Never release a
+  # merge-stage claim at a round limit while its merge state is unknown: skip this sweep, changing nothing,
+  # and log the skip on every sweep so a state that stays unknown is visible. Only the literal unknown value
+  # qualifies; an empty or missing field keeps the existing release path.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_BUDGET_OK" != 1 ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
+    && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] \
+    && [ "$(printf '%s\n' "$MPRJ" | jq -r '.mergeable // empty' 2>/dev/null)" = unknown ]; then
+    case "$MSTAGE" in
+      ci-wait|pr-maintenance|merge-queue|merging)
+        echo "skip $K: PR $MPR merge state is not known yet, not released at $ROUND_USED of $ROUND_MAX rounds ($ROUND_LIMIT_KEY); retry next sweep"
+        [ "$DRY" = 1 ] || log "$K" recover "PR $MPR merge state is not known yet, not released at $ROUND_USED of $ROUND_MAX rounds ($ROUND_LIMIT_KEY); retry next sweep"
+        unlock_claim; continue;;
+    esac
+  fi
   if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_BUDGET_OK" != 1 ]; then
     if [ "$ROUND_KIND" = clash ]; then
       if [ $DRY = 1 ]; then
@@ -644,10 +670,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
          if [ "$ROUND_KIND" = review ]; then
            jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
          else
-           ROUND_FIELD=$(round_counter_field "$ROUND_KIND")
-           jq --arg f "$ROUND_FIELD" --arg kind "$ROUND_KIND" --arg h "${PROOF_HEAD:-}" '
-             .[$f]=((.[$f]//0)+1)
-             | (if $kind=="clash" and $h != "" then .clashCountedHead=$h else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+           CUR_HEAD=$(printf '%s\n' "$PRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""
+           count_round "$F" "$ROUND_KIND" 0 "${PROOF_HEAD:-}" 1 "$CUR_HEAD"
          fi
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
