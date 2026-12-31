@@ -47,7 +47,7 @@ chmod +x "$T/stub/"*
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/init.log" 2>&1 || { cat "$T/init.log"; exit 1; }
 SF="$HOME/.orca/software-factory"; P="$SF/intake-policy.json"
-jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
+jq '.enabled=true | .merge.allowBotMerge=true' "$P" > "$T/p" && mv "$T/p" "$P"
 
 defaults() {
   unset STUB_STATE_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL
@@ -67,7 +67,15 @@ parked_issue() {
   printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapIssue":"ENG-2","overlapFiles":"bin/merge.sh"}' > "$SF/state/claims/test-app/ENG-1/state.json"
   printf '%s\n' '{"issue":"ENG-2","repo":"acme/test-app","stage":"dev"}' > "$SF/state/claims/test-app/ENG-2/state.json"
 }
-run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-intake.sh" > "$T/out" 2> "$T/err" || rc=$?; }
+run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-intake.sh" > "$T/out" 2> "$T/err" || rc=$?; wake_shape; }
+# DEV-816: an exit 0 must print one wake reason on stdout, and any other exit must print nothing there.
+WAKES=0; WAKE_BAD=""
+wake_shape() {
+  if [ "$rc" = 0 ]; then
+    WAKES=$((WAKES+1))
+    if [ "$(grep -c . "$T/out")" != 1 ]; then WAKE_BAD="$WAKE_BAD [exit 0 without exactly one reason line, run $WAKES]"; fi
+  elif [ -s "$T/out" ]; then WAKE_BAD="$WAKE_BAD [exit $rc printed on stdout: $(head -n 1 "$T/out")]"; fi
+}
 
 defaults; awaiting
 run
@@ -80,6 +88,17 @@ ok "merge-approved label exits 0" "[ $rc = 0 ]"
 defaults; awaiting
 run STUB_COMMENTS_JSON='[{"author":"owner","body":"/merge","createdAt":"2026-01-01T00:00:00Z"}]'
 ok "owner /merge comment after awaitingSince exits 0" "[ $rc = 0 ]"
+
+defaults; awaiting
+set_overlap '.merge.allowBotMerge=false'
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "an approved awaiting claim with global allowBotMerge false exits 1 quietly and reads no approval signal" "[ $rc = 1 ] && [ ! -s '$T/out' ] && [ ! -s '$T/err' ] && ! grep -q 'issues/7/comments' '$STUB_LOG'"
+
+defaults; awaiting
+set_overlap '.merge.allowBotMerge=true | .repositories["Test App"].allowBotMerge=false'
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "an approved awaiting claim with repository allowBotMerge false exits 1 quietly and reads no approval signal" "[ $rc = 1 ] && [ ! -s '$T/out' ] && [ ! -s '$T/err' ] && ! grep -q 'issues/7/comments' '$STUB_LOG'"
+set_overlap '.repositories["Test App"].allowBotMerge=true | del(.repositories["Test App"].allowBotMerge)'
 
 defaults; awaiting
 run STUB_STATE=merged
@@ -95,11 +114,11 @@ ok "parked overlap claim with its PR open exits 1 (no wake)" "[ $rc = 1 ] && [ !
 
 defaults; parked
 run STUB_STATE=merged
-ok "parked overlap claim wakes when its PR merged" "[ $rc = 0 ]"
+ok "parked overlap claim wakes when its PR merged, naming the held key and project" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = 'overlap-settled ENG-1 7 project=Test App' ]"
 
 defaults; parked
 run STUB_STATE=closed
-ok "parked overlap claim wakes when its PR closed" "[ $rc = 0 ]"
+ok "parked overlap claim wakes when its PR closed, naming the held key and project" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = 'overlap-settled ENG-1 7 project=Test App' ]"
 
 defaults; parked_issue
 run
@@ -108,14 +127,14 @@ ok "parked overlap claim with its blocking ticket active exits 1 (no wake)" "[ $
 defaults; parked_issue
 rm -rf "$SF/state/claims/test-app/ENG-2"
 run
-ok "parked overlap claim wakes when its blocking ticket is no longer active" "[ $rc = 0 ]"
+ok "parked overlap claim wakes when its blocking ticket is no longer active, naming the held key and project" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = 'overlap-settled ENG-1 ENG-2 project=Test App' ]"
 
 # DEV-551: with the overlap gate off for the repository the precheck wakes a parked
 # claim at once so the lead reruns bin/overlap.sh and lifts the hold.
 defaults; parked
 jq '.overlap={enabled:false,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
 run STUB_STATE=open
-ok "parked overlap claim exits 0 (wake) when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "parked overlap claim exits 0 (wake) when overlap.enabled is false, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \"\$(cat '$T/out')\" = 'overlap-disabled ENG-1 7 project=Test App' ]"
 defaults; parked
 jq '.overlap={enabled:true,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
 run STUB_STATE=open
@@ -125,7 +144,7 @@ ok "parked overlap claim still exits 1 when overlap.enabled is true" "[ $rc = 1 
 # claim, and overlap.enabled false handles the overlapIssue branch the same way.
 defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
 run STUB_STATE=open
-ok "parked overlap PR claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG'"
+ok "parked overlap PR claim wakes when ignore covers every recorded overlapFiles path, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG' && [ \"\$(cat '$T/out')\" = 'overlap-ignored ENG-1 7 project=Test App' ]"
 
 defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
 printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7,"overlapFiles":"bin/merge.sh,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
@@ -144,7 +163,7 @@ ok "parked claim without recorded overlapFiles is not woken by ignore rules" "[ 
 
 defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
 run
-ok "parked overlap issue claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "parked overlap issue claim wakes when ignore covers every recorded overlapFiles path, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \"\$(cat '$T/out')\" = 'overlap-ignored ENG-1 ENG-2 project=Test App' ]"
 
 defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/*.sh"]}'
 run
@@ -157,7 +176,7 @@ ok "parked overlap issue claim still waits when ignore covers only part of overl
 
 defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]}'
 run
-ok "parked overlap issue claim wakes when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "parked overlap issue claim wakes when overlap.enabled is false, naming the held key and project" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \"\$(cat '$T/out')\" = 'overlap-disabled ENG-1 ENG-2 project=Test App' ]"
 
 defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]} | .repositories["Test App"].overlap={enabled:true}'
 run
@@ -392,5 +411,12 @@ rm -f "$SF/state/intake-pause.json"; mkdir "$SF/state/intake-pause.json"
 run
 ok "unreadable pause state exits 2 and makes no orca call" "[ $rc = 2 ] && grep -q 'cannot read intake pause state' '$T/err' && ! grep -q '^orca ' '$STUB_LOG'"
 rmdir "$SF/state/intake-pause.json"
+
+# DEV-816: bin/sweep.sh reads the wake reason, so every exit 0 prints one and a quiet or failed run prints none.
+defaults; awaiting
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "an approved awaiting claim prints the reason with its ticket and pull request" "[ $rc = 0 ] && grep -qx 'awaiting-approval ENG-1 [0-9][0-9]*' '$T/out' && [ \$(wc -l < '$T/out' | tr -d ' ') = 1 ]"
+
+ok "every exit 0 in this suite printed exactly one wake reason and no other exit printed on stdout (DEV-816)" "[ \"\$WAKES\" -gt 5 ] && [ -z \"\$WAKE_BAD\" ] || { echo \"\$WAKE_BAD\"; false; }"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

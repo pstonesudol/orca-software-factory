@@ -202,6 +202,10 @@ EOT
   # Only a real chat id is stored: the "unknown" fallback below is for the log and the
   # echo line only, so a blank read never gets treated as a usable send-back target.
   [ -n "$CID" ] && "$SF/bin/claimctl.sh" set-field "$K" botChatId "$CID"
+  if ! apply_pending_round_start_record "$K" "$PR" "$HEAD"; then
+    echo "warning: could not apply the pending round start record for $K"
+    log "$K" review "could not apply the pending round start record after the bot review request"
+  fi
   log "$K" review "bot review requested from $BOT: message $MID chat ${CID:-unknown} head ${HEAD:0:7}"
   echo "sent $MID chat ${CID:-unknown} head $HEAD";;
  finish)

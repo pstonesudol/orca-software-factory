@@ -3,6 +3,7 @@
 ## Stage routing: code review by worker or by bot
 policy stageRouting.codeReviewer is "worker" (default, bin/run.sh <ISSUE> review) or "bot".
 In bot mode, after the PR exists and QA passed, run bin/review-stage.sh start <ISSUE> <PR>.
+When the health sweep hands a finished fix's bot review start to a session with a `bot-review <ISSUE> PR <PR>` decision line, run that start from the session so the bot reply returns to the chat that can finish it.
 It messages the Code Reviewer bot (orca orchestration send --to bot:"Code Reviewer" --chat new --type question) with the PR number, head sha, Linear issue key, FACTORY_PLAN.md path, the review checklist and the rule that the bot must do the review in that chat and must not start a worker, puts the Linear ticket first, and records reviewRoute, botMsgId, botSentAt and botHead on the claim and in factory.jsonl; botChatId is only recorded when the send response reports a real chat id, never the placeholder "unknown", so a later send-back with no recorded chat id looks the real chat up instead of guessing (see the file checklist section below).
 If start exits 5 with BUSY, another path holds the per-ticket claim lock: no request was sent, so retry the same start call on the next sweep.
 The reviewer reads the Linear ticket first and treats FACTORY_PLAN.md as secondary; when the ticket and the plan disagree it reports the conflict instead of rejecting on the plan alone.

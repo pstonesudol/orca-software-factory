@@ -205,6 +205,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
   CHAIN_UNREADABLE=0
   CI_CLAIM_SNAPSHOT=""
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
+  if lead_handoff_waiting "$F"; then
+    echo "skip $K: script-started worker $D is waiting for a session handoff"
+    [ "$DRY" = 1 ] || log "$K" recover "skip: script-started worker $D is waiting for a session handoff, no attempt charged"
+    unlock_claim; continue
+  fi
   LAST_FIX_KIND=$(last_fix_round_kind "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}

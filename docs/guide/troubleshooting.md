@@ -54,6 +54,11 @@ Check `bin/lock.sh show install` because an install in progress makes intake, he
 **Stop and ask:** Stop and ask the owner before turning the master switch on or clearing a pause you did not set; someone else may have set it on purpose.
 Stop and ask the owner if the precheck exits 2, if the ticket needs a label or priority decision, or if the install lock cannot be cleared safely.
 
+A scheduled sweep that starts no session writes its latest outcome to `state/sweeps/<kind>/report.json`.
+If `bin/sweep.sh <kind>` exits 0 and prints a report, the session was started for a decision line or a failure and should read `state/sweeps/<kind>/report.md` and run `bin/sweep.sh ack <kind> <id>` once.
+If a failure names the caller terminal, check `orca terminal show --terminal <handle from state/sweeps/caller.json>` and the `sweep-caller` lock; the sweep starts no worker until the idle terminal titled Factory script runner can be created or reused.
+Run `bash bin/sweep-report.sh --days 7` to compare sessions, tokens and sweep outcomes by day without changing anything.
+
 ### A ticket has been in one step for hours
 
 **Confirm:** Run `bin/claimctl.sh show <KEY>` to read the stage, `stageStartedAt`, `onHold`, `attempts`, `dispatchId` and `startInProgress`, and run `bin/watchdog.sh --dry` to see what the watchdog would do.

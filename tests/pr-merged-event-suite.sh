@@ -53,6 +53,9 @@ ok "create-automations.sh builds exactly one Factory event: github.pr_merged aut
 has_text "the merged pull request automation results go to chat, never thread" "$merged_cmd" "--results-to chat"
 ok "the merged pull request automation does not request thread results" "! printf '%s' \"\$merged_cmd\" | grep -qF -- '--results-to thread'"
 has_text "the merged pull request automation prompt is the full text of prompts/event-pr-merged.txt" "$merged_cmd" "$PROMPT_TEXT"
+# DEV-816: event wake-ups keep their AI session, so no event automation gets a precheck, while every scheduled sweep runs through bin/sweep.sh.
+ok "no event automation is created with a precheck" "[ \$(grep -c -F 'Factory event: ' '$H1/log/calls') -ge 2 ] && ! grep -F 'Factory event: ' '$H1/log/calls' | grep -q -- '--precheck'"
+ok "every scheduled sweep automation is created with its bin/sweep.sh precheck and the 600 second timeout" "for k in 'Factory intake sweep:intake' 'Factory health sweep:health' 'Factory idea sweep:ideas' 'Factory approval sweep:approvals' 'Factory score summary:score-summary'; do grep -F -- \"--name \${k%%:*} \" '$H1/log/calls' | grep -qF -- \"--precheck $SF1/bin/sweep.sh \${k#*:} --precheck-timeout 600 \" || exit 1; done"
 
 : > "$H1/log/calls-unset"
 (cd "$SF1" && env -i HOME="$H1/home" PATH="$H1/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$H1/log/calls-unset" \

@@ -135,3 +135,8 @@ Do not release an unrelated claim.
 If a step fails twice, label the idea needs-human, comment why and release the claim (bin/claimctl.sh release <KEY> released).
 Workers in this lane run with the models above only.
 The Architect bot may ask Factory Lead by bot message to file an idea from a chat: create it with bin/idea-create.sh "<title>" <bodyfile> (label idea, Backlog, owner) and reply with the key; do nothing else with it.
+
+## Idea sweep script gate (DEV-816)
+The scheduled idea sweep uses `bin/sweep.sh ideas`, which runs the idea gate and then `bin/idea-list.sh` per project and runs `bin/idea-split.sh` for each SPLIT line by script.
+IDEA, PROJECT and REVISE lines are decisions in `state/sweeps/ideas/report.md`, and a session starts only for those lines or for a failure.
+The session acknowledges the report once with `bin/sweep.sh ack ideas <id>` and acts only on the decision lines.
