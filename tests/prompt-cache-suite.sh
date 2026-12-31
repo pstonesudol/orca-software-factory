@@ -12,8 +12,6 @@ fail_line() { echo "FAIL  $1${2:+ ($2)}"; fail=$((fail + 1)); }
 assert_eq() { # DESC ACTUAL EXPECT
   if [ "$2" = "$3" ]; then pass_line "$1"; else fail_line "$1" "got '$2', want '$3'"; fi
 }
-ok() { if eval "$2"; then pass_line "$1"; else fail_line "$1"; fi; }
-
 F="$T/fixtures"
 SF="$F/sf"
 mkdir -p "$SF" || exit 2
@@ -150,6 +148,7 @@ ttl() { # LOAD_POLICY CURRENT_POLICY ROLE
     FACTORY_READONLY=1 FACTORY_PROJECT=P FACTORY_SF="$SF" FACTORY_POLICY="$1"
     export FACTORY_READONLY FACTORY_PROJECT FACTORY_SF FACTORY_POLICY
     . "$D/bin/lib.sh" >/dev/null 2>&1 || exit 2
+    # shellcheck disable=SC2034 # POL is read by prompt_cache_ttl from bin/lib.sh
     POL="$2"
     prompt_cache_ttl "$3"
   ) 2>/dev/null
@@ -159,6 +158,7 @@ ttl_noarg() { # LOAD_POLICY CURRENT_POLICY
     FACTORY_READONLY=1 FACTORY_PROJECT=P FACTORY_SF="$SF" FACTORY_POLICY="$1"
     export FACTORY_READONLY FACTORY_PROJECT FACTORY_SF FACTORY_POLICY
     . "$D/bin/lib.sh" >/dev/null 2>&1 || exit 2
+    # shellcheck disable=SC2034 # POL is read by prompt_cache_ttl from bin/lib.sh
     POL="$2"
     prompt_cache_ttl
   ) 2>/dev/null
@@ -224,10 +224,12 @@ done
 # 11. Guard: no launch script passes the setting yet, and only bin/lib.sh holds the resolver.
 guard_hits=$(grep -rn 'CLAUDE_CODE_PROMPT_CACHE_TTL' \
   "$D/bin" "$D/prechecks" "$D/setup" "$D/automations" "$D/shim" 2>/dev/null || true)
-ok "no script in bin, prechecks, setup, automations or shim assigns or exports CLAUDE_CODE_PROMPT_CACHE_TTL" '[ -z "$guard_hits" ]'
+if [ -z "$guard_hits" ]; then pass_line "no script in bin, prechecks, setup, automations or shim assigns or exports CLAUDE_CODE_PROMPT_CACHE_TTL"
+else fail_line "no script in bin, prechecks, setup, automations or shim assigns or exports CLAUDE_CODE_PROMPT_CACHE_TTL" "$guard_hits"; fi
 resolver_files=$(grep -rl 'prompt_cache_ttl' \
   "$D/bin" "$D/prechecks" "$D/setup" "$D/automations" "$D/shim" 2>/dev/null | grep -v "^$D/bin/lib.sh\$" || true)
-ok "prompt_cache_ttl appears in no script except bin/lib.sh" '[ -z "$resolver_files" ]'
+if [ -z "$resolver_files" ]; then pass_line "prompt_cache_ttl appears in no script except bin/lib.sh"
+else fail_line "prompt_cache_ttl appears in no script except bin/lib.sh" "$resolver_files"; fi
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
