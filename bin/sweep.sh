@@ -165,7 +165,7 @@ remove_job_state_if_owned() { # DIR JOB_ID JOB_PID
 job_main() {
   local kind=$1 dir=$2 id=$3 started_at=$4
   local work="$dir/work.$$" outs fails decs seq=0 claimed_count=0 started_count=0
-  local LAST_OUT="" LAST_GATE_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg
+  local LAST_OUT="" LAST_GATE_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg WATCHDOG_LAUNCHED=""
   unset FACTORY_PROJECT
   # Keep the __job arguments so a replacement restart stays in the job process.
   set -- __job "$kind" "$dir" "$id" "$started_at"
@@ -304,8 +304,8 @@ job_main() {
     esac
   }
   add_decision() { jq -Rn --arg l "$1" '$l' >> "$decs"; }
-  add_decisions_gate() { # FILE: wake lines from the last gate attempt, eligible and diagnostics suppressed, deduplicated
-    local line seen="$work/gate.seen.$$"
+  add_decisions_gate() { # FILE [RC]: wake lines from the last gate attempt, eligible and diagnostics suppressed, deduplicated
+    local file=$1 rc=${2:-0} line k skip seen="$work/gate.seen.$$"
     : > "$seen"
     while IFS= read -r line || [ -n "$line" ]; do
       [ -n "$line" ] || continue
@@ -314,10 +314,28 @@ job_main() {
         PRECHECK\ ERROR\ *) continue;;
         "--- retried once ---") continue;;
       esac
+      # On a gate error keep only lines a known wake reason could have printed, so the rest of a
+      # multi-line error tail never reaches the session as a decision.
+      if [ "$rc" = 2 ]; then
+        case "$line" in
+          dry-run\ *|orphan-pr\ *|pr-list-cap\ *|pr-conflict\ *|pr-mergeable-unknown\ *|pr-checks-fatal\ *|pr-ci-fail\ *|pr-threads\ *|handback\ *|owner-notify\ *|pending-label-removal\ *|stale-review\ *|changes-requested\ *|fix-finished\ *|head-unknown\ *|old-head\ *|"cleanup pending"|"score-failures pending") ;;
+          *) continue;;
+        esac
+      fi
+      # Work the job just launched needs no decision: drop the watchdog rerun line for a review
+      # wait whose merge.sh this sweep already started.
+      case "$line" in
+        "dry-run watchdog WOULD rerun merge for "*)
+          skip=0
+          for k in $WATCHDOG_LAUNCHED; do
+            case "$line" in "dry-run watchdog WOULD rerun merge for $k:"*) skip=1;; esac
+          done
+          [ "$skip" = 1 ] && continue;;
+      esac
       grep -qxF -- "$line" "$seen" 2>/dev/null && continue
       printf '%s\n' "$line" >> "$seen"
       add_decision "$line"
-    done < "$1"
+    done < "$file"
   }
   add_decisions_plain() { # FILE: all non-empty lines
     local line
@@ -436,6 +454,22 @@ job_main() {
                 esac
               done < "$LAST_OUT"
             fi
+            if [ "$cmd" = watchdog.sh ] && [ "$LAST_RC" = 0 ]; then
+              # Remember the claims whose merge.sh this sweep just launched in the background,
+              # so the second gate's dry rerun line for them is not treated as a decision.
+              local wl wkey
+              while IFS= read -r wl || [ -n "$wl" ]; do
+                case "$wl" in
+                  "rerun merge for "*)
+                    wkey=${wl#rerun merge for }; wkey=${wkey%% *}
+                    case " $WATCHDOG_LAUNCHED " in
+                      *" $wkey "*) ;;
+                      *) [ -n "$wkey" ] && WATCHDOG_LAUNCHED="$WATCHDOG_LAUNCHED $wkey";;
+                    esac
+                    ;;
+                esac
+              done < "$LAST_OUT"
+            fi
           done
           run_script cleanup.sh "$SF/bin/cleanup.sh"
           cp "$LAST_OUT" "$work/cleanup.keep" 2>/dev/null || true
@@ -465,7 +499,7 @@ job_main() {
           fi
           run_gate precheck-health.sh 1
           # A read error keeps its failure and still reports every wake line the gate printed.
-          if [ "$LAST_RC" = 0 ] || [ "$LAST_RC" = 2 ]; then add_decisions_gate "$LAST_GATE_OUT"; fi
+          if [ "$LAST_RC" = 0 ] || [ "$LAST_RC" = 2 ]; then add_decisions_gate "$LAST_GATE_OUT" "$LAST_RC"; fi
         fi
         ;;
       approvals)

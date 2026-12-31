@@ -527,6 +527,21 @@ chmod +x "$SF/precheck-health.sh"
 reset_status; clear_stubs; run health
 ok "health: a wake followed by a read error on the second gate still runs the health scripts" "[ $rc = 0 ] && grep -q '^approvals ' '$T/calls' && grep -q '^recover ' '$T/calls' && grep -q '^score-failures ' '$T/calls' && [ \$(grep -c '^gate collect=0\$' '$T/calls') = 1 ] && [ \$(grep -c '^gate collect=1\$' '$T/calls') = 2 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"precheck-health.sh\" and .exitCode==2)]|length)==1' '$(RJ health)' >/dev/null"
 ok "F31: a read error on the second gate keeps the confirmed wake lines once and drops diagnostics" "jq -e '.outcome==\"failure\" and .decisions==[\"orphan-pr 7 acme/test-app project=Test App\"]' '$(RJ health)' >/dev/null && ! jq -e '.decisions|tostring|test(\"PRECHECK ERROR|retried once\")' '$(RJ health)' >/dev/null"
+# F35: a multi-line error tail on the second gate must never become decision lines.
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+n=0; [ -f "$STUB_HGATE" ] && n=$(cat "$STUB_HGATE")
+n=$((n+1)); echo "$n" > "$STUB_HGATE"
+if [ "$n" = 1 ]; then echo "orphan-pr 7 acme/test-app project=Test App"; exit 0; fi
+echo "orphan-pr 8 acme/test-app project=Test App"
+echo "PRECHECK ERROR (precheck-health.sh): watchdog.sh --dry failed (exit 1): boom" >&2
+echo "second line of the dry run tail" >&2
+echo "third line that looks like a wake" >&2
+exit 2
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs; run health
+ok "F35: a multi-line error tail on the second gate never becomes decision lines" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .decisions==[\"orphan-pr 8 acme/test-app project=Test App\"]' '$(RJ health)' >/dev/null && ! jq -e '.decisions|tostring|test(\"second line|third line|PRECHECK ERROR\")' '$(RJ health)' >/dev/null"
 # memory-size runs before the gate so quiet health days are checked.
 cp "$SF/bin/memory-size.sh" "$T/memory-size.real"
 cat > "$SF/bin/memory-size.sh" <<'EOS'
@@ -753,5 +768,51 @@ for pf in "$D/automations/health-sweep.txt" "$D/ofs/automations/health-sweep/aut
 done
 ok "create-automations.sh gives every scheduled sweep its sweep.sh precheck and the 600 second timeout" "[ \$(grep -c -- '--precheck \"\$SF/bin/sweep.sh [a-z-]*\" --precheck-timeout 600' '$D/automations/create-automations.sh') = 5 ]"
 ok "automations README rollback commands work from the install folder without a git checkout" "! grep -qF 'git show <last-release-tag>' '$D/automations/README.md' && [ \$(grep -c 'curl -fsSL https://raw.githubusercontent.com/pstonesudol/orca-software-factory/<last-release-tag>/automations/' '$D/automations/README.md') = 5 ]"
+
+# 10. F34: with the real health gate, a claim waiting for automated reviews whose merge.sh this
+# sweep just launched by watchdog needs no decision and starts no session.
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_s"}}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_s","connected":true,"writable":true}}}'; exit 0;;
+  "orchestration worker-list") echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}'; exit 0;;
+  "orchestration worker-show") echo '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"}}}'; exit 0;;
+  "orchestration inbox") echo '{"ok":true,"result":{"messages":[]}}'; exit 0;;
+  "linear issue") echo '{"ok":true,"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"In Progress"}}}}'; exit 0;;
+esac
+exit 0
+EOS
+chmod +x "$T/stub/orca"
+cp "$D/prechecks/precheck-health.sh" "$SF/precheck-health.sh"; chmod +x "$SF/precheck-health.sh"
+cp "$D/bin/watchdog.sh" "$SF/bin/watchdog.sh"; chmod +x "$SF/bin/watchdog.sh"
+cat > "$SF/bin/cleanup.sh" <<'EOS'
+#!/bin/bash
+echo "cleanup $*" >> "$STUB_LOG"
+[ "$1" = "--pending" ] && exit 1
+exit 0
+EOS
+cat > "$SF/bin/score-failures.sh" <<'EOS'
+#!/bin/bash
+echo "score-failures $*" >> "$STUB_LOG"
+[ "$1" = "--pending" ] && exit 1
+exit 0
+EOS
+cat > "$SF/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "merge $*" >> "$STUB_MERGE_LOG"
+exit 7
+EOS
+chmod +x "$SF/bin/cleanup.sh" "$SF/bin/score-failures.sh" "$SF/bin/merge.sh"
+reset_status; clear_stubs
+mkdir -p "$SF/state/claims/test-app/ENG-1"
+RWU_EP=$(( $(date -u +%s) + 3600 ))
+NOW_ISO=$(date -u +%FT%TZ)
+jq -n --argjson rwu "$RWU_EP" --arg t "$NOW_ISO" '{issue:"ENG-1",repo:"acme/test-app",stage:"merge-queue",prNumber:5,mergeSubject:"Test (#5)",reviewWaitUntil:$rwu,stageStartedAt:$t,updatedAt:$t,startedAt:$t,attempts:0}' > "$SF/state/claims/test-app/ENG-1/state.json"
+export STUB_MERGE_LOG="$T/merge.runs"; : > "$STUB_MERGE_LOG"
+run health
+i=0; while [ $i -lt 100 ] && [ ! -s "$STUB_MERGE_LOG" ]; do sleep 0.05 2>/dev/null || sleep 1; i=$((i+1)); done
+ok "F34: a review wait whose merge.sh this sweep launched starts no session with the real health gate" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0 and (.failures|length)==0' '$(RJ health)' >/dev/null && grep -q '^merge ENG-1 5 Test (#5)' '$STUB_MERGE_LOG'"
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
