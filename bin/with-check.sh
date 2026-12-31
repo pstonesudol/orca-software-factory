@@ -1,0 +1,387 @@
+#!/bin/bash
+# with-check.sh [--exclusive NAME] -- COMMAND [ARGS...]
+# Run one local check through the shared queue under state/checks. The queue caps checks at
+# limits.maxConcurrentChecks (default 4), keeps arrival order, prints waiting lines with the
+# queue position and limit, removes a ticket only when its runner is dead and its recorded
+# child process group is gone, and on TERM, INT or HUP passes the signal to the one command it
+# started before removing its ticket. A ticket marked starting before the fork is kept alive for a few
+# seconds while the runner records its child's group, and the child waits for the ticket to be
+# recorded before it executes so a reclaimed ticket can never run an unrecorded child. A nested
+# call inside a live ticket in the same queue directory runs directly so it never waits for a
+# second slot.
+main() {
+if [ "${_FACTORY_WITH_CHECK_SNAPSHOT+x}" = x ]; then
+  CALLER_PATH=$_FACTORY_WITH_CHECK_CALLER_PATH
+  CALLER_READONLY_SET=$_FACTORY_WITH_CHECK_CALLER_READONLY_SET
+  CALLER_READONLY=$_FACTORY_WITH_CHECK_CALLER_READONLY
+  CALLER_RESTART_SET=$_FACTORY_WITH_CHECK_CALLER_RESTART_SET
+  CALLER_RESTART=$_FACTORY_WITH_CHECK_CALLER_RESTART
+else
+  CALLER_PATH=$PATH
+  CALLER_READONLY_SET=0
+  CALLER_RESTART_SET=0
+  CALLER_READONLY=""
+  CALLER_RESTART=""
+  if [ "${FACTORY_READONLY+x}" = x ]; then CALLER_READONLY_SET=1; CALLER_READONLY=$FACTORY_READONLY; fi
+  if [ "${FACTORY_RESTART_COUNT+x}" = x ]; then CALLER_RESTART_SET=1; CALLER_RESTART=$FACTORY_RESTART_COUNT; fi
+  # Keep the caller's original environment across the marker restart exec in lib.sh.
+  _FACTORY_WITH_CHECK_SNAPSHOT=1
+  _FACTORY_WITH_CHECK_CALLER_PATH=$CALLER_PATH
+  _FACTORY_WITH_CHECK_CALLER_READONLY_SET=$CALLER_READONLY_SET
+  _FACTORY_WITH_CHECK_CALLER_READONLY=$CALLER_READONLY
+  _FACTORY_WITH_CHECK_CALLER_RESTART_SET=$CALLER_RESTART_SET
+  _FACTORY_WITH_CHECK_CALLER_RESTART=$CALLER_RESTART
+  export _FACTORY_WITH_CHECK_SNAPSHOT _FACTORY_WITH_CHECK_CALLER_PATH
+  export _FACTORY_WITH_CHECK_CALLER_READONLY_SET _FACTORY_WITH_CHECK_CALLER_READONLY
+  export _FACTORY_WITH_CHECK_CALLER_RESTART_SET _FACTORY_WITH_CHECK_CALLER_RESTART
+fi
+FACTORY_READONLY=1
+. "$(dirname "$0")/lib.sh" || exit 2
+
+usage() { echo "usage: with-check.sh [--exclusive NAME] -- COMMAND [ARGS...]" >&2; }
+EXCLUSIVE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --exclusive)
+      [ "$#" -ge 2 ] || { usage; exit 2; }
+      EXCLUSIVE=$2; shift 2;;
+    --exclusive=*) EXCLUSIVE=${1#*=}; shift;;
+    --) shift; break;;
+    -h|--help) usage; exit 0;;
+    *) usage; exit 2;;
+  esac
+done
+[ "$#" -gt 0 ] || { usage; exit 2; }
+
+CHECKS_DIR="$SF/state/checks"
+TICKET=""
+CHILD_PID=""
+RUNNER_PID=$$
+RUNNER_START=$(_factory_process_start "$$")
+
+restore_caller_env() {
+  PATH=$CALLER_PATH
+  export PATH
+  if [ "$CALLER_READONLY_SET" = 1 ]; then FACTORY_READONLY=$CALLER_READONLY; export FACTORY_READONLY; else unset FACTORY_READONLY; fi
+  if [ "$CALLER_RESTART_SET" = 1 ]; then FACTORY_RESTART_COUNT=$CALLER_RESTART; export FACTORY_RESTART_COUNT; else unset FACTORY_RESTART_COUNT; fi
+  unset _FACTORY_WITH_CHECK_SNAPSHOT _FACTORY_WITH_CHECK_CALLER_PATH
+  unset _FACTORY_WITH_CHECK_CALLER_READONLY_SET _FACTORY_WITH_CHECK_CALLER_READONLY
+  unset _FACTORY_WITH_CHECK_CALLER_RESTART_SET _FACTORY_WITH_CHECK_CALLER_RESTART
+  unset _FACTORY_CHECK_LOCK_DIR _FACTORY_CHECK_LOCK_OWNER
+}
+
+ticket_dead() { # FILE
+  local f=$1 base pid parsed rpid rstart cstate cpgid cstart sat sepoch sage grace
+  base=${f##*/}
+  pid=${base#*-}
+  pid=${pid%%-*}
+  if [ ! -r "$f" ]; then
+    _factory_running_pid_gone "$pid" && return 0
+    return 1
+  fi
+  parsed=$(jq -r 'if (type=="object") and (((.runnerPid // .pid) | type)=="number") and ((.runnerPid // .pid) == ((.runnerPid // .pid)|floor)) and ((.runnerPid // .pid) > 0) and (((.runnerStart // .start // .startedAt) | type)=="string") then "ok" else empty end' "$f" 2>/dev/null) || parsed=""
+  if [ "$parsed" != ok ]; then
+    _factory_running_pid_gone "$pid" && return 0
+    return 1
+  fi
+  rpid=$(jq -r '(.runnerPid // .pid)|tostring' "$f" 2>/dev/null)
+  rstart=$(jq -r '.runnerStart // .start // .startedAt' "$f" 2>/dev/null)
+  _factory_check_pid_dead "$rpid" "$rstart" || return 1
+  cstate=$(jq -r 'if (type!="object") then "none" elif ((has("childPgid")|not) and (has("pgid")|not)) or ((.childPgid // .pgid) == null) then "none" elif (((.childPgid // .pgid)|type)=="number") and ((.childPgid // .pgid) == ((.childPgid // .pgid)|floor)) and ((.childPgid // .pgid) > 0) then "ok" else "bad" end' "$f" 2>/dev/null) || cstate=bad
+  case "$cstate" in
+    none)
+      sat=$(jq -r 'if (.startingAt|type)=="string" then .startingAt else "" end' "$f" 2>/dev/null) || sat=""
+      if [ -n "$sat" ]; then
+        if ! sepoch=$(iso_to_epoch "$sat" 2>/dev/null); then return 1; fi
+        grace=${FACTORY_CHECK_START_GRACE_SECONDS:-5}
+        case "$grace" in ''|*[!0-9]*) grace=5;; esac
+        sage=$(( $(now_epoch) - sepoch ))
+        [ "$sage" -lt "$grace" ] && return 1
+      fi
+      return 0;;
+    bad) return 1;;
+  esac
+  cpgid=$(jq -r '(.childPgid // .pgid)|tostring' "$f" 2>/dev/null)
+  cstart=$(jq -r 'if (.childStart|type)=="string" then .childStart elif (.pgidStart|type)=="string" then .pgidStart else "" end' "$f" 2>/dev/null)
+  _factory_check_group_gone "$cpgid" "$cstart" || return 1
+  return 0
+}
+
+list_live_tickets() {
+  local sorted f
+  sorted=$( (for f in "$CHECKS_DIR"/[0-9]*-*.json; do [ -f "$f" ] && printf '%s\n' "$f"; done) | LC_ALL=C sort )
+  [ -n "$sorted" ] || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if ticket_dead "$f"; then
+      rm -f "$f" 2>/dev/null || true
+    else
+      printf '%s\n' "$f"
+    fi
+  done <<< "$sorted"
+}
+
+highest_ticket_number() {
+  local f base n max=0
+  for f in "$CHECKS_DIR"/[0-9]*-*.json; do
+    [ -f "$f" ] || continue
+    base=${f##*/}
+    n=${base%%-*}
+    _factory_running_pid_plain "$n" || continue
+    n=$((10#$n))
+    [ "$n" -gt "$max" ] && max=$n
+  done
+  printf '%s\n' "$max"
+}
+
+ticket_exclusive() {
+  jq -r 'if (type=="object") then (if (.exclusive|type)=="string" then .exclusive elif (.exclusiveName|type)=="string" then .exclusiveName else "" end) else "" end' "$1" 2>/dev/null || true
+}
+
+record_child() { # PGID
+  local pgid=$1 start tmp
+  [ -n "${TICKET:-}" ] && [ -f "$TICKET" ] || return 1
+  _factory_running_pid_plain "$pgid" || return 1
+  start=$(_factory_process_start "$pgid")
+  tmp=$(mktemp "$CHECKS_DIR/.child.XXXXXX" 2>/dev/null) || return 1
+  if jq --argjson childPgid "$pgid" --arg childStart "$start" '.childPgid=$childPgid | .childStart=$childStart | del(.startingAt)' "$TICKET" > "$tmp" 2>/dev/null && [ -f "$TICKET" ]; then
+    if ! mv -f "$tmp" "$TICKET" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+  return 0
+}
+mark_starting() {
+  local tmp
+  [ -n "${TICKET:-}" ] && [ -f "$TICKET" ] || return 0
+  tmp=$(mktemp "$CHECKS_DIR/.starting.XXXXXX" 2>/dev/null) || return 0
+  if jq --arg at "$(date -u +%FT%TZ)" '.startingAt=$at' "$TICKET" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$TICKET" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+}
+update_lock_child() { # PGID
+  local pgid=$1 dir expected start tmp
+  dir=${_FACTORY_CHECK_LOCK_DIR:-}
+  if [ -z "$dir" ]; then return 0; fi
+  expected=${_FACTORY_CHECK_LOCK_OWNER:-}
+  [ -n "$expected" ] || return 1
+  [ -f "$dir/owner.json" ] || return 1
+  [ "$(jq -r '.owner // empty' "$dir/owner.json" 2>/dev/null)" = "$expected" ] || return 1
+  _factory_running_pid_plain "$pgid" || return 1
+  start=$(_factory_process_start "$pgid")
+  tmp=$(mktemp "$dir/.owner.XXXXXX" 2>/dev/null) || return 1
+  if jq --argjson holderPgid "$pgid" --arg groupStart "$start" \
+       '.holderPgid=$holderPgid | .groupStart=$groupStart' "$dir/owner.json" > "$tmp" 2>/dev/null; then
+    if ! mv -f "$tmp" "$dir/owner.json" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+  return 0
+}
+
+on_signal() { # SIGNAL EXIT_CODE
+  local sig=$1 code=$2
+  trap '' TERM INT HUP
+  if [ -n "${CHILD_PID:-}" ]; then
+    kill -"$sig" -- -"${CHILD_GROUP:-$CHILD_PID}" 2>/dev/null || kill -"$sig" "$CHILD_PID" 2>/dev/null || true
+    wait "$CHILD_PID" 2>/dev/null || true
+    CHILD_PID=""
+  fi
+  if [ -n "${TICKET:-}" ]; then rm -f "$TICKET" 2>/dev/null || true; fi
+  exit "$code"
+}
+trap 'on_signal TERM 143' TERM
+trap 'on_signal INT 130' INT
+trap 'on_signal HUP 129' HUP
+
+# A nested call inside a live ticket in the same queue directory runs its command directly.
+if [ -n "${FACTORY_CHECK_TICKET:-}" ] && [ -f "$FACTORY_CHECK_TICKET" ]; then
+  tdir=${FACTORY_CHECK_TICKET%/*}
+  [ -n "$tdir" ] || tdir=/
+  tdir=$(CDPATH='' cd -- "$tdir" 2>/dev/null && pwd -P) || tdir=""
+  qdir=$(CDPATH='' cd -- "$CHECKS_DIR" 2>/dev/null && pwd -P) || qdir=""
+  if [ -n "$tdir" ] && [ -n "$qdir" ] && [ "$tdir" = "$qdir" ]; then
+    if ! ticket_dead "$FACTORY_CHECK_TICKET"; then
+      restore_caller_env
+      exec "$@" || exit $?
+    fi
+  fi
+fi
+
+if ! mkdir_out=$(mkdir -p "$CHECKS_DIR" 2>&1); then
+  echo "with-check: cannot create check queue directory $CHECKS_DIR${mkdir_out:+: $mkdir_out}" >&2
+  exit 75
+fi
+CHECKS_DIR=$(CDPATH='' cd -- "$CHECKS_DIR" 2>/dev/null && pwd -P) || {
+  echo "with-check: cannot read check queue directory $CHECKS_DIR" >&2
+  exit 75
+}
+
+publish_ticket() {
+  local n f fb tmp g gb seen higher rnd
+  while :; do
+    n=$(( $(highest_ticket_number) + 1 ))
+    rnd=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \t\n')
+    [ -n "$rnd" ] || rnd=$(printf '%04x%04x' "$RANDOM" "$RANDOM")
+    f=$(printf '%s/%010d-%s-%s.json' "$CHECKS_DIR" "$n" "$$" "$rnd")
+    if ! tmp=$(mktemp "$CHECKS_DIR/.ticket.XXXXXX" 2>&1); then
+      echo "with-check: cannot write check queue $CHECKS_DIR: $tmp" >&2
+      exit 75
+    fi
+    if ! jq -nc --argjson pid "$$" --arg start "$RUNNER_START" --arg ex "$EXCLUSIVE" --arg at "$(date -u +%FT%TZ)" \
+      '{pid:$pid,start:$start,exclusive:(if $ex=="" then null else $ex end),at:$at}' > "$tmp" 2>/dev/null; then
+      rm -f "$tmp"
+      echo "with-check: cannot write check ticket in $CHECKS_DIR" >&2
+      exit 75
+    fi
+    if ! mv -f "$tmp" "$f" 2>/dev/null; then
+      rm -f "$tmp"
+      echo "with-check: cannot write check ticket in $CHECKS_DIR" >&2
+      exit 75
+    fi
+    TICKET=$f
+    fb=${f##*/}
+    higher=0
+    seen=0
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      gb=${g##*/}
+      if [ "$gb" = "$fb" ]; then seen=1; continue; fi
+      if [ "$seen" = 1 ]; then higher=1; break; fi
+    done <<< "$( (for g in "$CHECKS_DIR"/[0-9]*-*.json; do [ -f "$g" ] && printf '%s\n' "$g"; done) | LC_ALL=C sort )"
+    if [ "$higher" = 1 ]; then
+      rm -f "$TICKET" 2>/dev/null || true
+      TICKET=""
+      continue
+    fi
+    break
+  done
+}
+
+publish_ticket
+export FACTORY_CHECK_TICKET="$TICKET"
+
+POLL="${FACTORY_CHECK_POLL_SECONDS:-${FACTORY_CHECK_POLL:-${FACTORY_CHECK_POLL_INTERVAL:-2}}}"
+if ! [[ "$POLL" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then POLL=2; fi
+WAIT_MAX="${FACTORY_CHECK_WAIT_MAX_MIN:-120}"
+case "$WAIT_MAX" in ''|*[!0-9]*) WAIT_MAX=120;; esac
+WAIT_MAX=$((10#$WAIT_MAX))
+deadline=$(( $(now_epoch) + WAIT_MAX * 60 ))
+waited=0
+last_wait_msg=0
+limit=4
+
+while :; do
+  limit=$(max_concurrent_checks)
+  ahead_count=0
+  ahead_individual=0
+  ahead_same_excl=0
+  excl_names=()
+  own_base=${TICKET##*/}
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    base=${f##*/}
+    [ "$base" = "$own_base" ] && break
+    ahead_individual=$((ahead_individual + 1))
+    texcl=$(ticket_exclusive "$f")
+    if [ -n "$texcl" ]; then
+      if [ -n "$EXCLUSIVE" ] && [ "$texcl" = "$EXCLUSIVE" ]; then ahead_same_excl=1; fi
+      seen_excl=0
+      for ename in "${excl_names[@]}"; do
+        [ "$ename" = "$texcl" ] && { seen_excl=1; break; }
+      done
+      if [ "$seen_excl" = 0 ]; then
+        excl_names+=("$texcl")
+        ahead_count=$((ahead_count + 1))
+      fi
+    else
+      ahead_count=$((ahead_count + 1))
+    fi
+  done <<< "$(list_live_tickets)"
+  if [ "$ahead_count" -lt "$limit" ] && [ "$ahead_same_excl" = 0 ]; then
+    if [ "$waited" = 1 ]; then
+      echo "with-check: starting check: position $((ahead_individual + 1)) in the queue, limit $limit" >&2
+    fi
+    break
+  fi
+  # A check already holding a slot has asked for the e2e lock. Release the lock and retry after it
+  # finishes instead of waiting for a slot while holding the lock that check needs (F13 deadlock).
+  if [ -n "${_FACTORY_CHECK_LOCK_DIR:-}" ] && [ "${_FACTORY_CHECK_LOCK_DIR##*/}" = e2e ] \
+     && _factory_e2e_nested_pending "$_FACTORY_CHECK_LOCK_DIR"; then
+    rm -f "$TICKET" 2>/dev/null || true
+    TICKET=""
+    if : > "$_FACTORY_CHECK_LOCK_DIR/.yield-$$" 2>/dev/null; then
+      exit 97
+    fi
+    echo "with-check: cannot yield the e2e lock to a nested check in $_FACTORY_CHECK_LOCK_DIR" >&2
+    exit 1
+  fi
+  now=$(now_epoch)
+  if [ "$now" -ge "$deadline" ]; then
+    rm -f "$TICKET" 2>/dev/null || true
+    echo "with-check: timeout waiting for a free check slot after $WAIT_MAX minutes" >&2
+    exit 75
+  fi
+  if [ "$waited" = 0 ] || [ $((now - last_wait_msg)) -ge 60 ]; then
+    echo "with-check: waiting for a free check slot: position $((ahead_individual + 1)) in the queue, limit $limit" >&2
+    waited=1
+    last_wait_msg=$now
+  fi
+  sleep "$POLL"
+done
+
+START_STAMP="$TICKET.go"
+rm -f "$START_STAMP" 2>/dev/null || true
+start_check_child() {
+  local n=1 live
+  trap - TERM INT HUP
+  while [ ! -e "$START_STAMP" ]; do
+    if ! kill -0 "$RUNNER_PID" 2>/dev/null; then exit 1; fi
+    if [ "$n" = 0 ] && [ -n "$RUNNER_START" ]; then
+      live=$(_factory_process_start "$RUNNER_PID" 2>/dev/null) || live=""
+      if [ -n "$live" ] && [ "$live" != "$RUNNER_START" ]; then exit 1; fi
+    fi
+    n=$(( (n + 1) % 10 ))
+    sleep 0.05
+  done
+  rm -f "$START_STAMP" 2>/dev/null || true
+  [ -f "$TICKET" ] || exit 1
+  restore_caller_env
+  exec "$@"
+}
+mark_starting
+if [ -t 0 ]; then
+  set -m
+  start_check_child "$@" </dev/null &
+  CHILD_PID=$!
+  set +m
+else
+  set -m
+  start_check_child "$@" &
+  CHILD_PID=$!
+  set +m
+fi
+CHILD_GROUP=$(LC_ALL=C ps -o pgid= -p "$CHILD_PID" 2>/dev/null | tr -d '[:space:]')
+_factory_running_pid_plain "$CHILD_GROUP" || CHILD_GROUP=$CHILD_PID
+if ! record_child "$CHILD_GROUP" || ! update_lock_child "$CHILD_GROUP" || ! : > "$START_STAMP" 2>/dev/null; then
+  kill -KILL -- -"$CHILD_GROUP" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true
+  wait "$CHILD_PID" 2>/dev/null || true
+  CHILD_PID=""
+  rm -f "$TICKET" "$START_STAMP" 2>/dev/null || true
+  TICKET=""
+  echo "with-check: could not record the check child in $CHECKS_DIR" >&2
+  exit 1
+fi
+
+rc=0
+wait "$CHILD_PID" || rc=$?
+CHILD_PID=""
+rm -f "$TICKET" "$START_STAMP" 2>/dev/null || true
+TICKET=""
+exit "$rc"
+}
+main "$@"

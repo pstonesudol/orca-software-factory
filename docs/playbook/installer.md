@@ -38,6 +38,9 @@ Runbook and checklist:
 5. Apply only that fix: re-render only the affected files through the setup/init.sh upgrade path, never a blanket copy.
    The staged forge helpers are only there to run setup/init.sh and are excluded from the upgrade file set unless the fix selects them.
 6. Test: the template test suites (tests/*-suite.sh) and local checks must pass.
+   Each template suite runs through bin/with-check.sh with FACTORY_SF set to the target, removes FACTORY_SF for the suite itself with env -u FACTORY_SF, writes the suite output to a log file inside the wrapped command, and keeps the last 20 lines on failure so the queue waiting line stays visible.
+   The install lock is refreshed while the install runs, including while a template suite waits in the check queue, so a long wait does not make it stale.
+   Every other local check runs as bin/with-check.sh -- <command>, with bash -c for a compound command.
 7. Dry-run the sweeps: bin/watchdog.sh --dry, bin/recover.sh --dry, bin/approvals.sh --dry, bin/release-holds.sh --dry, bin/remediate.sh --dry, and run every precheck-*.sh.
    Exit code 0 or 1 is fine; exit 2 means broken and fails the install.
 8. On any failure the command restores the backup automatically, prints the one-line rollback command and exits nonzero.

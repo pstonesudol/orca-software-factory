@@ -19,9 +19,8 @@ jobs:
   suites:
     name: suites ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    # The shard plan (tests/suite-weights.tsv) balances to roughly 750 seconds a group across eight
-    # groups. The slowest group is expected to be under 20 minutes from recent five group runs, and the hosted runners vary
-    # from run to run, so the 30 minute limit is headroom for slow runners and setup.
+    # Each group runs two suites at a time through scripts/run-suites.sh, with a 17 minute limit (1020
+    # seconds) per suite so a hanging suite is named before the job limit. The 30 minute limit is the backstop.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -41,18 +40,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           set -eo pipefail
-          plan="$(bash scripts/shard-suites.sh --shards "$SHARD_TOTAL" "$SHARD")"
-          if [ -z "$plan" ]; then
-            echo "no test suites planned for shard $SHARD" >&2
-            exit 1
-          fi
-          failed=0
-          while IFS= read -r s; do
-            [ -n "$s" ] || continue
-            echo "==> $s"
-            bash "$s" || { echo "FAILED: $s"; failed=1; }
-          done <<< "$plan"
-          exit "$failed"
+          bash scripts/run-suites.sh --shards "$SHARD_TOTAL" --jobs 2 --timeout 1020 "$SHARD"
   formula:
     name: formula
     runs-on: macos-latest

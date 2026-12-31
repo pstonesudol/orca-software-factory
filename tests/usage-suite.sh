@@ -37,6 +37,12 @@ claude_assistant() { # FILE SESSION TS CWD MID MODEL IN CW CR OUT [THINKING]
     --argjson i "$7" --argjson cw "$8" --argjson cr "$9" --argjson o "${10}" --argjson th "${11:-0}" \
     '{type:"assistant",sessionId:$s,timestamp:$t,cwd:$c,message:{id:$mid,model:$m,usage:{input_tokens:$i,cache_creation_input_tokens:$cw,cache_read_input_tokens:$cr,output_tokens:$o,output_tokens_details:{thinking_tokens:$th}}}}' >> "$1"
 }
+claude_assistant_split() { # FILE SESSION TS CWD MID MODEL IN CW5M CW1H CR OUT [CW_TOTAL]
+  local cw="${12:-$(( ${8} + ${9} ))}"
+  jq -cn --arg s "$2" --arg t "$3" --arg c "$4" --arg mid "$5" --arg m "$6" \
+    --argjson i "$7" --argjson w5 "$8" --argjson w1 "$9" --argjson cr "${10}" --argjson o "${11}" --argjson cw "$cw" \
+    '{type:"assistant",sessionId:$s,timestamp:$t,cwd:$c,message:{id:$mid,model:$m,usage:{input_tokens:$i,cache_creation_input_tokens:$cw,cache_creation:{ephemeral_5m_input_tokens:$w5,ephemeral_1h_input_tokens:$w1},cache_read_input_tokens:$cr,output_tokens:$o}}}' >> "$1"
+}
 
 sql_quote() { printf '%s' "$1" | sed "s/'/''/g"; }
 oc_init() { # DB
@@ -428,6 +434,197 @@ log_worker_start "$LOG" "$(at 0)" DEV-35 dev ctx_t24
 log_merged "$LOG" "$(at 20)" DEV-35 35
 OUT=$(usage_run)
 check_jq "session model is the fallback when a message row has none" "$OUT" '.sources[1].status == "ok" and .totals.total == 20 and (.rows | map(select(.group == "merged" and .stage == "dev" and .model == "session-model" and .total == 20)) | length) == 1'
+
+# 25. Opus 5.6 prices 5 minute and 1 hour cache writes separately.
+new_fix t25
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t25
+claude_assistant_split "$F" s1 "$(at 10)" "$WS" m1 claude-opus-5-6 1000000 1000000 1000000 1000000 1000000
+log_worker_start "$LOG" "$(at 0)" DEV-40 dev ctx_t25
+log_merged "$LOG" "$(at 20)" DEV-40 40
+OUT=$(usage_run)
+check_jq "Opus 5.6 split prices 5 minute and 1 hour writes separately" "$OUT" '.rows[0].cost.usd == 37.2 and .cost.totals.all.usd == 37.2 and .cost.totals.all.assumed_cache_write_tokens == 0'
+check_jq "price table is dated with both sources" "$OUT" '.cost.estimate == true and .cost.prices.checked == "2026-12-29" and .cost.prices.currency == "USD" and (.cost.prices.sources | length) == 2 and .cost.prices.models["claude-opus-5-6"].cache_write_5m == 5 and .cost.prices.models["claude-opus-5-6"].cache_write_1h == 8'
+
+# 26. Cache write without a split is counted at the input price.
+new_fix t26
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t26
+claude_assistant "$F" s1 "$(at 10)" "$WS" m1 claude-opus-5-6 1000000 2000000 1000000 1000000
+log_worker_start "$LOG" "$(at 0)" DEV-41 dev ctx_t26
+log_merged "$LOG" "$(at 20)" DEV-41 41
+OUT=$(usage_run)
+check_jq "unsplit Opus 5.6 cache write costs the input price" "$OUT" '.rows[0].cost.usd == 32.2 and .rows[0].cost.assumed_cache_write_tokens == 2000000 and .cost.totals.all.assumed_cache_write_tokens == 2000000'
+
+# 27. A split larger than cache write is unknown; a partial split prices the remainder at input.
+new_fix t27a
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t27a
+claude_assistant_split "$F" s1 "$(at 10)" "$WS" m1 claude-opus-5 0 700000 500000 0 0 1000000
+log_worker_start "$LOG" "$(at 0)" DEV-42 dev ctx_t27a
+log_merged "$LOG" "$(at 20)" DEV-42 42
+OUT=$(usage_run)
+check_jq "split larger than cache write is treated as unknown" "$OUT" '.rows[0].cost.usd == 5 and .rows[0].cost.assumed_cache_write_tokens == 1000000 and .totals.cache_write == 1000000'
+new_fix t27b
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t27b
+claude_assistant_split "$F" s1 "$(at 10)" "$WS" m1 claude-opus-5 0 300000 200000 0 0 1000000
+log_worker_start "$LOG" "$(at 0)" DEV-42 dev ctx_t27b
+log_merged "$LOG" "$(at 20)" DEV-42 42
+OUT=$(usage_run)
+check_jq "partial split prices only the remainder at input price" "$OUT" '.rows[0].cost.usd == 6.375 and .rows[0].cost.assumed_cache_write_tokens == 500000 and .totals.cache_write == 1000000'
+
+# 28. Each Claude model uses its own rates, aliases do not cross-match, a dated suffix matches.
+new_fix t28
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t28
+claude_assistant_split "$F" s1 "$(at 10)" "$WS" m1 claude-sonnet-5-6 1000000 1000000 1000000 1000000 1000000
+claude_assistant_split "$F" s1 "$(at 20)" "$WS" m2 claude-sonnet-5 1000000 1000000 1000000 1000000 1000000
+claude_assistant_split "$F" s1 "$(at 30)" "$WS" m3 claude-opus-5 1000000 1000000 1000000 1000000 1000000
+claude_assistant_split "$F" s1 "$(at 40)" "$WS" m4 claude-opus-5-20250101 1000000 1000000 1000000 1000000 1000000
+claude_assistant_split "$F" s1 "$(at 50)" "$WS" m5 claude-opus-5-5 1000000 1000000 1000000 1000000 1000000
+log_worker_start "$LOG" "$(at 0)" DEV-43 dev ctx_t28
+log_merged "$LOG" "$(at 20)" DEV-43 43
+OUT=$(usage_run)
+check_jq "each Claude model is priced at its own rates" "$OUT" '(.rows | map(select(.model == "claude-sonnet-5-6")) | .[0].cost.usd) == 18.6 and (.rows | map(select(.model == "claude-sonnet-5")) | .[0].cost.usd) == 18.7 and (.rows | map(select(.model == "claude-opus-5")) | .[0].cost.usd) == 46.75'
+check_jq "a dated model suffix matches and opus 5 never prices opus 5.5" "$OUT" '(.rows | map(select(.model == "claude-opus-5-20250101")) | .[0].cost.usd) == 46.75 and (.rows | map(select(.model == "claude-opus-5-5")) | .[0].cost.usd) == null and .cost.totals.all.unpriced_tokens == 5000000'
+
+# 29. DeepSeek on opencode-go prices cache writes at input; another provider is unpriced.
+new_fix t29
+oc_session "$DB" d1 "" "$WS" '{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}'
+oc_message "$DB" d1 user "$(ms_at 0)" "$(oc_user_data "$(dispatch_text ctx_t29a)")"
+oc_message "$DB" d1 assistant "$(ms_at 10)" "$(oc_data deepseek-v4.1-flash opencode-go 1000000 1000000 1000000 1000000 0)"
+oc_session "$DB" d2 "" "$WS" '{"id":"deepseek-v4.1-flash","providerID":"other"}'
+oc_message "$DB" d2 user "$(ms_at 0)" "$(oc_user_data "$(dispatch_text ctx_t29b)")"
+oc_message "$DB" d2 assistant "$(ms_at 10)" "$(oc_data deepseek-v4.1-flash other 1000000 0 0 0 0)"
+log_worker_start "$LOG" "$(at 0)" DEV-44 dev ctx_t29a
+log_worker_start "$LOG" "$(at 0)" DEV-45 qa ctx_t29b
+log_merged "$LOG" "$(at 20)" DEV-44 44
+log_merged "$LOG" "$(at 20)" DEV-45 45
+OUT=$(usage_run)
+check_jq "DeepSeek opencode-go prices cache writes at input price" "$OUT" '(.rows | map(select(.group == "merged" and .stage == "dev" and .model == "deepseek-v4.1-flash")) | .[0]) as $r | $r.cost.usd == 0.903 and $r.cost.assumed_cache_write_tokens == 1000000 and $r.cost.unpriced_tokens == 0'
+check_jq "DeepSeek on another provider is unpriced" "$OUT" '(.rows | map(select(.group == "merged" and .stage == "qa" and .model == "deepseek-v4.1-flash")) | .[0]) as $r | ($r.cost | has("usd")) and $r.cost.usd == null and $r.cost.unpriced_tokens == 1000000 and (.cost.unpriced | map(select(.model == "deepseek-v4.1-flash" and .provider == "other" and .tokens == 1000000 and .reason == "not in the price table")) | length) == 1'
+
+# 30. Haiku 5.5 is unpriced, never zero, listed with its reason, and keeps its tokens.
+new_fix t30
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t30
+claude_assistant "$F" s1 "$(at 10)" "$WS" m1 claude-haiku-5-5 100 200 300 400
+claude_assistant "$F" s1 "$(at 20)" "$WS" m2 haiku 100 0 0 0
+log_worker_start "$LOG" "$(at 0)" DEV-46 dev ctx_t30
+log_merged "$LOG" "$(at 20)" DEV-46 46
+OUT=$(usage_run)
+check_jq "Haiku 5.5 is unpriced, not zero, and keeps its tokens" "$OUT" '(.rows | map(select(.model == "claude-haiku-5-5")) | .[0]) as $r | ($r.cost | has("usd")) and $r.cost.usd == null and $r.cost.usd != 0 and $r.cost.unpriced_tokens == 1000 and .totals.total == 1100 and .cost.totals.all.usd == null and .cost.totals.all.unpriced_tokens == 1100 and .cost.unpriced[0].model == "claude-haiku-5-5" and .cost.unpriced[0].tokens == 1000 and (.cost.unpriced[0].reason | contains("no rate or source was supplied")) and (.cost.unpriced | map(select(.model == "haiku" and .reason == "model alias without a version")) | length) == 1'
+
+# 31. A mixed group sums only priced rows and reports unpriced tokens.
+new_fix t31
+F1="$FIX/claude/s1.jsonl"
+claude_dispatch "$F1" s1 "$(at 0)" "$WS" ctx_t31a
+claude_assistant "$F1" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 1000000 0 0 0
+F2="$FIX/claude/s2.jsonl"
+claude_dispatch "$F2" s2 "$(at 0)" "$WS" ctx_t31b
+claude_assistant "$F2" s2 "$(at 10)" "$WS" m2 claude-haiku-5-5 500 0 0 500
+log_worker_start "$LOG" "$(at 0)" DEV-47 dev ctx_t31a
+log_worker_start "$LOG" "$(at 0)" DEV-47 dev ctx_t31b
+log_merged "$LOG" "$(at 20)" DEV-47 47
+OUT=$(usage_run)
+check_jq "mixed group sums priced rows and reports unpriced tokens" "$OUT" '.cost.totals.all.usd == 2 and .cost.totals.all.unpriced_tokens == 1000 and .cost.totals.merged.usd == 2 and .cost.totals.merged.unpriced_tokens == 1000 and .cost.per_merged_pr.all.usd == 2 and .cost.per_merged_pr.all.unpriced_tokens == 1000 and (.cost.top_tickets | length) == 1 and .cost.top_tickets[0].issue == "DEV-47" and .cost.top_tickets[0].usd == 2 and .cost.top_tickets[0].unpriced_tokens == 1000'
+
+# 32. Factory Lead and unmatched rows carry cost by model and row costs add up to total cost.
+new_fix t32
+F1="$FIX/claude/s1.jsonl"
+claude_dispatch "$F1" s1 "$(at 0)" "$WS" ctx_t32a
+claude_assistant "$F1" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 1000000 0 0 0
+F2="$FIX/claude/s2.jsonl"
+claude_dispatch "$F2" s2 "$(at 0)" "$WS" ctx_t32b
+claude_assistant "$F2" s2 "$(at 10)" "$WS" m2 claude-sonnet-5 500000 0 0 0
+F3="$FIX/claude/s3.jsonl"
+claude_assistant "$F3" s3 "$(at 10)" "$LEAD" m3 claude-sonnet-5 250000 0 0 0
+F4="$FIX/claude/s4.jsonl"
+claude_assistant "$F4" s4 "$(at 10)" "$REVIEW" m4 claude-sonnet-5 100000 0 0 0
+F5="$FIX/claude/s5.jsonl"
+claude_dispatch "$F5" s5 "$(at 0)" "$WS" ctx_unknown
+claude_assistant "$F5" s5 "$(at 10)" "$WS" m5 claude-sonnet-5 50000 0 0 0
+log_worker_start "$LOG" "$(at 0)" DEV-48 dev ctx_t32a
+log_worker_start "$LOG" "$(at 0)" DEV-49 review ctx_t32b
+log_merged "$LOG" "$(at 20)" DEV-48 48
+OUT=$(usage_run)
+check_jq "Factory Lead and unmatched rows carry cost by model" "$OUT" '(.rows | map(select(.group == "coordination" and .model == "claude-sonnet-5")) | .[0].cost.usd) == 0.5 and (.rows | map(select(.group == "unmatched" and .model == "claude-sonnet-5")) | .[0].cost.usd) == 0.3 and .cost.per_merged_pr.coordination.usd == 0.5 and .cost.per_merged_pr.unmatched.usd == 0.3'
+check_jq "row costs add up to the total cost" "$OUT" '(.rows | map(.cost.usd) | add) == .cost.totals.all.usd and .cost.totals.all.usd == 3.8'
+
+# 33. Ranking: ten tickets descending, an unmerged expensive ticket is absent, unpriced tickets are counted.
+new_fix t33
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  issue=$(printf 'DEV-%d' $((100 + i)))
+  F="$FIX/claude/s$i.jsonl"
+  claude_dispatch "$F" "s$i" "$(at 0)" "$WS" "ctx_r$i"
+  claude_assistant "$F" "s$i" "$(at 10)" "$WS" "m$i" claude-sonnet-5 $((i * 1000000)) 0 0 0
+  log_worker_start "$LOG" "$(at 0)" "$issue" dev "ctx_r$i"
+  log_merged "$LOG" "$(at 20)" "$issue" "$i"
+done
+FU="$FIX/claude/unpriced.jsonl"
+claude_dispatch "$FU" su "$(at 0)" "$WS" ctx_rp
+claude_assistant "$FU" su "$(at 10)" "$WS" mu claude-haiku-5-5 1000000 0 0 0
+log_worker_start "$LOG" "$(at 0)" DEV-113 dev ctx_rp
+log_merged "$LOG" "$(at 20)" DEV-113 13
+FX="$FIX/claude/unmerged.jsonl"
+claude_dispatch "$FX" sx "$(at 0)" "$WS" ctx_un
+claude_assistant "$FX" sx "$(at 10)" "$WS" mx claude-sonnet-5 100000000 0 0 0
+log_worker_start "$LOG" "$(at 0)" DEV-999 dev ctx_un
+OUT=$(usage_run)
+check_jq "ten most expensive merged tickets are shown in descending order" "$OUT" '(.cost.top_tickets | length) == 10 and .cost.top_tickets[0].issue == "DEV-112" and .cost.top_tickets[0].usd == 24 and .cost.top_tickets[0].prs == [12] and .cost.top_tickets[9].issue == "DEV-103" and .cost.top_tickets[9].usd == 6 and [.cost.top_tickets[].usd] == ([.cost.top_tickets[].usd] | sort | reverse)'
+check_jq "unmerged expensive ticket is absent and hidden unpriced ticket is counted" "$OUT" '(.cost.top_tickets | map(.issue) | index("DEV-999")) == null and (.cost.top_tickets | map(.issue) | index("DEV-113")) == null and .cost.unpriced_tickets_not_shown == 1'
+
+# 34. With fewer than ten priced tickets an unpriced ticket ranks last even with the highest known cost.
+new_fix t34
+F1="$FIX/claude/s1.jsonl"
+claude_dispatch "$F1" s1 "$(at 0)" "$WS" ctx_t34a
+claude_assistant "$F1" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 1000000 0 0 0
+F2="$FIX/claude/s2.jsonl"
+claude_dispatch "$F2" s2 "$(at 0)" "$WS" ctx_t34b
+claude_assistant "$F2" s2 "$(at 10)" "$WS" m2 claude-sonnet-5 100000 0 0 0
+F3="$FIX/claude/s3a.jsonl"
+claude_dispatch "$F3" s3a "$(at 0)" "$WS" ctx_t34c
+claude_assistant "$F3" s3a "$(at 10)" "$WS" m3a claude-sonnet-5 100000000 0 0 0
+F4="$FIX/claude/s3b.jsonl"
+claude_dispatch "$F4" s3b "$(at 0)" "$WS" ctx_t34d
+claude_assistant "$F4" s3b "$(at 10)" "$WS" m3b claude-haiku-5-5 1000 0 0 0
+log_worker_start "$LOG" "$(at 0)" DEV-201 dev ctx_t34a
+log_worker_start "$LOG" "$(at 0)" DEV-202 dev ctx_t34b
+log_worker_start "$LOG" "$(at 0)" DEV-203 dev ctx_t34c
+log_worker_start "$LOG" "$(at 0)" DEV-203 dev ctx_t34d
+log_merged "$LOG" "$(at 20)" DEV-201 1
+log_merged "$LOG" "$(at 20)" DEV-202 2
+log_merged "$LOG" "$(at 20)" DEV-203 3
+OUT=$(usage_run)
+check_jq "an unpriced ticket ranks last below priced tickets" "$OUT" '(.cost.top_tickets | map(.issue)) == ["DEV-201","DEV-202","DEV-203"] and .cost.top_tickets[0].usd == 2 and .cost.top_tickets[1].usd == 0.2 and .cost.top_tickets[2].usd == 200 and .cost.top_tickets[2].unpriced_tokens == 1000 and .cost.unpriced_tickets_not_shown == 0'
+
+# 35. A paired claude-agent row keeps the Claude split and is priced once.
+new_fix t35
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t35
+claude_assistant_split "$F" s1 "$(at 10)" "$WS" m1 claude-opus-5-6 1000000 1000000 1000000 1000000 1000000
+oc_session "$DB" sdb "" "$WS" '{"id":"opus","providerID":"claude-agent"}'
+oc_message "$DB" sdb assistant "$(ms_at 10)" "$(oc_data opus claude-agent 1000000 2000000 1000000 1000000 0)"
+log_worker_start "$LOG" "$(at 0)" DEV-60 dev ctx_t35
+log_merged "$LOG" "$(at 20)" DEV-60 60
+OUT=$(usage_run)
+check_jq "paired claude-agent row keeps the Claude split and is priced once" "$OUT" '(.rows | length) == 1 and .rows[0].cost.usd == 37.2 and .rows[0].cost.assumed_cache_write_tokens == 0 and .rows[0].cache_write == 2000000 and .totals.total == 5000000'
+
+# 36. No merged pull request gives a null per-merged cost and keeps the totals estimate.
+new_fix t36
+F="$FIX/claude/s1.jsonl"
+claude_dispatch "$F" s1 "$(at 0)" "$WS" ctx_t36
+claude_assistant "$F" s1 "$(at 10)" "$WS" m1 claude-sonnet-5 0 0 0 100
+log_worker_start "$LOG" "$(at 0)" DEV-61 dev ctx_t36
+OUT=$(usage_run)
+check_jq "no merged pull request gives null per-merged cost and a totals estimate" "$OUT" '.cost.per_merged_pr == null and .cost.totals != null and .cost.totals.all.usd == 0.001 and .cost.top_tickets == []'
+
+# 37. No readable source gives null cost totals and an empty ticket list.
+new_fix t37
+rm -rf "$FIX/claude" "$DB"
+OUT=$(usage_run)
+check_jq "no readable source gives null cost totals and per-merged cost" "$OUT" '.cost.totals == null and .cost.per_merged_pr == null and .cost.unpriced == [] and .cost.top_tickets == [] and .cost.estimate == true'
 
 # Bad arguments exit 2.
 rc=0; usage_run --days x >/dev/null 2>&1 || rc=$?

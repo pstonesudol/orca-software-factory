@@ -249,7 +249,14 @@ run_interp=0
 if grep -Eq '^ *(run:|- run:).*matrix\.shard' "$T/job-suites.yml"; then run_interp=1; fi
 ok "suites job passes the shard through env SHARD, not run interpolation" '[ "$shard_env" = 1 ] && [ "$run_interp" = 0 ]'
 ok "suites job takes SHARD_TOTAL from strategy.job-total" 'grep -Fq "SHARD_TOTAL: \${{ strategy.job-total }}" "$T/job-suites.yml"'
-ok "suites job passes the matrix length to the planner through SHARD_TOTAL" 'grep -Fq "scripts/shard-suites.sh --shards \"\$SHARD_TOTAL\" \"\$SHARD\"" "$T/job-suites.yml"'
+run_suites_line="$(grep -E '^[[:space:]]*bash scripts/run-suites\.sh ' "$T/job-suites.yml" | sed 's/^[[:space:]]*//')"
+run_suites_lines="$(printf '%s\n' "$run_suites_line" | grep -c '^bash scripts/run-suites\.sh ' || true)"
+ok "suites job calls scripts/run-suites.sh exactly once" '[ "$run_suites_lines" = 1 ]'
+ok "suites job runs run-suites.sh with the matrix length as shards and SHARD as the group" '[ "$run_suites_lines" = 1 ] && printf "%s\n" "$run_suites_line" | grep -Fq -- "--shards \"\$SHARD_TOTAL\"" && printf "%s\n" "$run_suites_line" | grep -Fq -- " \"\$SHARD\""'
+ok "suites job runs two suites at a time with --jobs 2" '[ "$run_suites_lines" = 1 ] && printf "%s\n" "$run_suites_line" | grep -Fq -- "--jobs 2"'
+ok "suites job passes the 1020 second per-suite timeout" '[ "$run_suites_lines" = 1 ] && printf "%s\n" "$run_suites_line" | grep -Fq -- "--timeout 1020"'
+ok "suites job uses the Linux timing file by default with no --weights or macOS weights" '[ "$run_suites_lines" = 1 ] && ! printf "%s\n" "$run_suites_line" | grep -Fq -- "--weights" && ! grep -Fq "suite-weights-macos.tsv" "$T/job-suites.yml"'
+ok "suites job no longer calls scripts/shard-suites.sh directly" '! grep -Fq "scripts/shard-suites.sh" "$T/job-suites.yml"'
 matched_names="$(sed -n 's/^    name:[[:space:]]*//p' "$ci" | sed 's/[[:space:]]*$//' | grep -E '^(tests|lint|PR title|PR description)$' | sort | tr '\n' ' ')"
 ok "only tests and lint job names match the factory checksRe" '[ "$matched_names" = "lint tests " ]'
 concurrency_block="$(awk '/^jobs:$/ { exit } { print }' "$ci")"
