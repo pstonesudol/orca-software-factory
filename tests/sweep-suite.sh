@@ -204,7 +204,7 @@ acker_alive=0; kill -0 "$acker" 2>/dev/null && acker_alive=1
 live_owner_after=$(cat "$SF/state/sweeps/health/ack.lock/owner" 2>/dev/null || true)
 kill "$acker" 2>/dev/null || true; wait "$acker" 2>/dev/null || true
 kill "$liveowner" 2>/dev/null || true; wait "$liveowner" 2>/dev/null || true
-ok "a live acknowledgement lock owner is not reclaimed for age" "[ $acker_alive = 1 ] && [ \"\$live_owner_after\" = '$liveowner 1000' ] && [ ! -f '$SF/state/sweeps/health/ack.json' ]"
+ok "a live acknowledgement lock owner is not reclaimed for age" "[ $acker_alive = 1 ] && [ '$live_owner_after' = '$liveowner 1000' ] && [ ! -f '$SF/state/sweeps/health/ack.json' ]"
 rm -rf "$SF/state/sweeps/health/ack.lock"
 reset_status; run health
 IDD=$(jq -r .id "$SF/state/sweeps/health/report.json")
@@ -214,7 +214,7 @@ touch -t 197001010000 "$SF/state/sweeps/health/ack.lock"
 ( "$SF/bin/sweep.sh" ack health "$IDD" >/dev/null 2>&1; echo $? > "$T/ack.r2" ) &
 wait
 r1=$(cat "$T/ack.r1" 2>/dev/null || echo missing); r2=$(cat "$T/ack.r2" 2>/dev/null || echo missing)
-ok "two concurrent acks reclaiming one abandoned lock give exactly one winner" "{ [ \"\$r1\" = 0 ] && [ \"\$r2\" = 1 ]; } || { [ \"\$r1\" = 1 ] && [ \"\$r2\" = 0 ]; }"
+ok "two concurrent acks reclaiming one abandoned lock give exactly one winner" "{ [ '$r1' = 0 ] && [ '$r2' = 1 ]; } || { [ '$r1' = 1 ] && [ '$r2' = 0 ]; }"
 ok "the concurrent ack leaves a valid ack and no leftover lock" "jq -e --arg id '$IDD' '.id==\$id' '$SF/state/sweeps/health/ack.json' >/dev/null && [ ! -d '$SF/state/sweeps/health/ack.lock' ]"
 
 # failure and output caps
@@ -427,6 +427,9 @@ reset_status; clear_stubs; export STUB_recover_RC=5; run health
 ok "health: a busy script (exit 5) is not a failure" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and (.failures|length)==0 and (.decisions|index(\"pr-conflict 5\") != null)' '$(RJ health)' >/dev/null"
 reset_status; clear_stubs; export STUB_cleanup_RC=1 STUB_cleanup_OUT='held eng-9-work: uncommitted changes'; run health
 ok "health: a held cleanup is a decision, not a failure" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and (.failures|length)==0 and (.decisions|index(\"held eng-9-work: uncommitted changes\") != null)' '$(RJ health)' >/dev/null"
+printf '%s\n' '#!/bin/bash' 'n=0; [ -f "$STUB_HGATE" ] && n=$(cat "$STUB_HGATE")' 'n=$((n+1)); echo "$n" > "$STUB_HGATE"' 'if [ "$n" = 1 ]; then echo "dry-run approvals WOULD merge ENG-1 PR 1"; exit 0; fi' 'exit 1' | gate precheck-health.sh
+reset_status; clear_stubs; export STUB_cleanup_RC=0 STUB_cleanup_OUT=$'hold eng-9-work: active claim (stage fix)\ncleanup: removed 0 workspace(s), 0 scoring folder(s), held 1, failed 0'; run health
+ok "health: a normal cleanup hold on an active claim is quiet, not a decision" "[ $rc = 1 ] && [ ! -s '$T/out' ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ health)' >/dev/null"
 reset_status; clear_stubs; export STUB_score_failures_OUT='ENG-4 scoring failed twice'; run health
 ok "health: a new scoring failure is a decision" "[ $rc = 0 ] && jq -e '.decisions|index(\"ENG-4 scoring failed twice\") != null' '$(RJ health)' >/dev/null"
 cat > "$SF/precheck-health.sh" <<'EOS'

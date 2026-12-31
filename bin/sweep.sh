@@ -362,12 +362,14 @@ job_main() {
           run_script cleanup.sh "$SF/bin/cleanup.sh"
           cp "$LAST_OUT" "$work/cleanup.keep" 2>/dev/null || true
           local cl found=0
-          while IFS= read -r cl || [ -n "$cl" ]; do
-            case "$cl" in
-              hold\ *|held\ *|failed\ *) add_decision "$cl"; found=1;;
-            esac
-          done < "$work/cleanup.keep"
+          # Exit 0 holds workspaces of active claims as normal routine work, never a decision.
+          # Only a real cleanup failure (exit 1) turns its held or failed lines into decisions.
           if [ "$LAST_RC" = 1 ]; then
+            while IFS= read -r cl || [ -n "$cl" ]; do
+              case "$cl" in
+                hold\ *|held\ *|failed\ *) add_decision "$cl"; found=1;;
+              esac
+            done < "$work/cleanup.keep"
             if [ "$found" = 0 ]; then add_decision "cleanup: held or failed items reported: $(head -n 1 "$work/cleanup.keep" 2>/dev/null)"; fi
           elif [ "$LAST_RC" != 0 ] && [ "$LAST_RC" != 5 ]; then
             record_failure cleanup.sh "$LAST_RC" "$LAST_OUT"
@@ -647,7 +649,7 @@ offer_plain_failure() { # DIR KIND SCRIPT CODE MESSAGE -> 0 offered, 1 suppresse
 
 ack_cmd() { # KIND ID
   local kind=${1:-} id=${2:-} dir ack lock i=0 f rid outcome fp tmp t
-  local acquired=0 owner_pid owner_at now_s lock_mtime stale quar qpid qat tries
+  local acquired=0 owner_pid owner_at now_s lock_mtime stale quar qpid qat qmtime same_snapshot tries
   valid_kind "$kind" || { usage; exit 1; }
   [ -n "$id" ] || { usage; exit 1; }
   dir="$SWEEP_ROOT/$kind"
@@ -659,11 +661,12 @@ ack_cmd() { # KIND ID
       acquired=1
       break
     fi
-    owner_pid=""; owner_at=""
+    owner_pid=""; owner_at=""; lock_mtime=""
     if [ -f "$lock/owner" ]; then
       read -r owner_pid owner_at < "$lock/owner" 2>/dev/null || true
     fi
     now_s=$(date -u +%s 2>/dev/null || true)
+    lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || stat -c '%Y' "$lock" 2>/dev/null || true)
     stale=0
     case "$owner_pid" in
       ''|*[!0-9]*) owner_pid="";;
@@ -672,7 +675,6 @@ ack_cmd() { # KIND ID
       # A live owner keeps its lock regardless of the recorded age: only a dead pid is stale.
       process_alive "$owner_pid" || stale=1
     else
-      lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || stat -c '%Y' "$lock" 2>/dev/null || true)
       case "$lock_mtime" in
         ''|*[!0-9]*) ;;
         *) [ $(( now_s - lock_mtime )) -lt 10 ] || stale=1;;
@@ -685,14 +687,23 @@ ack_cmd() { # KIND ID
     if [ "$stale" = 1 ]; then
       quar="$lock.stale.$$.$i"
       if mv "$lock" "$quar" 2>/dev/null; then
-        qpid=""; qat=""
+        qpid=""; qat=""; qmtime=""
         if [ -f "$quar/owner" ]; then
           read -r qpid qat < "$quar/owner" 2>/dev/null || true
         fi
         case "$qpid" in
           ''|*[!0-9]*) qpid="";;
         esac
-        if [ "$qpid" = "$owner_pid" ] && [ "$qat" = "$owner_at" ]; then
+        qmtime=$(stat -f '%m' "$quar" 2>/dev/null || stat -c '%Y' "$quar" 2>/dev/null || true)
+        same_snapshot=0
+        if [ -n "$owner_pid" ]; then
+          [ "$qpid" = "$owner_pid" ] && [ "$qat" = "$owner_at" ] && same_snapshot=1
+        else
+          # An ownerless lock is matched by its directory time too, so a fresh lock created
+          # between our read and rename (with no owner file written yet) is never mistaken for it.
+          [ -z "$qpid" ] && [ -z "$qat" ] && [ -n "$lock_mtime" ] && [ "$qmtime" = "$lock_mtime" ] && same_snapshot=1
+        fi
+        if [ "$same_snapshot" = 1 ]; then
           rm -rf "$quar" 2>/dev/null || true
         else
           # We moved a newer lock created after our read: put it back without clobbering another.
