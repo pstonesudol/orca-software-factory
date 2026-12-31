@@ -799,6 +799,24 @@ ok "large generated fixture finishes within 10 seconds" "[ $elapsed_ms -le 10000
 # shellcheck disable=SC2034 # bytes is read inside eval
 ok "large generated fixture answer stays under 1 MB" "[ $bytes -lt 1048576 ] && [ $bytes -gt 0 ]"
 
+MANY="$T/many"
+mkdir -p "$MANY/logs"
+jq -n '{repositories: {"Acme Storefront": {github: "acme/storefront", slug: "storefront"}}}' > "$MANY/intake-policy.json"
+MANY_LOG="$MANY/logs/factory.jsonl"; MANY_SCORES="$MANY/logs/scores.jsonl"
+MANY_NOW=$(date -u +%FT%TZ)
+printf '{"time":"%s","project":"Acme Storefront","issue":"ENG-1","stage":"dev","event":"worker_start"}\n' "$MANY_NOW" > "$MANY_LOG"
+awk -v now="$MANY_NOW" 'BEGIN {
+  for (i = 0; i < 1000; i++) {
+    printf "{\"ts\":\"%s\",\"repo\":\"acme/storefront\",\"pr\":%d,\"scorer\":\"scope-adherence\",\"judge_model\":\"judge-%d\",\"builder_model\":\"builder-%d\",\"label\":\"weak\",\"score\":2,\"evidence\":\"Reason %d\"}\n", now, i, i, i, i
+  }
+}' > "$MANY_SCORES"
+start_ms=$(_now_ms)
+run_dir "$REPORTS" "$MANY" "$MANY_LOG" "$MANY_SCORES" 7
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "many distinct model names finish within 10 seconds under the cleaning deadline" "[ $RC = 0 ] && [ $elapsed_ms -le 10000 ]"
+ok "a report whose cleaning runs out of budget becomes unavailable with null data" "jq -e '.reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and (.reports.scores.state == \"ok\" or .reports.scores.state == \"unavailable\") and (if .reports.scores.state == \"ok\" then (.reports.scores.data | type) == \"object\" else .reports.scores.data == null end)' '$T/out.json' >/dev/null 2>&1"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

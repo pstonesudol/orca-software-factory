@@ -217,7 +217,7 @@ The counts are renamed from `score-summary.sh`; `reports.sh` calculates none of 
 
 ## Limits, cleaning and privacy
 
-Each report's `data` is limited to 300000 bytes; a larger report becomes `unavailable` with `data: null`. Lists are never cut to save size, because their sums must still match. Each script has a four second limit and a timeout kills the script's whole process group, so the worst case is about eight seconds plus assembly. `worker-report.sh` is called with `--no-usage`, so token use is not read.
+Each report's `data` is limited to 300000 bytes; a larger report becomes `unavailable` with `data: null`. Lists are never cut to save size, because their sums must still match. The command keeps an 8 second budget across both scripts, report cleaning and final assembly. Each script is limited to four seconds, a timeout kills the whole process group, and cleaning or assembly that runs past the remaining budget makes the affected report `unavailable`; if assembly itself cannot finish, the command exits 1 with a message on stderr. `worker-report.sh` is called with `--no-usage`, so token use is not read.
 
 Cleaning applies to `reason` and to every name that comes from a log: `stage`, `project`, `judgeModel`, `scorer` and `model`. It runs in this order:
 

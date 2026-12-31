@@ -96,6 +96,26 @@ run_limited() { # TIMEOUT SECONDS CMD...
   LIMIT_RC=$?
 }
 
+TOTAL_MS=8000
+START_SECS=$(date +%s 2>/dev/null)
+case "${START_SECS:-}" in ''|*[!0-9]*) START_SECS=0;; esac
+left_ms() {
+  local now r
+  now=$(date +%s 2>/dev/null)
+  case "${now:-}" in ''|*[!0-9]*) now="$START_SECS";; esac
+  r=$(( TOTAL_MS - (now - START_SECS) * 1000 ))
+  [ "$r" -ge 0 ] || r=0
+  printf '%s' "$r"
+}
+budget_ms() { # MAX RESERVE
+  local max=$1 reserve=${2:-0} r
+  r=$(( $(left_ms) - reserve ))
+  [ "$r" -ge 0 ] || r=0
+  [ "$r" -le "$max" ] || r=$max
+  printf '%s' "$r"
+}
+ms_secs() { printf '%d.%03d' "$(( $1 / 1000 ))" "$(( $1 % 1000 ))"; }
+
 source_issue() { # FILE -> missing, unreadable, empty or nothing
   local f=$1 d
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then
@@ -119,7 +139,10 @@ source_issue() { # FILE -> missing, unreadable, empty or nothing
 }
 
 has_json_object() { # FILE
-  run_limited 2 jq -Rn 'first(inputs | (fromjson? // empty) | select(type == "object")) // empty' "$1"
+  local ms
+  ms=$(budget_ms 2000 1000)
+  [ "$ms" -gt 0 ] || return 1
+  run_limited "$(ms_secs "$ms")" jq -Rn 'first(inputs | (fromjson? // empty) | select(type == "object")) // empty' "$1"
   [ "$LIMIT_RC" = 0 ] && [ -n "$LIMIT_OUT" ]
 }
 
@@ -244,10 +267,14 @@ WORKER_OUT=""
 WORKER_RC=1
 WORKER_DONE_AT=""
 if [ -z "$WORKER_EARLY" ]; then
-  run_limited 4 bash "$WORKER_SCRIPT" --json --no-usage --days "$DAYS"
-  WORKER_OUT=$LIMIT_OUT
-  WORKER_RC=$LIMIT_RC
   WORKER_DONE_AT=$(date -u +%FT%TZ)
+  W_MS=$(budget_ms 4000 1000)
+  if [ "$W_MS" -gt 0 ]; then
+    run_limited "$(ms_secs "$W_MS")" bash "$WORKER_SCRIPT" --json --no-usage --days "$DAYS"
+    WORKER_OUT=$LIMIT_OUT
+    WORKER_RC=$LIMIT_RC
+    WORKER_DONE_AT=$(date -u +%FT%TZ)
+  fi
 fi
 WORKER_CHECKED_AT=${WORKER_DONE_AT:-$(date -u +%FT%TZ)}
 
@@ -260,29 +287,36 @@ elif [ "$WORKER_RC" != 0 ]; then
   WORKERS_REPORT=$(emit_report unavailable "$WORKER_DONE_AT" "$FALLBACK_CUTOFF" "null")
   MERGED_REPORT=$(emit_report unavailable "$WORKER_DONE_AT" "$FALLBACK_CUTOFF" "null")
 else
-  WORKERS_BUILD=$(jq -c -n --arg home "$HOME" --argjson days "$DAYS" --slurpfile src <(printf '%s' "$WORKER_OUT") "$JQ_DEFS"'
-    ($src | if length == 1 and (.[0] | type) == "object" then .[0] else error("shape") end) as $w
-    | if ($w.cutoff | is_ts)
-         and ($w.log_lines | is_int)
-         and ($w.workers_total | is_int)
-         and ($w.workers_on_merged | is_int)
-         and ($w.merged_prs | is_int)
-         and ($w.merged_tickets | is_int)
-         and (($w.workers_per_merged == null) or (($w.workers_per_merged | type) == "number"))
-         and (($w.by_stage | type) == "array")
-         and (([$w.by_stage[] | (type == "object") and ((.stage == null) or ((.stage | type) == "string")) and ((.workers | is_int))] | all))
-      then
-        if $w.log_lines == 0 then {state:"no-data", cutoff:$w.cutoff, data:null}
-        else {state:"ok", cutoff:$w.cutoff, data:{
-          workersStarted:$w.workers_total,
-          workersOnMerged:$w.workers_on_merged,
-          mergedPullRequests:$w.merged_prs,
-          mergedTickets:$w.merged_tickets,
-          workersPerMergedPullRequest:$w.workers_per_merged,
-          byStage:[$w.by_stage[] | {stage:(.stage | clean_name($home)), workers:.workers}]
-        }} end
-      else error("shape") end
-  ' 2>/dev/null) && W_BUILD_OK=1 || W_BUILD_OK=0
+  B_MS=$(budget_ms 4000 1000)
+  WORKERS_BUILD=""
+  W_BUILD_OK=0
+  if [ "$B_MS" -gt 0 ]; then
+    run_limited "$(ms_secs "$B_MS")" jq -c -n --arg home "$HOME" --argjson days "$DAYS" --slurpfile src <(printf '%s' "$WORKER_OUT") "$JQ_DEFS"'
+      ($src | if length == 1 and (.[0] | type) == "object" then .[0] else error("shape") end) as $w
+      | if ($w.cutoff | is_ts)
+           and ($w.log_lines | is_int)
+           and ($w.workers_total | is_int)
+           and ($w.workers_on_merged | is_int)
+           and ($w.merged_prs | is_int)
+           and ($w.merged_tickets | is_int)
+           and (($w.workers_per_merged == null) or (($w.workers_per_merged | type) == "number"))
+           and (($w.by_stage | type) == "array")
+           and (([$w.by_stage[] | (type == "object") and ((.stage == null) or ((.stage | type) == "string")) and ((.workers | is_int))] | all))
+        then
+          if $w.log_lines == 0 then {state:"no-data", cutoff:$w.cutoff, data:null}
+          else {state:"ok", cutoff:$w.cutoff, data:{
+            workersStarted:$w.workers_total,
+            workersOnMerged:$w.workers_on_merged,
+            mergedPullRequests:$w.merged_prs,
+            mergedTickets:$w.merged_tickets,
+            workersPerMergedPullRequest:$w.workers_per_merged,
+            byStage:[$w.by_stage[] | {stage:(.stage | clean_name($home)), workers:.workers}]
+          }} end
+        else error("shape") end
+    '
+    WORKERS_BUILD=$LIMIT_OUT
+    [ "$LIMIT_RC" = 0 ] && W_BUILD_OK=1 || W_BUILD_OK=0
+  fi
   if [ "$W_BUILD_OK" = 1 ]; then
     W_STATE=$(printf '%s' "$WORKERS_BUILD" | jq -r '.state')
     W_CUTOFF=$(printf '%s' "$WORKERS_BUILD" | jq -r '.cutoff')
@@ -306,28 +340,35 @@ else
   W_FROM=${W_CUTOFF:-$FALLBACK_CUTOFF}
   WORKERS_REPORT=$(emit_report "$W_STATE" "$WORKER_DONE_AT" "$W_FROM" "$W_DATA")
 
-  MERGED_BUILD=$(jq -c -n --arg home "$HOME" --argjson days "$DAYS" --slurpfile src <(printf '%s' "$WORKER_OUT") "$JQ_DEFS"'
-    ($src | if length == 1 and (.[0] | type) == "object" then .[0] else error("shape") end) as $w
-    | if ($w.cutoff | is_ts)
-         and ($w.log_lines | is_int)
-         and ($w.merged_prs | is_int)
-         and (($w.log_first_time == null) or ($w.log_first_time | is_ts))
-         and (($w.policy_read | type) == "boolean")
-         and (($w.merged_by_day | type) == "array")
-         and (([$w.merged_by_day[] | (type == "object") and ((.day == null) or (.day | is_day)) and ((.merged == null) or ((.merged | is_int))) and ((.partial | type) == "boolean")] | all))
-         and (($w.merged_by_repository | type) == "array")
-         and (([$w.merged_by_repository[] | (type == "object") and ((.project == null) or ((.project | type) == "string")) and ((.repository == null) or ((.repository | type) == "string")) and ((.merged | is_int))] | all))
-      then
-        if $w.log_lines == 0 then {state:"no-data", cutoff:$w.cutoff, data:null}
-        else {state:"ok", cutoff:$w.cutoff, data:{
-          total:$w.merged_prs,
-          logStartedAt:$w.log_first_time,
-          policyRead:$w.policy_read,
-          byDay:[$w.merged_by_day[] | {day:.day, merged:.merged, partial:.partial}],
-          byRepository:[$w.merged_by_repository[] | {project:(.project | clean_name($home)), repository:(.repository | clean_name($home)), merged:.merged}]
-        }} end
-      else error("shape") end
-  ' 2>/dev/null) && M_BUILD_OK=1 || M_BUILD_OK=0
+  B_MS=$(budget_ms 4000 1000)
+  MERGED_BUILD=""
+  M_BUILD_OK=0
+  if [ "$B_MS" -gt 0 ]; then
+    run_limited "$(ms_secs "$B_MS")" jq -c -n --arg home "$HOME" --argjson days "$DAYS" --slurpfile src <(printf '%s' "$WORKER_OUT") "$JQ_DEFS"'
+      ($src | if length == 1 and (.[0] | type) == "object" then .[0] else error("shape") end) as $w
+      | if ($w.cutoff | is_ts)
+           and ($w.log_lines | is_int)
+           and ($w.merged_prs | is_int)
+           and (($w.log_first_time == null) or ($w.log_first_time | is_ts))
+           and (($w.policy_read | type) == "boolean")
+           and (($w.merged_by_day | type) == "array")
+           and (([$w.merged_by_day[] | (type == "object") and ((.day == null) or (.day | is_day)) and ((.merged == null) or ((.merged | is_int))) and ((.partial | type) == "boolean")] | all))
+           and (($w.merged_by_repository | type) == "array")
+           and (([$w.merged_by_repository[] | (type == "object") and ((.project == null) or ((.project | type) == "string")) and ((.repository == null) or ((.repository | type) == "string")) and ((.merged | is_int))] | all))
+        then
+          if $w.log_lines == 0 then {state:"no-data", cutoff:$w.cutoff, data:null}
+          else {state:"ok", cutoff:$w.cutoff, data:{
+            total:$w.merged_prs,
+            logStartedAt:$w.log_first_time,
+            policyRead:$w.policy_read,
+            byDay:[$w.merged_by_day[] | {day:.day, merged:.merged, partial:.partial}],
+            byRepository:[$w.merged_by_repository[] | {project:(.project | clean_name($home)), repository:(.repository | clean_name($home)), merged:.merged}]
+          }} end
+        else error("shape") end
+    '
+    MERGED_BUILD=$LIMIT_OUT
+    [ "$LIMIT_RC" = 0 ] && M_BUILD_OK=1 || M_BUILD_OK=0
+  fi
   if [ "$M_BUILD_OK" = 1 ]; then
     M_STATE=$(printf '%s' "$MERGED_BUILD" | jq -r '.state')
     M_CUTOFF=$(printf '%s' "$MERGED_BUILD" | jq -r '.cutoff')
@@ -369,10 +410,14 @@ SCORE_OUT=""
 SCORE_RC=1
 SCORE_DONE_AT=""
 if [ -z "$SCORE_EARLY" ]; then
-  run_limited 4 bash "$SCORE_SCRIPT" --json --days "$DAYS"
-  SCORE_OUT=$LIMIT_OUT
-  SCORE_RC=$LIMIT_RC
   SCORE_DONE_AT=$(date -u +%FT%TZ)
+  S_MS=$(budget_ms 4000 1000)
+  if [ "$S_MS" -gt 0 ]; then
+    run_limited "$(ms_secs "$S_MS")" bash "$SCORE_SCRIPT" --json --days "$DAYS"
+    SCORE_OUT=$LIMIT_OUT
+    SCORE_RC=$LIMIT_RC
+    SCORE_DONE_AT=$(date -u +%FT%TZ)
+  fi
 fi
 SCORE_CHECKED_AT=${SCORE_DONE_AT:-$(date -u +%FT%TZ)}
 
@@ -381,33 +426,40 @@ if [ -n "$SCORE_EARLY" ]; then
 elif [ "$SCORE_RC" != 0 ]; then
   SCORES_REPORT=$(emit_report unavailable "$SCORE_DONE_AT" "$FALLBACK_CUTOFF" "null")
 else
-  SCORES_BUILD=$(jq -c -n --arg home "$HOME" --argjson days "$DAYS" --slurpfile src <(printf '%s' "$SCORE_OUT") "$JQ_DEFS"'
-    ($src | if length == 1 and (.[0] | type) == "object" then .[0] else error("shape") end) as $s
-    | if ($s.cutoff | is_ts)
-         and ($s.total_entries | is_int)
-         and ($s.valid_total | is_int)
-         and (($s.data_quality | type) == "object")
-         and ($s.data_quality.failed | is_int)
-         and ($s.data_quality.no_review | is_int)
-         and (($s.judges | type) == "array")
-         and (([$s.judges[] | (type == "object") and ((.judge_model == null) or ((.judge_model | type) == "string")) and ((.scorer == null) or ((.scorer | type) == "string")) and ((.total | is_int)) and ((.excellent | is_int)) and ((.good | is_int)) and ((.weak | is_int)) and ((.fail | is_int)) and ((.low | is_int)) and ((.low_share | type) == "number")] | all))
-         and (($s.developer_models | type) == "array")
-         and (([$s.developer_models[] | (type == "object") and ((.builder_model == null) or ((.builder_model | type) == "string")) and ((.total | is_int)) and ((.excellent | is_int)) and ((.good | is_int)) and ((.weak | is_int)) and ((.fail | is_int)) and ((.low | is_int)) and ((.low_share | type) == "number")] | all))
-         and (($s.common_reasons | type) == "array")
-         and (([$s.common_reasons[] | (type == "object") and ((.reason == null) or ((.reason | type) == "string")) and ((.count | is_int))] | all))
-      then
-        if $s.total_entries == 0 then {state:"no-data", cutoff:$s.cutoff, data:null}
-        else {state:"ok", cutoff:$s.cutoff, data:{
-          totalEntries:$s.total_entries,
-          validTotal:$s.valid_total,
-          failed:$s.data_quality.failed,
-          noReview:$s.data_quality.no_review,
-          judges:[$s.judges[] | {judgeModel:(.judge_model | clean_name($home)), scorer:(.scorer | clean_name($home)), total:.total, excellent:.excellent, good:.good, weak:.weak, fail:.fail, low:.low, lowShare:.low_share}],
-          developerModels:[$s.developer_models[] | {model:(.builder_model | clean_name($home)), total:.total, excellent:.excellent, good:.good, weak:.weak, fail:.fail, low:.low, lowShare:.low_share}],
-          lowScoreReasons:[$s.common_reasons[] | (.reason | clean_reason($home)) as $r | {reason:$r.value, count:.count, shortened:$r.shortened}]
-        }} end
-      else error("shape") end
-  ' 2>/dev/null) && S_BUILD_OK=1 || S_BUILD_OK=0
+  B_MS=$(budget_ms 4000 1000)
+  SCORES_BUILD=""
+  S_BUILD_OK=0
+  if [ "$B_MS" -gt 0 ]; then
+    run_limited "$(ms_secs "$B_MS")" jq -c -n --arg home "$HOME" --argjson days "$DAYS" --slurpfile src <(printf '%s' "$SCORE_OUT") "$JQ_DEFS"'
+      ($src | if length == 1 and (.[0] | type) == "object" then .[0] else error("shape") end) as $s
+      | if ($s.cutoff | is_ts)
+           and ($s.total_entries | is_int)
+           and ($s.valid_total | is_int)
+           and (($s.data_quality | type) == "object")
+           and ($s.data_quality.failed | is_int)
+           and ($s.data_quality.no_review | is_int)
+           and (($s.judges | type) == "array")
+           and (([$s.judges[] | (type == "object") and ((.judge_model == null) or ((.judge_model | type) == "string")) and ((.scorer == null) or ((.scorer | type) == "string")) and ((.total | is_int)) and ((.excellent | is_int)) and ((.good | is_int)) and ((.weak | is_int)) and ((.fail | is_int)) and ((.low | is_int)) and ((.low_share | type) == "number")] | all))
+           and (($s.developer_models | type) == "array")
+           and (([$s.developer_models[] | (type == "object") and ((.builder_model == null) or ((.builder_model | type) == "string")) and ((.total | is_int)) and ((.excellent | is_int)) and ((.good | is_int)) and ((.weak | is_int)) and ((.fail | is_int)) and ((.low | is_int)) and ((.low_share | type) == "number")] | all))
+           and (($s.common_reasons | type) == "array")
+           and (([$s.common_reasons[] | (type == "object") and ((.reason == null) or ((.reason | type) == "string")) and ((.count | is_int))] | all))
+        then
+          if $s.total_entries == 0 then {state:"no-data", cutoff:$s.cutoff, data:null}
+          else {state:"ok", cutoff:$s.cutoff, data:{
+            totalEntries:$s.total_entries,
+            validTotal:$s.valid_total,
+            failed:$s.data_quality.failed,
+            noReview:$s.data_quality.no_review,
+            judges:[$s.judges[] | {judgeModel:(.judge_model | clean_name($home)), scorer:(.scorer | clean_name($home)), total:.total, excellent:.excellent, good:.good, weak:.weak, fail:.fail, low:.low, lowShare:.low_share}],
+            developerModels:[$s.developer_models[] | {model:(.builder_model | clean_name($home)), total:.total, excellent:.excellent, good:.good, weak:.weak, fail:.fail, low:.low, lowShare:.low_share}],
+            lowScoreReasons:[$s.common_reasons[] | (.reason | clean_reason($home)) as $r | {reason:$r.value, count:.count, shortened:$r.shortened}]
+          }} end
+        else error("shape") end
+    '
+    SCORES_BUILD=$LIMIT_OUT
+    [ "$LIMIT_RC" = 0 ] && S_BUILD_OK=1 || S_BUILD_OK=0
+  fi
   if [ "$S_BUILD_OK" = 1 ]; then
     S_STATE=$(printf '%s' "$SCORES_BUILD" | jq -r '.state')
     S_CUTOFF=$(printf '%s' "$SCORES_BUILD" | jq -r '.cutoff')
@@ -433,14 +485,36 @@ else
 fi
 
 GENERATED_AT=$(date -u +%FT%TZ)
-ANSWER=$(jq -c -n --arg generatedAt "$GENERATED_AT" --argjson days "$DAYS" \
-  --slurpfile w <(printf '%s' "$WORKERS_REPORT") \
-  --slurpfile m <(printf '%s' "$MERGED_REPORT") \
-  --slurpfile s <(printf '%s' "$SCORES_REPORT") '
-  if ($w | length) == 1 and ($m | length) == 1 and ($s | length) == 1
-     and ($w[0] | type) == "object" and ($m[0] | type) == "object" and ($s[0] | type) == "object"
-  then {schemaVersion:1, generatedAt:$generatedAt, days:$days,
-        reports:{workers:$w[0], mergedPullRequests:$m[0], scores:$s[0]}}
-  else error("shape") end
-' 2>/dev/null) || { echo "reports.sh: cannot build answer" >&2; exit 1; }
+A_MS=$(budget_ms 2000 0)
+ANSWER=""
+A_RC=125
+if [ "$A_MS" -gt 0 ]; then
+  if command -v perl >/dev/null 2>&1; then
+    run_limited "$(ms_secs "$A_MS")" jq -c -n --arg generatedAt "$GENERATED_AT" --argjson days "$DAYS" \
+      --slurpfile w <(printf '%s' "$WORKERS_REPORT") \
+      --slurpfile m <(printf '%s' "$MERGED_REPORT") \
+      --slurpfile s <(printf '%s' "$SCORES_REPORT") '
+      if ($w | length) == 1 and ($m | length) == 1 and ($s | length) == 1
+         and ($w[0] | type) == "object" and ($m[0] | type) == "object" and ($s[0] | type) == "object"
+      then {schemaVersion:1, generatedAt:$generatedAt, days:$days,
+            reports:{workers:$w[0], mergedPullRequests:$m[0], scores:$s[0]}}
+      else error("shape") end
+    '
+    ANSWER=$LIMIT_OUT
+    A_RC=$LIMIT_RC
+  else
+    ANSWER=$(jq -c -n --arg generatedAt "$GENERATED_AT" --argjson days "$DAYS" \
+      --slurpfile w <(printf '%s' "$WORKERS_REPORT") \
+      --slurpfile m <(printf '%s' "$MERGED_REPORT") \
+      --slurpfile s <(printf '%s' "$SCORES_REPORT") '
+      if ($w | length) == 1 and ($m | length) == 1 and ($s | length) == 1
+         and ($w[0] | type) == "object" and ($m[0] | type) == "object" and ($s[0] | type) == "object"
+      then {schemaVersion:1, generatedAt:$generatedAt, days:$days,
+            reports:{workers:$w[0], mergedPullRequests:$m[0], scores:$s[0]}}
+      else error("shape") end
+    ' 2>/dev/null)
+    A_RC=$?
+  fi
+fi
+[ "$A_RC" = 0 ] || { echo "reports.sh: cannot build answer" >&2; exit 1; }
 printf '%s\n' "$ANSWER"
