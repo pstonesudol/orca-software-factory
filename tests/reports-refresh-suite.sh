@@ -215,6 +215,22 @@ refresh_req --json; wait_done
 refresh_req --json
 ok "no eligible repository with fresh local reports returns fresh" "[ $RC = 0 ] && jq -e '.result == \"fresh\"' '$T/ref.out' >/dev/null 2>&1 && [ ! -s '$STUB_LOG' ]"
 
+reset_env
+jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"},"Acme Billing":{github:"acme/billing",slug:"billing"}}}' > "$SF/intake-policy.json"
+refresh_req --json; wait_done
+jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
+show_req
+ok "show hides merge rows for repositories no longer in the policy" "jq -e '.slowReports.mergeTimes.repositories | length == 1 and .[0].repository == \"storefront\"' '$T/show.out' >/dev/null 2>&1"
+backdate_local 15
+refresh_req --json; wait_done
+ok "refresh removes merge rows for repositories no longer in the policy from state" "jq -e '.reports.mergeTimes.repositories | length == 1 and .[0].repository == \"storefront\"' '$SF/state/reports/state.json' >/dev/null 2>&1"
+jq -n '{enabled:true,linear:{excludedProjects:["Acme Storefront"]},repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
+show_req
+ok "show hides merge rows for projects added to excludedProjects" "jq -e '.slowReports.mergeTimes.repositories | length == 0' '$T/show.out' >/dev/null 2>&1"
+backdate_local 15
+refresh_req --json; wait_done
+ok "refresh removes merge rows for projects added to excludedProjects from state" "jq -e '.reports.mergeTimes.repositories | length == 0' '$SF/state/reports/state.json' >/dev/null 2>&1"
+
 echo "--- 5. failures keep the last good result"
 reset_env
 refresh_req --json; wait_done

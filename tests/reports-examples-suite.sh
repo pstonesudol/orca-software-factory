@@ -297,7 +297,7 @@ ok "missing-source run exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log
 ok "missing-source run gives no-data with null data for every report" "jq -e '.reports | to_entries | length == 3 and all(.[]; .value.state == \"no-data\" and .value.data == null and (.value.message | type) == \"string\")' '$T/log/run-nodata.json' >/dev/null 2>&1"
 
 mkdir -p "$T/unavail/logs/factory.jsonl" "$T/unavail/logs/scores.jsonl"
-jq -n '{repositories: {}}' > "$T/unavail/intake-policy.json"
+jq -n '{repositories: {"Acme Storefront": {github: "acme/storefront", slug: "storefront"}}}' > "$T/unavail/intake-policy.json"
 mkdir -p "$T/unavail/state/reports"
 jq -n --arg at "$STATE_AT" '{
   schemaVersion:1, lastDailyDay:null,

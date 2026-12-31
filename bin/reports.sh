@@ -55,6 +55,7 @@ command -v jq >/dev/null 2>&1 || { echo "reports.sh: jq is not installed" >&2; e
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 LOG="${FACTORY_LOG:-$SF/logs/factory.jsonl}"
 SCORES="${FACTORY_SCORES:-$SF/logs/scores.jsonl}"
+POL="${FACTORY_POLICY:-$SF/intake-policy.json}"
 FALLBACK_CUTOFF=$(date -u -v-"${DAYS}"d +%FT%TZ 2>/dev/null || date -u -d "$DAYS days ago" +%FT%TZ)
 
 TIMEOUT_PERL='
@@ -530,6 +531,12 @@ if [ -e "$HISTORY_PATH" ] || [ -L "$HISTORY_PATH" ]; then
     HISTORY_MODE=unreadable
   fi
 fi
+POLICY_MODE=missing
+POLICY_READ_PATH=/dev/null
+if [ -f "$POL" ] && [ -r "$POL" ]; then
+  POLICY_MODE="file"
+  POLICY_READ_PATH="$POL"
+fi
 NOW_EPOCH=$(date -u +%s 2>/dev/null)
 case "${NOW_EPOCH:-}" in ''|*[!0-9]*) NOW_EPOCH="$START_SECS";; esac
 SLOW_JSON=""
@@ -538,7 +545,9 @@ if [ "$SLOW_MS" -gt 0 ]; then
   run_limited "$(ms_secs "$SLOW_MS")" jq -c -n --arg home "$HOME" --argjson days "$DAYS" \
     --argjson now_epoch "$NOW_EPOCH" --argjson is_running "$RUN_BOOL" \
     --arg state_mode "$STATE_MODE" --arg history_mode "$HISTORY_MODE" \
-    --rawfile state_raw "$STATE_READ_PATH" --rawfile history_raw "$HISTORY_READ_PATH" "$JQ_DEFS"'
+    --arg policy_mode "$POLICY_MODE" \
+    --rawfile state_raw "$STATE_READ_PATH" --rawfile history_raw "$HISTORY_READ_PATH" \
+    --rawfile policy_raw "$POLICY_READ_PATH" "$JQ_DEFS"'
     def is_int: (type == "number") and (. == floor) and (. >= 0);
     def is_ts: (type == "string") and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
     def is_day: (type == "string") and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
@@ -607,6 +616,19 @@ if [ "$SLOW_MS" -gt 0 ]; then
     | (if $state_mode != "missing" and $st == null then true else false end) as $state_bad
     | (if ($ph|type) == "object" and (($ph.factory // [])|type) == "array" and (($ph.repositories // [])|type) == "array" then $ph
        else {factory:[], repositories:[]} end) as $hist
+    | ($policy_raw | try fromjson catch null) as $pol_raw
+    | (if $policy_mode == "file" and ($pol_raw|type) == "object" and ($pol_raw.repositories|type) == "object" then
+         $pol_raw as $p
+         | ($p.linear.excludedProjects // []) as $ex
+         | [ $p.repositories | keys_unsorted[]
+             | select(. as $name | ($ex | index($name)) == null)
+             | . as $name | $p.repositories[$name] as $r
+             | ($r.forge // "github") as $f
+             | (if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
+                elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
+                else (($r.github // "") | split("/") | last | ascii_downcase) end) ]
+         | unique
+       else null end) as $policy_slugs
     | (if ($st|type) == "object" then $st else default_state end) as $state_obj
     | ($state_obj.refresh // {}) as $rf
     | (($rf.startedAt | if is_ts then . else null end) // null) as $started
@@ -624,7 +646,7 @@ if [ "$SLOW_MS" -gt 0 ]; then
             | {
                 tokens:(norm_report($t; $is_running; $now_epoch) | if .data != null then .data |= clean_tokens($home) else . end),
                 conversationSize:norm_report($c; $is_running; $now_epoch),
-                mergeTimes:{repositories:[$mr[]? | select(type == "object") | norm_merge_row(. ; $is_running; $now_epoch; $home)]}
+                mergeTimes:{repositories:[$mr[]? | select(type == "object") | select($policy_slugs == null or ((.repository|type) == "string" and (.repository as $r | ($policy_slugs | index($r)) != null))) | norm_merge_row(. ; $is_running; $now_epoch; $home)]}
               }
           end),
         history:(

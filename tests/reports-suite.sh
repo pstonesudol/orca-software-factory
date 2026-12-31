@@ -759,6 +759,7 @@ GOOD_DAY=$(date -u +%Y-%m-%d)
 GOOD_AT=$(utc_ago 1 M)
 PLANT_NAME="stage $GH $P_USERS"
 PLANT_PROJECT="Acme $SK $P_USERS"
+jq --arg slug "repo $GH $P_USERS" '.repositories["Planted"] = {github: "acme/planted", slug: $slug}' "$GOOD/intake-policy.json" > "$GOOD/intake-policy.json.tmp" && mv "$GOOD/intake-policy.json.tmp" "$GOOD/intake-policy.json"
 cat > "$GOOD/state/reports/state.json" <<EOF
 {
   "schemaVersion": 1,
