@@ -119,7 +119,8 @@ source_issue() { # FILE -> missing, unreadable, empty or nothing
 }
 
 has_json_object() { # FILE
-  [ "$(jq -Rn '[inputs | (fromjson? // empty) | select(type == "object")] | length > 0' "$1" 2>/dev/null)" = "true" ]
+  run_limited 2 jq -Rn 'first(inputs | (fromjson? // empty) | select(type == "object")) // empty' "$1"
+  [ "$LIMIT_RC" = 0 ] && [ -n "$LIMIT_OUT" ]
 }
 
 data_size() { # JSON

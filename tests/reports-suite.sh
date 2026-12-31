@@ -193,6 +193,14 @@ printf 'plain text\n{"cut off\n42\n' > "$T/all-broken-log.jsonl"
 run_dir "$REPORTS" "$GOOD" "$T/all-broken-log.jsonl" "$GOOD_SCORES"
 check_states "all broken log" unavailable unavailable ok
 ok "unavailable message" "jq -e '.reports.workers.message == \"report unavailable\" and .reports.mergedPullRequests.message == \"report unavailable\"' '$T/out.json' >/dev/null 2>&1"
+BIG_BROKEN="$T/big-broken-log.jsonl"
+awk 'BEGIN { for (i = 0; i < 300000; i++) print "plain text line" }' > "$BIG_BROKEN"
+start_ms=$(_now_ms)
+run_dir "$REPORTS" "$GOOD" "$BIG_BROKEN" "$GOOD_SCORES"
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+check_states "huge all broken log" unavailable unavailable ok
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "huge all broken log validation is bounded" "[ $elapsed_ms -le 5000 ]"
 if [ "$(id -u)" != 0 ]; then
   cp "$GOOD_LOG" "$T/unreadable-log.jsonl"
   chmod 000 "$T/unreadable-log.jsonl"
