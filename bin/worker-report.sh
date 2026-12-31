@@ -64,9 +64,7 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   def norm_cause: if . == "failed_check" or . == "review_finding" or . == "conflict" or . == "restart" or . == "unknown" then . else "unknown" end;
   def disp_key: (.dispatch // "") | if type == "string" then . else "" end;
   def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
-  def valid_ts:
-    if (type == "string") and test(TS) and ((try (fromdateiso8601 | todateiso8601) catch null) != null)
-    then . else null end;
+  def valid_ts: if (type == "string") and test(TS) then . else null end;
   def day_of: try (fromdateiso8601 | strftime("%Y-%m-%d")) catch null;
   def proj_name: if (type == "string") and length > 0 then . else null end;
   def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
@@ -79,7 +77,8 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
     then (($policy.repositories[$p]) | if type == "object" then . else {} end | repo_slug(.))
     else null end;
   [inputs | (fromjson? // empty) | select(type == "object")] as $objs
-  | ([ $objs[] | .time | valid_ts | select(. != null) ] | sort | .[0] // null) as $log_first
+  | ([ $objs[] | .time | valid_ts | select(. != null) ] | unique
+     | first(.[] | select((try (fromdateiso8601 | todateiso8601) catch null) != null)) // null) as $log_first
   | ($objs | map(select((.time | type) == "string" and .time >= $cutoff))) as $all
   | ($all | map(select(.event == "worker_start" and .issue != null))) as $w
   | ($all | map(select(.event == "merged" and .issue != null))) as $m
@@ -105,7 +104,8 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   | (reduce $m[] as $e ({seen:{}, list:[]};
        ([$e.issue, $e.pr] | @json) as $k
        | if .seen[$k] then . else .seen[$k] = true | .list += [$e] end) | .list) as $mpairs
-  | ($mpairs | map(.time | day_of)) as $pair_days
+  | ($mpairs | map(.time) | unique | map({key: ., value: day_of}) | from_entries) as $time_days
+  | ($mpairs | map(.time as $t | $time_days[$t])) as $pair_days
   | (if $days > 366 then null else
        (($cutoff | fromdateiso8601) - (($cutoff | fromdateiso8601) % 86400)) as $base
        | (if ($log_first | type) == "string" then ($log_first | day_of) else null end) as $first_day

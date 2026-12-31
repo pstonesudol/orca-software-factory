@@ -182,5 +182,13 @@ ok "--days over 366 leaves merged_by_day null" "FACTORY_POLICY='$POL' FACTORY_LO
 mkdir -p "$T/emptytmp"
 FACTORY_POLICY="$POL" FACTORY_LOG="$ROLL" TMPDIR="$T/emptytmp" "$D/bin/worker-report.sh" --json --no-usage --days 7 >/dev/null
 ok "--no-usage creates no temporary directory" "[ -z \"\$(find '$T/emptytmp' -mindepth 1 2>/dev/null)\" ]"
+TSTAMP=$T/timestamps.jsonl
+{
+  printf '{"time":"not-a-time","project":"Alpha App","issue":"ENG-50","stage":"dev","event":"worker_start"}\n'
+  printf '{"time":"2026-13-99T00:00:00Z","project":"Alpha App","issue":"ENG-51","stage":"dev","event":"worker_start"}\n'
+  printf '{"time":"%s","project":"Alpha App","issue":"ENG-52","stage":"dev","event":"worker_start"}\n' "$NOW"
+} > "$TSTAMP"
+TJ=$(FACTORY_POLICY="$POL" FACTORY_LOG="$TSTAMP" "$D/bin/worker-report.sh" --json --no-usage --days 7)
+ok "log_first_time is the earliest valid timestamp, skipping broken ones" "echo '$TJ' | jq -e --arg now '$NOW' '.log_first_time == \$now' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

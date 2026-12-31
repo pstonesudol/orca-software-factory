@@ -445,10 +445,12 @@ BIG_LOG="$BIG/logs/factory.jsonl"; BIG_SCORES="$BIG/logs/scores.jsonl"
 BIG_NOW=$(date -u +%FT%TZ)
 awk -v now="$BIG_NOW" 'BEGIN {
   for (i = 0; i < 20000; i++) {
-    if (i % 4 == 0) {
-      printf "{\"time\":\"%s\",\"project\":\"Acme Storefront\",\"issue\":\"ENG-%d\",\"stage\":\"merge\",\"event\":\"merged\",\"pr\":%d}\n", now, i % 4000, i
+    if (i % 20 == 0) {
+      printf "{\"time\":\"%s\",\"project\":\"Acme Storefront\",\"issue\":\"ENG-%d\",\"stage\":\"merge\",\"event\":\"merged\",\"pr\":%d}\n", now, i % 200, i
+    } else if (i % 10 == 0) {
+      printf "{\"time\":\"%s\",\"project\":\"Acme Storefront\",\"issue\":\"ENG-%d\",\"stage\":\"dev\",\"event\":\"worker_start\",\"model\":\"acme/dev-a\",\"dispatch\":\"d%d\"}\n", now, i % 200, i
     } else {
-      printf "{\"time\":\"%s\",\"project\":\"Acme Storefront\",\"issue\":\"ENG-%d\",\"stage\":\"dev\",\"event\":\"worker_start\",\"model\":\"acme/dev-a\",\"dispatch\":\"d%d\"}\n", now, i % 4000, i
+      printf "{\"time\":\"%s\",\"project\":\"Acme Storefront\",\"issue\":\"ENG-%d\",\"stage\":\"dev\",\"result\":\"action %d\"}\n", now, i % 200, i
     }
   }
 }' > "$BIG_LOG"
