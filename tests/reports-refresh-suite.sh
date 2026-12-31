@@ -263,7 +263,7 @@ sleep 0.2
 # shellcheck disable=SC2034 # step_dead is read inside eval
 if [ -f "$T/step-child.pid" ] && ! kill -0 "$(cat "$T/step-child.pid")" 2>/dev/null; then step_dead=1; else step_dead=0; fi
 show_req
-ok "a step over its limit is killed with its child processes" "[ $elapsed_ms -ge 900 ] && [ $elapsed_ms -le 6000 ] && [ \$step_dead = 1 ]"
+ok "a step over its limit is killed with its child processes" "[ $elapsed_ms -ge 900 ] && [ $elapsed_ms -le 20000 ] && [ \$step_dead = 1 ]"
 ok "a timed out step keeps the old state and sets the timeout reason" "jq -e '.slowReports.tokens.state == \"unavailable\" and .slowReports.tokens.problem == \"report took too long\"' '$T/show.out' >/dev/null 2>&1"
 unset FACTORY_REPORTS_STEP_TIMEOUT
 

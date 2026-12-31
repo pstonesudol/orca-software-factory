@@ -613,9 +613,9 @@ if [ "$SLOW_MS" -gt 0 ]; then
     | (($rf.finishedAt | if is_ts then . else null end) // null) as $finished
     | ($rf.trigger | if . == "request" or . == "daily" then . else null end) as $trigger
     | (($rf.outcome | if . == "ok" or . == "partial" or . == "failed" or . == "timeout" or . == "stopped" then . else null end) // null) as $out0
-    | (if $out0 == null and $started != null and (($is_running|not)) then "stopped" else $out0 end) as $outcome
+    | (if $is_running then null elif $out0 == null and $started != null then "stopped" else $out0 end) as $outcome
     | {
-        refresh:{running:$is_running, startedAt:$started, finishedAt:$finished, trigger:$trigger, outcome:$outcome},
+        refresh:{running:$is_running, startedAt:$started, finishedAt:(if $is_running then null else $finished end), trigger:$trigger, outcome:$outcome},
         slowReports:(if $state_bad then "unavailable"
           else
             ($state_obj.reports.tokens // {}) as $t
