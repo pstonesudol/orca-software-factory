@@ -131,11 +131,16 @@ run
 ok "a worktree failure releases the claim with a needs-human label, comment and reset state" "[ $rc = 1 ] && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && grep -q '^orca linear status set ENG-1 --to Todo' '$STUB_LOG' && grep -q '^orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && grep -q 'could not create a worktree for ENG-1' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
 reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_WORKTREE_FAIL=1 STUB_LABEL_FAIL=1
 run
-ok "a worktree failure whose label add fails adds the label before the comment and words the comment from the failure" "[ $rc = 1 ] && [ \$(grep -n '^orca linear label add ENG-1 --label needs-human' '$STUB_LOG' | head -1 | cut -d: -f1) -lt \$(grep -n 'could not create a worktree for ENG-1' '$STUB_LOG' | head -1 | cut -d: -f1) ] && grep -q 'could not add needs-human' '$STUB_LOG' && ! grep -q 'added needs-human' '$STUB_LOG'"
+ok "a worktree failure whose label add fails adds the label before the comment and words the comment from the failure" "[ $rc = 1 ] && [ \$(grep -c '^failure: ENG-1' '$T/out') = 1 ] && [ \$(grep -n '^orca linear label add ENG-1 --label needs-human' '$STUB_LOG' | head -1 | cut -d: -f1) -lt \$(grep -n 'could not create a worktree for ENG-1' '$STUB_LOG' | head -1 | cut -d: -f1) ] && grep -q 'could not add needs-human' '$STUB_LOG' && ! grep -q 'added needs-human' '$STUB_LOG'"
 ok "a worktree failure whose label add fails keeps the claim and the issue out of Todo" "jq -e '.stage!=\"released\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && ! grep -q '^orca linear status set ENG-1 --to Todo' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
 : > "$STUB_LOG"
+rc=0; "$SF/bin/intake-start.sh" "Test App"$'\t'"ENG-1" > "$T/out" 2> "$T/err" || rc=$?
+ok "a worktree failure whose label add fails backs off so the retry posts no second comment" "[ $rc = 0 ] && grep -q '^skip ENG-1: intake start failed recently; waiting before retry' '$T/out' && ! grep -q '^orca linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca linear label add ENG-1' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
+reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_WORKTREE_FAIL=1
 run
-ok "a worktree failure backs off so the next sweep posts no claim comment and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca linear status set ENG-1' '$STUB_LOG' && ! grep -q '^orca linear label add ENG-1' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
+: > "$STUB_LOG"
+run
+ok "a worktree failure backs off so the next sweep posts no claim comment and starts nothing" "[ $rc = 0 ] && grep -q '^skip ENG-1: intake start failed recently; waiting before retry' '$T/out' && ! grep -q '^orca linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca linear status set ENG-1' '$STUB_LOG' && ! grep -q '^orca linear label add ENG-1' '$STUB_LOG' && ! grep -q '^run.sh ' '$STUB_LOG'"
 reset_case; issues '{"result":{"issues":['"$ISSUE1"']}}'; export STUB_STATUS_FAIL=1
 run
 ok "a failed Linear status write is a failure and never a second claim" "[ $rc = 1 ] && grep -q '^failure: ENG-1' '$T/out' && [ \$(grep -c '^orca linear comment add ENG-1 --body Claimed by Software Factory' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca linear status set ENG-1 --to In Progress' '$STUB_LOG') -ge 1 ] && ! grep -q '^run.sh ' '$STUB_LOG'"

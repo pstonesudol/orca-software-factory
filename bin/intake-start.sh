@@ -196,13 +196,12 @@ Authored by AI" 2>&1); CMC=$?
         retry orca linear comment add "$K" --body "Factory: could not create a worktree for $K; added needs-human, the claim is released and the issue is back in $RESET_TO. Authored by AI" >/dev/null 2>&1 || true
         retry orca linear status set "$K" --to "$RESET_TO" >/dev/null 2>&1 || true
         "$SF/bin/claimctl.sh" release "$K" released >/dev/null 2>&1 || true
-        set_backoff "$K" "worktree creation failed"
         fail "$K: worktree missing and could not be created; needs-human added and claim released"
       else
         retry orca linear comment add "$K" --body "Factory: could not create a worktree for $K, and could not add needs-human. The claim is kept and the issue stays in $CLAIM_STATE. Authored by AI" >/dev/null 2>&1 || true
-        fail "$K: could not add needs-human after worktree creation failed"
         fail "$K: worktree missing and could not be created; could not add needs-human, claim kept for recovery"
       fi
+      set_backoff "$K" "worktree creation failed"
       continue
     fi
     orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1 || true
