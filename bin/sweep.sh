@@ -272,20 +272,22 @@ job_main() {
     "$@" > "$LAST_OUT" 2>&1; LAST_RC=$?
     record_output "$name" "$LAST_RC" "$LAST_OUT"
   }
-  run_gate() { # PRECHECK_NAME
-    local name=$1 gpath
+  run_gate() { # PRECHECK_NAME [COLLECT]
+    local name=$1 collect=${2:-0} gpath
     seq=$((seq+1)); LAST_OUT="$work/out.$seq"
     if [ -x "$SF/$name" ]; then gpath="$SF/$name"
     elif [ -x "$SF/prechecks/$name" ]; then gpath="$SF/prechecks/$name"
     else gpath="$SF/$name"; fi
-    if [ "$name" = precheck-health.sh ]; then
+    # Collect mode scans a second gate for every decision line. The first gate returns at its
+    # first wake, so a later read error cannot cancel that wake and skip the routine scripts.
+    if [ "$name" = precheck-health.sh ] && [ "$collect" = 1 ]; then
       env -u FACTORY_PROJECT PRECHECK_HEALTH_COLLECT=1 "$gpath" > "$LAST_OUT" 2>&1; LAST_RC=$?
     else
       env -u FACTORY_PROJECT "$gpath" > "$LAST_OUT" 2>&1; LAST_RC=$?
     fi
     if [ "$LAST_RC" = 2 ]; then
       printf '\n--- retried once ---\n' >> "$LAST_OUT"
-      if [ "$name" = precheck-health.sh ]; then
+      if [ "$name" = precheck-health.sh ] && [ "$collect" = 1 ]; then
         env -u FACTORY_PROJECT PRECHECK_HEALTH_COLLECT=1 "$gpath" >> "$LAST_OUT" 2>&1; LAST_RC=$?
       else
         env -u FACTORY_PROJECT "$gpath" >> "$LAST_OUT" 2>&1; LAST_RC=$?
@@ -450,7 +452,7 @@ job_main() {
           else
             step_failure score-failures.sh "$LAST_RC" "$LAST_OUT"
           fi
-          run_gate precheck-health.sh
+          run_gate precheck-health.sh 1
           if [ "$LAST_RC" = 0 ]; then add_decisions_gate "$LAST_OUT"; fi
         fi
         ;;

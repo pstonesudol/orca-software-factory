@@ -491,6 +491,23 @@ EOS
 reset_status; clear_stubs; run health
 ok "health: work the scripts finished leaves nothing to decide and starts no session" "[ $rc = 1 ] && [ ! -s '$T/out' ] && grep -q '^recover ' '$T/calls' && grep -q '^remediate ' '$T/calls' && jq -e '.outcome==\"quiet\"' '$(RJ health)' >/dev/null"
 ok "health scripts run in the planned order" "[ \"\$(grep -oE '^(approvals|release-holds|watchdog|recover|remediate|cleanup|score-failures) ' '$T/calls' | tr -d ' ' | tr '\\n' ' ')\" = 'approvals release-holds watchdog recover remediate cleanup score-failures ' ]"
+# A wake on the first gate must still run the health scripts when a later gate read fails.
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
+echo "gate collect=${PRECHECK_HEALTH_COLLECT:-0}" >> "$STUB_LOG"
+n=0; [ -f "$STUB_HGATE" ] && n=$(cat "$STUB_HGATE")
+n=$((n+1)); echo "$n" > "$STUB_HGATE"
+if [ "$n" = 1 ]; then
+  if [ "${PRECHECK_HEALTH_COLLECT:-0}" = 1 ]; then echo "collect mode on first gate" >&2; exit 2; fi
+  echo "orphan-pr 7 acme/test-app project=Test App"; exit 0
+fi
+echo "orphan-pr 7 acme/test-app project=Test App"
+echo "PRECHECK ERROR (precheck-health.sh): cr_checks failed for acme/test-app#8 (exit 1): boom" >&2
+exit 2
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs; run health
+ok "health: a wake followed by a read error on the second gate still runs the health scripts" "[ $rc = 0 ] && grep -q '^approvals ' '$T/calls' && grep -q '^recover ' '$T/calls' && grep -q '^score-failures ' '$T/calls' && [ \$(grep -c '^gate collect=0\$' '$T/calls') = 1 ] && [ \$(grep -c '^gate collect=1\$' '$T/calls') = 2 ] && jq -e '.outcome==\"failure\" and ([.failures[]|select(.script==\"precheck-health.sh\" and .exitCode==2)]|length)==1' '$(RJ health)' >/dev/null"
 # memory-size runs before the gate so quiet health days are checked.
 cp "$SF/bin/memory-size.sh" "$T/memory-size.real"
 cat > "$SF/bin/memory-size.sh" <<'EOS'
