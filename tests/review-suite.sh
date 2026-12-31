@@ -1214,6 +1214,6 @@ OLD180=$(utc_ago 180 M)
 jq --arg t "$OLD180" '.stageStartedAt=$t | .updatedAt=$t | .startedAt=$t' "$SFT/state/claims/test-app/ENG-98/state.json" > "$SFT/state/claims/test-app/ENG-98/state.json.tmp" && mv "$SFT/state/claims/test-app/ENG-98/state.json.tmp" "$SFT/state/claims/test-app/ENG-98/state.json"
 : > "$STUB_LOG"
 REVIEW_CHATS_JSON="$T/chats94" "$SFT/bin/recover.sh" > "$T/log/r98cap" 2>&1; rc=$?
-ok "DEV-864 recover past 45m at the hard cap: falls back instead of idle deferral" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$T/log/r98cap' && grep -q 'reason: hard limit' '$SFT/logs/factory.jsonl' && ! grep -q 'idle [0-9]*m, the watchdog handles it' '$T/log/r98cap' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-98 reviewRoute)\" = worker-fallback ] && [ \"\$(field ENG-98 attempts)\" = 1 ]"
+ok "DEV-864 recover past 45m at the hard cap: falls back instead of idle deferral" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl' && grep -q 'reason: hard limit' '$SFT/logs/factory.jsonl' && ! grep -q 'idle [0-9]*m, the watchdog handles it' '$T/log/r98cap' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-98 reviewRoute)\" = worker-fallback ] && [ \"\$(field ENG-98 attempts)\" = 1 ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
