@@ -259,6 +259,10 @@ OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.t
 ok "one collapsed file makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
 OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"","collapsed":false,"too_large":true}]' run "cr_view $REPO 5 additions,deletions")
 ok "one too_large file makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":""}]' run "cr_view $REPO 5 additions,deletions")
+ok "an empty diff on an older GitLab with no collapsed or too_large fields makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=1 STUB_DIFFS_JSON='[{"new_path":"new.txt","old_path":"old.txt","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]' run "cr_view $REPO 5 additions,deletions")
+ok "a pure rename with an empty diff still counts as zero additions and deletions" "echo \"\$OUT\" | jq -e '.additions==0 and .deletions==0' >/dev/null"
 OUT=$(STUB_CHANGES_COUNT='1000+' STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"}]' run "cr_view $REPO 5 additions,deletions")
 ok "a changes_count ending in + makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
 OUT=$(STUB_CHANGES_COUNT=0 STUB_DIFFS_JSON='[]' run "cr_view $REPO 5 additions,deletions")

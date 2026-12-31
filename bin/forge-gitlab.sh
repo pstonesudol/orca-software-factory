@@ -204,8 +204,10 @@ forge_gitlab_view() { # REPO NUM FIELDS
 # GitLab leaves "diff" empty (or short) for a file it marks collapsed or too_large, which would otherwise undercount
 # or report 0 additions/deletions for a file that was, in fact, changed a great deal; additions/deletions is null for
 # such a file instead, so a caller can tell "nothing changed" (0) apart from "GitLab would not say how much changed"
-# (null). score-pr.sh (the only caller that reads these fields) prints "size not available" for null rather than a
-# false "+0 -0".
+# (null). Collapsed/too_large exist only since GitLab 18.4, so on an older instance an empty diff that is not a pure
+# rename is treated as incomplete too, the same way _gl_diffs_unsafe already does for diff reconstruction; otherwise
+# a truncated file would be counted as 0. score-pr.sh (the only caller that reads these fields) prints
+# "size not available" for null rather than a false "+0 -0".
 _gl_files() {
   local raw rc out
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$1/diffs?per_page=100"); rc=$?
@@ -213,8 +215,10 @@ _gl_files() {
   out=$(printf '%s' "$raw" | jq -c \
     '[.[] | {path: (.new_path // .old_path),
              previousPath: (if (.old_path // null) != null and .old_path != (.new_path // .old_path) then .old_path else null end),
-             diff, collapsed: (.collapsed // false), too_large: (.too_large // false)}] |
-     [.[] | if (.collapsed or .too_large) then {path, previousPath, additions: null, deletions: null}
+             diff, collapsed: (.collapsed // false), too_large: (.too_large // false),
+             unsafe: ((.collapsed // false) or (.too_large // false) or ((((.diff // "") == "") and ((.old_path // "x") == (.new_path // "y")))))}] |
+     [.[] | if .unsafe
+       then {path, previousPath, additions: null, deletions: null}
        else {path, previousPath, additions: ([(.diff // "")|splits("\n")|select(startswith("+"))]|length), deletions: ([(.diff // "")|splits("\n")|select(startswith("-"))]|length)} end]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the diffs of merge request $1" >&2; return 1; }
   printf '%s\n' "$out"
