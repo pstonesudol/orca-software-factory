@@ -391,6 +391,15 @@ run
 mv "$T/watchdog.real" "$SF/bin/watchdog.sh"
 ok "a fixed WOULD line from a replaced dry run exits 0" "[ $rc = 0 ]"
 
+# F33: collect mode keeps every WOULD line one dry run prints, not only the first.
+defaults
+cp "$SF/bin/watchdog.sh" "$T/watchdog.real"
+printf '#!/bin/bash\necho "WOULD keep ENG-1: stage dev is still running"\necho "WOULD release ENG-2: stage dev idle"\nexit 0\n' > "$SF/bin/watchdog.sh"; chmod +x "$SF/bin/watchdog.sh"
+# shellcheck disable=SC2034 # read by the eval'd ok() assertion
+out=$(PRECHECK_HEALTH_COLLECT=1 "$SF/precheck-health.sh" 2> "$T/err"); rc=$?
+mv "$T/watchdog.real" "$SF/bin/watchdog.sh"
+ok "F33: collect mode reports every WOULD line from one dry run" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \$(printf '%s\n' \"\$out\" | grep -c '^dry-run watchdog WOULD ') = 2 ] && printf '%s\n' \"\$out\" | grep -q 'dry-run watchdog WOULD keep ENG-1' && printf '%s\n' \"\$out\" | grep -q 'dry-run watchdog WOULD release ENG-2'"
+
 defaults
 cp "$SF/bin/approvals.sh" "$T/approvals.real"
 printf '#!/bin/bash\necho "simulated approvals failure" >&2\nexit 1\n' > "$SF/bin/approvals.sh"; chmod +x "$SF/bin/approvals.sh"

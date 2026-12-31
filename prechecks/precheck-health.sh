@@ -285,8 +285,10 @@ dry_run() { # SCRIPT
   # approvals.sh --dry also announces ensuring the watch label while watch.enabled is true. That setup is not
   # actionable on its own: the next sweep that wakes for real work creates the label, so on a quiet factory this
   # line must not wake the health sweep.
-  line=$(printf '%s\n' "$out" | grep -v '^WOULD ensure the watch label ' | grep -E '^(WOULD |unknown stage )' | head -n 1)
-  [ -n "$line" ] && wake "dry-run $1 $line"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    wake "dry-run $1 $line"
+  done < <(printf '%s\n' "$out" | grep -v '^WOULD ensure the watch label ' | grep -E '^(WOULD |unknown stage )')
 }
 dry_run approvals
 dry_run release-holds
