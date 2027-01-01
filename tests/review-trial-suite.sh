@@ -116,6 +116,31 @@ pair_case crap CHANGES_REQUESTED "$T/f-short-cr.md" APPROVED "$T/f-short-ok.md" 
 ok "short CHANGES_REQUESTED plus companion APPROVED records one CHANGES_REQUESTED round" "jq -e '[.reviewRounds.rounds[]|select(.verdict==\"CHANGES_REQUESTED\")]|length==1' \"\$(cf P-crap)\" >/dev/null"
 pair_case crcr CHANGES_REQUESTED "$T/f-short-cr.md" CHANGES_REQUESTED "$T/f-blocking.md" CHANGES_REQUESTED short
 
+
+echo "--- complete keeps prose, the Files summary and deduplicates findings by text"
+reset_state
+new_claim MERGE1
+printf 'Files: 2 of 2 accounted for, 0 skipped, 1 not accounted for: missed.sh.\n\nThe change breaks the login flow.\n' > "$T/comp-prose.md"
+printf 'No findings reported.\n' > "$T/short-empty.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MERGE1 9 "$CLAIM_HEAD" APPROVED "$T/short-empty.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MERGE1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/comp-prose.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+BODY_M1="$SF/tmp/review-comment-MERGE1-9.md"
+ok "complete keeps companion prose when no FINDING block exists" "[ $rc = 3 ] && grep -q 'change breaks the login flow' '$BODY_M1' && ! grep -q 'No findings reported' '$BODY_M1'"
+ok "complete keeps the Files checklist summary and the unreviewed file name" "grep -q '^Files: 2 of 2 accounted for, 0 skipped, 1 not accounted for: missed.sh.$' '$BODY_M1'"
+
+reset_state
+new_claim MERGE2
+printf 'Files: 1 of 1 accounted for, 0 skipped.\n\nFINDING 1 [blocking]: Duplicate finding text\n' > "$T/comp-dup.md"
+printf 'FINDING 2 [non-blocking]: Duplicate finding text\nFINDING 3 [blocking]: Short only finding\n' > "$T/short-dup.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MERGE2 9 "$CLAIM_HEAD" APPROVED "$T/short-dup.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MERGE2 9 "$CLAIM_HEAD" APPROVED "$T/comp-dup.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+BODY_M2="$SF/tmp/review-comment-MERGE2-9.md"
+DUP_M2=$(grep -c 'Duplicate finding text' "$BODY_M2" || true)
+ok "complete deduplicates the same finding with a different number and severity prefix" "[ $rc = 0 ] && [ '$DUP_M2' = 1 ] && grep -qxF 'FINDING 1 [blocking]: Duplicate finding text' '$BODY_M2'"
+ok "complete adds a short-only finding to the companion findings" "grep -qxF 'FINDING 3 [blocking]: Short only finding' '$BODY_M2'"
+
 echo "--- complete while stopped posts full, does not count and records no scope"
 reset_state
 write_state '{"shortReviewsUsed":5,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}'

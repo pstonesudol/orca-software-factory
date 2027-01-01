@@ -63,18 +63,12 @@ merge_findings() { # OUT COMPANION SHORT_BODY
   local out=$1 comp=$2 short=$3
   : > "$out" || return 1
   awk -v out="$out" '
-    function flush() {
-      if (active && block != "") {
-        key=tolower(block)
-        gsub(/[[:space:]]+/, " ", key); gsub(/^ +| +$/, "", key)
-        if (!(key in seen)) {
-          seen[key]=1
-          if (n > 0) printf "\n" >> out
-          printf "%s\n", block >> out
-          n++
-        }
-      }
-      block=""; active=0
+    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+    function norm_key(s) {
+      s = tolower(s)
+      gsub(/[[:space:]]+/, " ", s)
+      sub(/^ /, "", s); sub(/ $/, "", s)
+      return s
     }
     function is_start(l) { return l ~ /^[[:space:]]*([-*+][[:space:]]+|[0-9]+[.)][[:space:]]+)?(\*\*|__)?FINDING[[:space:]]+[0-9]+[[:space:]]+\[(blocking|non-blocking)\]/ }
     function is_cont(raw, line) {
@@ -84,19 +78,84 @@ merge_findings() { # OUT COMPANION SHORT_BODY
       if (line ~ /^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:/) return 1
       return 0
     }
-    FNR == 1 { flush() }
-    {
-      raw=$0; line=$0
-      sub(/[[:space:]]+$/, "", line); sub(/^[[:space:]]+/, "", line)
-      if (is_start(line)) { flush(); active=1; block=raw; next }
-      if (!active) next
-      if (line == "") { flush(); next }
-      if (is_cont(raw, line)) { block = block "\n" raw; next }
-      flush()
+    function is_meta(line) {
+      return line ~ /^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:/ || line ~ /^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]:/ || line ~ /^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:/
     }
-    END { flush() }
+    function first_text(l) {
+      sub(/^.*FINDING[[:space:]]+[0-9]+[[:space:]]+\[(blocking|non-blocking)\][[:space:]]*(\*\*|__)?[[:space:]]*:[[:space:]]*(\*\*|__)?[[:space:]]*/, "", l)
+      return l
+    }
+    function emit_line(l) {
+      print l >> out
+      last_blank = (l ~ /^[[:space:]]*$/)
+    }
+    function emit_block(src) {
+      if (!active) return
+      key = norm_key(txt)
+      if (key != "" && !(key in seen)) {
+        seen[key] = 1
+        if (started && !last_blank) emit_line("")
+        for (i = 1; i <= blen; i++) emit_line(blk[i])
+        started = 1
+        any_real = 1
+      }
+      active = 0; blen = 0; txt = ""
+    }
+    function emit_nonblock(src, raw, line) {
+      nline = trim(line)
+      if (nline == "No findings reported." || nline == "No findings reported" || nline == "") {
+        if (src == "comp" && nline == "" && started) emit_line(raw)
+        return
+      }
+      if (nline ~ /^Files:/) {
+        if (src == "short" && comp_files == 1) return
+        comp_files = 1
+        if (started && !last_blank && src == "short") emit_line("")
+        emit_line(raw)
+        started = 1
+        return
+      }
+      if (src == "short") {
+        nline = norm_key(nline)
+        if (nline in seen_line) return
+        seen_line[nline] = 1
+        if (started && !last_blank) emit_line("")
+      } else {
+        if (!(norm_key(nline) in seen_line)) seen_line[norm_key(nline)] = 1
+      }
+      emit_line(raw)
+      started = 1
+      any_real = 1
+    }
+    {
+      src = (FILENAME == ARGV[1] ? "comp" : "short")
+      raw = $0
+      line = raw
+      sub(/[[:space:]]+$/, "", line); sub(/^[[:space:]]+/, "", line)
+      if (is_start(line)) {
+        emit_block(src)
+        active = 1; blen = 1; blk[1] = raw; txt = first_text(line)
+        next
+      }
+      if (active) {
+        if (line == "") { emit_block(src); emit_nonblock(src, raw, line); next }
+        if (is_cont(raw, line)) {
+          blen++; blk[blen] = raw
+          if (!is_meta(line)) txt = txt " " line
+          next
+        }
+        emit_block(src)
+      }
+      emit_nonblock(src, raw, line)
+    }
+    END {
+      emit_block("")
+      if (!any_real) {
+        if (started && !last_blank) emit_line("")
+        print "No findings reported." >> out
+      }
+    }
   ' "$comp" "$short" || return 1
-  if [ ! -s "$out" ]; then printf 'No findings reported.\n' > "$out"; fi
   return 0
 }
 
