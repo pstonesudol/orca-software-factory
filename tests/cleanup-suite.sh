@@ -36,6 +36,11 @@ case "$1 $2" in
   "pr view")
     shift 2; num=$1
     if [ -e "$STUB_CTRL/view/$num.fail" ]; then echo "simulated gh view failure" >&2; exit 1; fi
+    case " $* " in
+      *" isDraft "*)
+        d=$(cat "$STUB_CTRL/view/$num.draft" 2>/dev/null || echo false)
+        printf '{"isDraft":%s}\n' "$d"; exit 0;;
+    esac
     state=$(cat "$STUB_CTRL/view/$num" 2>/dev/null || echo open)
     head=$(cat "$STUB_CTRL/view/$num.head" 2>/dev/null)
     printf '{"state":"%s","headSha":"%s"}\n' "$state" "$head"
@@ -3074,5 +3079,41 @@ set_worker_show disp-820 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
 set_idle_marker DEV-820 disp-820 "$OLD_IDLE_EPOCH"
 run_cleanup_659
 ok "cleanup treats dispatchStage root-cause with stage fix as at its stage and stops nothing" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -q 'stopped worker disp-820' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-820\" and (has(\"stoppedDispatchId\")|not)' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null"
+
+echo "--- DEV-858: a finished ticket with a draft PR is released without bin/finish.sh"
+jq '.repositories["Test App"].draftDuringQa=true' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+for pair in "DEV-870:Done" "DEV-871:Canceled"; do
+  key=${pair%%:*}; st=${pair##*:}
+  reset_fixtures
+  set_claim "$key" qa
+  set_pr_number "$key" 870
+  jq '.draftOpen=true' "$SF/state/claims/test-app/$key/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/$key/state.json"
+  set_ticket "$key" "$st"
+  set_pr_list "$key" '[{"number":870,"state":"open"}]'
+  set_pr_view 870 open
+  printf 'true' > "$STUB_CTRL/view/870.draft"
+  run_cleanup_659
+  ok "$st ticket with a draft PR in QA: claim released as draft in QA and no finish.sh run" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim $key (ticket $st, draft pull request in QA)\$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
+  ok "$st ticket with a draft PR in QA: the cleanup log records the draft-in-QA release" "grep -q 'released claim: ticket $st with a draft pull request in QA' '$SF/logs/factory.jsonl'"
+done
+reset_fixtures
+set_claim DEV-872 qa
+set_pr_number DEV-872 872
+set_ticket DEV-872 Done
+set_pr_list DEV-872 '[{"number":872,"state":"open"}]'
+set_pr_view 872 open
+: > "$STUB_CTRL/view/872.fail"
+run_cleanup_659
+ok "unreadable draft status: cleanup keeps the claim instead of releasing or finishing it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q 'kept claim DEV-872: cannot read whether pull request #872 is a draft' && jq -e '.stage==\"qa\"' '$SF/state/claims/test-app/DEV-872/state.json' >/dev/null && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+reset_fixtures
+set_claim DEV-873 qa
+set_pr_number DEV-873 873
+set_ticket DEV-873 Done
+set_pr_list DEV-873 '[{"number":873,"state":"open"}]'
+set_pr_view 873 open
+: > "$STUB_CTRL/view/873.fail"
+run_cleanup_659
+ok "draftDuringQa off: an unreadable draft status does not keep a finished QA claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-873 (ticket Done)\$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-873/state.json' >/dev/null && ! grep -q 'gh pr view 873' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

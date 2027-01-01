@@ -11,6 +11,7 @@ _fg_gh_names() { case "$1" in
   headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
   labels) echo labels;; mergedAt) echo mergedAt;; createdAt) echo createdAt;; mergeCommitSha) echo mergeCommit;;
   files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
+  additions) echo additions;; deletions) echo deletions;;
   isFork) echo isCrossRepository;; canPush) echo maintainerCanModify;; isDraft) echo isDraft;;
   *) echo "";;
 esac; }
@@ -22,6 +23,7 @@ _fg_gh_jq() { case "$1" in
   # {...} object this expression sits in produces no output at all, not a null field. Use "// null" so the field is always
   # present, just null when there is no merge commit yet.
   mergeCommitSha) echo "(.mergeCommit.oid // null)";; files) echo "[.files[]? | {path,additions,deletions}]";;
+  additions) echo ".additions";; deletions) echo ".deletions";;
   # mergeStateStatus/mergeable: every documented GraphQL MergeStateStatus value gets its own normalised bucket so that only
   # a genuine UNKNOWN (GitHub still computing mergeability) is reported as "unknown" (the only value merge.sh retries on).
   # The else branch is the raw value lowercased, never a generic "unknown", so an unanticipated future value still shows
@@ -409,8 +411,16 @@ forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]
 }
 
 # ---- writes ----
-forge_github_create() { gh pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file "$5"; }
+forge_github_create() { # REPO BASE HEAD TITLE BODYFILE [--draft]
+  local repo=$1 base=$2 head=$3 title=$4 body=$5 flag=${6:-}
+  case "$flag" in
+    "") gh pr create -R "$repo" --base "$base" --head "$head" --title "$title" --body-file "$body";;
+    --draft) gh pr create -R "$repo" --base "$base" --head "$head" --title "$title" --body-file "$body" --draft;;
+    *) echo "forge-github: unsupported cr_create flag: $flag" >&2; return 2;;
+  esac
+}
 forge_github_set_title_body() { gh pr edit "$2" -R "$1" --title "$3" --body-file "$4"; }
+forge_github_mark_ready() { gh pr ready "$2" -R "$1"; }
 
 forge_github_comment() { # REPO NUM FLAG VALUE
   local repo=$1 num=$2; shift 2

@@ -29,6 +29,8 @@ case "$*" in
     [ -n "$STUB_IS_CROSS" ] && EXTRA="$EXTRA,\"isCrossRepository\":$STUB_IS_CROSS"
     [ -n "$STUB_MAINTAINER_CAN_MODIFY" ] && EXTRA="$EXTRA,\"maintainerCanModify\":$STUB_MAINTAINER_CAN_MODIFY"
     [ -n "$STUB_IS_DRAFT" ] && EXTRA="$EXTRA,\"isDraft\":$STUB_IS_DRAFT"
+    [ -n "$STUB_ADDITIONS" ] && EXTRA="$EXTRA,\"additions\":$STUB_ADDITIONS"
+    [ -n "$STUB_DELETIONS" ] && EXTRA="$EXTRA,\"deletions\":$STUB_DELETIONS"
     RAW='{"number":5,"state":"'"$PRST"'","title":"t","body":"b","headRefName":"factory/ENG-1","headRefOid":"abc123","baseRefName":"main","labels":[{"name":"needs-human"}],"mergeStateStatus":"'"$MSS"'","mergeable":"'"$MRG"'","mergedAt":null,"createdAt":"2026-01-01T00:00:00Z","mergeCommit":'"$MCOBJ"',"files":[],"statusCheckRollup":'"$CHK"'}'
     if [ -n "$EXTRA" ]; then RAW="${RAW%\}}$EXTRA}"; fi
     if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
@@ -183,7 +185,7 @@ case "$*" in
     if [ -n "${STUB_UPDATE_OUT:-}" ]; then echo "$STUB_UPDATE_OUT"; else echo "Updated branch"; fi
     if [ -n "${STUB_UPDATE_ERR:-}" ]; then printf '%s\n' "$STUB_UPDATE_ERR" >&2; fi
     exit "${STUB_UPDATE_RC:-0}";;
-  "pr comment"*|"pr create"*|"label create"*|"pr edit"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+  "pr comment"*|"pr create"*|"label create"*|"pr edit"*|"pr ready"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
   "pr merge"*)
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     if [ -n "${STUB_MERGE_OUT:-}" ]; then printf '%s\n' "$STUB_MERGE_OUT" >&2; fi
@@ -237,6 +239,13 @@ OUT=$(STUB_PULL_FILES_JSON='[{"filename":"a.txt","previous_filename":"a.txt","ad
 ok "cr_view previousPath is null when the path did not change" "echo \"\$OUT\" | jq -e '.files[0].path==\"a.txt\" and .files[0].previousPath==null' >/dev/null"
 rc=0; STUB_PULL_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_view acme/repo 5 files" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed REST file list fetch propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(STUB_ADDITIONS=12 STUB_DELETIONS=3 run 'cr_view acme/repo 5 additions,deletions')
+ok "cr_view returns the pull request's own additions and deletions totals" "echo \"\$OUT\" | jq -e '.additions==12 and .deletions==3' >/dev/null && grep -q -- '--json additions,deletions' '$STUB_LOG'"
+ok "cr_view line counts do not call the pull files REST endpoint" "! grep -q 'api repos/acme/repo/pulls/5/files' '$STUB_LOG'"
+OUT=$(STUB_ADDITIONS=0 STUB_DELETIONS=0 run 'cr_view acme/repo 5 additions,deletions')
+ok "cr_view keeps a real 0 line count as 0" "echo \"\$OUT\" | jq -e '.additions==0 and .deletions==0' >/dev/null"
+OUT=$(run 'cr_view acme/repo 5 additions,deletions')
+ok "cr_view reports missing line counts as null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
 OUT=$(STUB_PULL_FILES_JSON='[{"filename":"bin/renamed.sh","previous_filename":"bin/merge.sh","additions":2,"deletions":1}]' run 'cr_list acme/repo number,state,files --state open')
 ok "cr_list populates files from the REST endpoint for each pull request with previousPath" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\" and .[0].files[0].path==\"bin/renamed.sh\" and .[0].files[0].previousPath==\"bin/merge.sh\"' >/dev/null"
 OUT=$(STUB_PULL_FILES_JSON='[{"filename":"a.txt","previous_filename":null,"additions":1,"deletions":1}]' run 'cr_list acme/repo state,files --state open')
@@ -461,12 +470,21 @@ ok "cr_squash_merge pins the GitHub merge with --match-head-commit when an expec
 rc=0; bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1 || rc=$?
 ok "cr_squash_merge refuses a missing expected head without calling gh" "[ $rc = 2 ] && [ ! -s '$STUB_LOG' ]"
 
+echo "--- draft create and mark ready"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+printf 'body\n' > "$T/body"
+bash -c ". '$D/bin/forge.sh'; cr_create acme/repo main factory/ENG-1 'feat: draft' '$T/body' --draft" >/dev/null 2>&1
+ok "cr_create with --draft appends --draft to gh pr create" "grep -q -- '^gh pr create -R acme/repo --base main --head factory/ENG-1 --title feat: draft --body-file $T/body --draft\$' '$STUB_LOG'"
+bash -c ". '$D/bin/forge.sh'; cr_mark_ready acme/repo 5" >/dev/null 2>&1
+ok "cr_mark_ready runs gh pr ready with the pull request number and repository" "grep -q -- '^gh pr ready 5 -R acme/repo\$' '$STUB_LOG'"
+ok "both draft write operations are recorded as writes" "[ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 2 ]"
+
 echo "--- FORGE_READONLY guard"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
 # shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 ERR=$(FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
 ok "a write is refused: exit 99, a message, no gh call" "[ $rc = 99 ] && echo \"\$ERR\" | grep -q 'blocked write' && [ ! -e '$STUB_LOG.write' ] && [ ! -s '$STUB_LOG' ]"
-for op in cr_create cr_set_title_body cr_label_create cr_label_add cr_label_remove cr_label_swap cr_update_from_base cr_squash_merge; do
+for op in cr_create cr_set_title_body cr_mark_ready cr_label_create cr_label_add cr_label_remove cr_label_swap cr_update_from_base cr_squash_merge; do
   rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; $op acme/repo 5 x x x" >/dev/null 2>&1 || rc=$?
   ok "$op is refused when read only" "[ $rc = 99 ]"
 done

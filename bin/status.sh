@@ -17,6 +17,9 @@ fi
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 JSON=0
 REMOTE=0
+# Fixed shipped-list window and cap: the last 3 days, at most 50 entries, newest first.
+SHIPPED_WINDOW_SECONDS=259200
+SHIPPED_MAX_ENTRIES=50
 
 usage() { echo "usage: status.sh --json [--remote] [--sf DIR]"; }
 
@@ -147,6 +150,88 @@ if [ -e "$LOG_FILE" ]; then
   fi
 fi
 
+# Shipped list: one local pass over the whole log for merged events, no network call and no per-ticket lookup.
+# A missing log file gives []; an unreadable log or a failed pass gives null and marks factory-files failed.
+shipped_failed=0
+shipped_json="[]"
+if [ -e "$LOG_FILE" ]; then
+  if [ ! -f "$LOG_FILE" ] || [ ! -r "$LOG_FILE" ]; then
+    shipped_failed=1
+    shipped_json="null"
+  else
+    merged_lines=""; grep_rc=0
+    merged_lines=$(LC_ALL=C grep -aE '"event"[[:space:]]*:[[:space:]]*"merged"' "$LOG_FILE" 2>/dev/null); grep_rc=$?
+    if [ "$grep_rc" -gt 1 ]; then
+      shipped_failed=1
+      shipped_json="null"
+    elif [ "$grep_rc" -eq 0 ]; then
+      if ! shipped_json=$(printf '%s\n' "$merged_lines" | jq -Rnc \
+        --argjson now_epoch "$NOW_EPOCH" \
+        --argjson window "$SHIPPED_WINDOW_SECONDS" \
+        --argjson cap "$SHIPPED_MAX_ENTRIES" '
+        def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+        def KEY_RE: "^[A-Za-z0-9]+-[0-9]+$";
+        def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+        def epoch_of: if type == "string" then (try fromdateiso8601 catch null) else null end;
+        def ts: if (type == "string") and test(TS) and (epoch_of != null) then . else null end;
+        def key_str: if (type == "string") and test(KEY_RE) then . else null end;
+        def slug_str: if (type == "string") and length <= 64 and test(SLUG) then . else null end;
+        def url_str: if (type == "string") and test("^https://[^[:space:]]+$") then . else null end;
+        def count: if (type == "number") and . == floor and . >= 0 then . else null end;
+        def pos_int: if (type == "number") and . == floor and . >= 1 then . else null end;
+        [inputs] | to_entries | map(
+          .key as $i
+          | (.value | fromjson? // null)
+          | select(type == "object")
+          | select((.time | ts) != null)
+          | select((.issue | key_str) != null)
+          | select((.pr | pos_int) != null)
+          | {
+              i: $i,
+              issue: .issue,
+              pr: .pr,
+              time: .time,
+              title: (if (.title | type) == "string" then .title else null end),
+              repository: (.repository | slug_str),
+              project: (if (.project | type) == "string" then .project else null end),
+              url: (.url | url_str),
+              mergedAt: (.mergedAt | ts),
+              additions: (.additions | count),
+              deletions: (.deletions | count)
+            }
+        )
+        | group_by([.issue, .pr])
+        | map(
+            sort_by([.time, .i]) as $ev
+            | ([ $ev[] | .mergedAt | select(. != null) ] | max) as $forge_max
+            | ([ $ev[] | .time ] | min) as $event_min
+            | ($forge_max // $event_min) as $merged_at
+            | ($ev | map(select(.additions != null and .deletions != null)) | last) as $counted
+            | {
+                issue: $ev[0].issue,
+                pr: $ev[0].pr,
+                title: ([ $ev[] | .title | select(. != null) ] | last),
+                repository: ([ $ev[] | .repository | select(. != null) ] | last),
+                project: ([ $ev[] | .project | select(. != null) ] | last),
+                url: ([ $ev[] | .url | select(. != null) ] | last),
+                mergedAt: $merged_at,
+                additions: (if $counted != null then $counted.additions else null end),
+                deletions: (if $counted != null then $counted.deletions else null end)
+              }
+          )
+        | map(. + { merged_epoch: (.mergedAt | epoch_of) })
+        | map(select(.merged_epoch != null and ($now_epoch - .merged_epoch) <= $window))
+        | sort_by([ -(.merged_epoch), .issue ])
+        | .[0:$cap]
+        | map(del(.merged_epoch))
+      ' 2>/dev/null); then
+        shipped_failed=1
+        shipped_json="null"
+      fi
+    fi
+  fi
+fi
+
 log_lines_json="[]"
 if [ "$log_failed" = 0 ]; then
   if ! log_lines_json=$(printf '%s' "$log_tail" | jq -Rn '
@@ -239,6 +324,8 @@ fi
 
 log_failed_json=false
 [ "$log_failed" = 1 ] && log_failed_json=true
+shipped_failed_json=false
+[ "$shipped_failed" = 1 ] && shipped_failed_json=true
 claims_failed_json=false
 [ "$claims_failed" = 1 ] && claims_failed_json=true
 
@@ -892,13 +979,18 @@ parse_needs_list() { # FILE
 
 parse_prview() { # FILE KEY
   jq -c --arg key "$2" '
+    def count: if (type == "number") and . == floor and . >= 0 then . else null end;
     if type != "object" or ((.state | type) != "string") or ((.isDraft | type) != "boolean") then error("shape")
     else
-      { key: $key, failed: false,
-        state: (if .state == "merged" then "merged"
-                elif .state == "closed" then "closed"
-                elif .state == "open" then (if .isDraft then "draft" else "open" end)
-                else null end) }
+      (.additions | count) as $a
+      | (.deletions | count) as $d
+      | { key: $key, failed: false,
+          state: (if .state == "merged" then "merged"
+                  elif .state == "closed" then "closed"
+                  elif .state == "open" then (if .isDraft then "draft" else "open" end)
+                  else null end),
+          additions: (if $a != null and $d != null then $a else null end),
+          deletions: (if $a != null and $d != null then $d else null end) }
     end
   ' "$1" 2>/dev/null
 }
@@ -1074,7 +1166,7 @@ if [ "$REMOTE" = 1 ]; then
         forge_lookup_n=$((forge_lookup_n + 1))
         vfile="$ORCA_TMP/job_prview_${forge_lookup_n}.out"
         # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
-        ( FORGE=github; cr_view "$repo_id" "$num" state,isDraft ) > "$vfile" 2>/dev/null &
+        ( FORGE=github; cr_view "$repo_id" "$num" state,isDraft,additions,deletions ) > "$vfile" 2>/dev/null &
         JOB_PIDS+=("$!")
         JOB_KIND+=("prview")
         JOB_KEY+=("$key")
@@ -1138,7 +1230,7 @@ if [ "$REMOTE" = 1 ]; then
           fi
           if [ -z "$row" ]; then
             forge_failed=1
-            row=$(jq -nc --arg key "$key" '{key: $key, failed: true, state: null}')
+            row=$(jq -nc --arg key "$key" '{key: $key, failed: true, state: null, additions: null, deletions: null}')
           fi
           forge_view_ndjson="${forge_view_ndjson}${row}"$'\n'
           ;;
@@ -1191,7 +1283,9 @@ if [ "$REMOTE" = 1 ]; then
                        or (if $h != null then $h.failed else false end)),
               state: (if $v != null then ($v.state // null) else null end),
               checks: (if $c != null then ($c.checks // null) else null end),
-              head: (if $h != null then ($h.head // null) else null end) }
+              head: (if $h != null then ($h.head // null) else null end),
+              additions: (if $v != null and $v.additions != null then $v.additions else null end),
+              deletions: (if $v != null and $v.deletions != null then $v.deletions else null end) }
         ' 2>/dev/null); then
         forge_ndjson=""
         forge_failed=1
@@ -1749,6 +1843,8 @@ jq -n \
   --slurpfile questions_cards <(printf '%s' "$questions_cards_ndjson") \
   --slurpfile question_times <(printf '%s' "$questions_times_ndjson") \
   --slurpfile question_ids <(printf '%s' "$questions_ids_ndjson") \
+  --slurpfile shipped_in <(printf '%s' "$shipped_json") \
+  --argjson shipped_failed "$shipped_failed_json" \
   --argjson sweeps_available "$sweeps_available_json" \
   --argjson remote "$REMOTE_JSON" \
   --argjson linear_failed "$linear_failed_json" \
@@ -1805,6 +1901,30 @@ def clean_question_text($home; $max):
 def clean_optional_question_text($home; $max):
   clean_question_text($home; $max) as $t
   | if ($t | length) == 0 then null else $t end;
+def shipped_row($repos; $home):
+  . as $r
+  | ($r.additions | if (type == "number") and . == floor and . >= 0 then . else null end) as $a
+  | ($r.deletions | if (type == "number") and . == floor and . >= 0 then . else null end) as $d
+  | (if $a != null and $d != null then [$a, $d] else [null, null] end) as $counts
+  | ($r.repository | if (type == "string") and length <= 64 and test(SLUG) then . else null end) as $rslug
+  | ($repos // []) as $rs
+  | ((if $rslug != null then ($rs | map(select(.slug == $rslug)) | .[0]) else null end)
+     // (if ($r.project | type) == "string" then ($rs | map(select(.name == $r.project)) | .[0]) else null end)
+     // null) as $match
+  | ($r.url | if (type == "string") and test("^https://[^[:space:]]+$") then . else null end) as $rurl
+  | {
+      issue: $r.issue,
+      title: ($r.title | clean_optional_question_text($home; 200)),
+      repository: ($rslug // (if $match != null then ($match.slug // null) else null end)),
+      pr: $r.pr,
+      url: (if $rurl != null then $rurl
+            elif $match != null and ($match.url // null) != null then
+              $match.url + (if $match.forge == "gitlab" then "/-/merge_requests/" else "/pull/" end) + ($r.pr | tostring)
+            else null end),
+      mergedAt: $r.mergedAt,
+      additions: $counts[0],
+      deletions: $counts[1]
+    };
 def q_clean_limited($home; $max):
   (if type == "string" then (gsub("[[:cntrl:]]+"; " ") | strip_question_paths($home)) else "" end) as $clean
   | {value: ($clean[0:$max]), shortened: (($clean | length) > $max)};
@@ -2005,6 +2125,7 @@ def claim_out:
         }
     ]
   else null end) as $repos
+| (if $shipped_failed then null else (($shipped_in[0] // []) | map(shipped_row($repos; $home))) end) as $shipped_out
 | ($linear_in | reduce .[] as $r ({}; if $r.found == true then .[$r.key] = $r else . end)) as $lmap
 | ($needs_in | reduce .[] as $r ({}; .[$r.issue] = $r)) as $nmap
 | ($forge_in | reduce .[] as $r ({}; .[$r.key] = $r)) as $pmap
@@ -2082,6 +2203,7 @@ def claim_out:
     | ($dl.timeout) as $deadline
     | (if $dl.kind == "bot" then ($deadline != null and $now_epoch >= $deadline)
        else ($deadline != null and $now_epoch > $deadline) end) as $past
+    | (($stage == "qa") and (($s.draftOpen == true) or ($prinfo != null and ($prinfo.state // null) == "draft"))) as $draft_qa
     | ($stage == "triage" or $stage == "architect" or $stage == "spec" or $stage == "dev" or
        $stage == "qa" or $stage == "fix" or $stage == "idea-design" or $stage == "idea-criteria" or
        ($stage == "review" and $route != "bot")) as $worker_stage
@@ -2122,6 +2244,8 @@ def claim_out:
          then {status: "merging", reason: (if $stage == "merge-queue" then "stage is merge-queue" else "stage is merging" end)}
        elif $stage == "review" and $review_fresh and $live != true and ($past | not)
          then {status: "merging", reason: "review approved, waiting for the tests or the merge queue"}
+       elif $draft_qa and ($past | not) and ($live != false)
+         then {status: "working", reason: "draft pull request open while QA runs"}
        elif $worker_stage and $live == false and $dl.kind != "ci" and ($past | not) and $handing_over
          then {status: "working", reason: "handing over to the next worker"}
        elif $worker_stage and $live == false and $dl.kind != "ci"
@@ -2200,7 +2324,9 @@ def claim_out:
           url: (if $pr_number != null and $r.forge == "github" and ($r.url // null) != null
                 then $r.url + "/pull/" + ($pr_number | tostring) else null end),
           state: (if $prinfo != null then ($prinfo.state // null) else null end),
-          checks: (if $prinfo != null then ($prinfo.checks // null) else null end)
+          checks: (if $prinfo != null then ($prinfo.checks // null) else null end),
+          additions: (if $prinfo != null and $prinfo.additions != null then $prinfo.additions else null end),
+          deletions: (if $prinfo != null and $prinfo.deletions != null then $prinfo.deletions else null end)
         },
         worker: {
           role: $role,
@@ -2277,7 +2403,7 @@ def claim_out:
     )) as $queue
 | ($log_lines | sort_by([.time, .i]) | reverse | .[0:20]
    | map({time: .time, issue: .issue, type: .type, stage: .stage})) as $recent_list
-| (($policy == null) or $log_failed or $claims_failed) as $sf_failed
+| (($policy == null) or $log_failed or $claims_failed or $shipped_failed) as $sf_failed
 | ($all_claims | map({
     key: .issue,
     pr: .pr.number,
@@ -2331,7 +2457,7 @@ def claim_out:
 | {
     schemaVersion: 1,
     generatedAt: $now,
-    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "actions", "questions", "owner-release", "reports"],
+    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "actions", "questions", "owner-release", "reports", "shipped", "line-counts"],
     actions: {
       approve: (if $pok and $approve_script
                    and (($p.dashboard | type) == "object")
@@ -2388,6 +2514,7 @@ def claim_out:
       ($sweeps_in | map({name: .name, enabled: .enabled, lastRunAt: (.lastRunAt | ms_iso), lastStatus: .lastStatus}))
     else null end),
     recent: (if $log_failed then null else $recent_list end),
+    shipped: $shipped_out,
     sources: [
       {name: "factory-files",
        state: (if $sf_failed then "failed" else "ok" end),

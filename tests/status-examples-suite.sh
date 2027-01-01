@@ -38,9 +38,9 @@ fi
 num=$3; repo=$5; key="$repo#$num"
 entry=$(printf '%s' "${STUB_PR_MAP:-}" | jq -c --arg k "$key" '.[$k] // empty' 2>/dev/null)
 [ -n "$entry" ] || entry='{"state":"OPEN","isDraft":false,"statusCheckRollup":[]}'
-if [ "$JSONFIELDS" = "state,isDraft" ]; then
+if [ "$JSONFIELDS" = "state,isDraft,additions,deletions" ]; then
   if [ "${STUB_GH_FAIL_VIEW:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub view failure" >&2; exit 1; fi
-  raw=$(printf '%s' "$entry" | jq -c '{state: (.state // "OPEN"), isDraft: (.isDraft // false)}')
+  raw=$(printf '%s' "$entry" | jq -c '{state: (.state // "OPEN"), isDraft: (.isDraft // false), additions: (.additions // null), deletions: (.deletions // null)}')
 elif [ "$JSONFIELDS" = "statusCheckRollup" ]; then
   if [ "${STUB_GH_FAIL_CHECKS:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub checks failure" >&2; exit 1; fi
   raw=$(printf '%s' "$entry" | jq -c '{statusCheckRollup: (.statusCheckRollup // [])}')
@@ -222,6 +222,7 @@ jq -nc --arg o "merge-FX-107-pr7-$$" --arg s "$(ago 4)" '{owner: $o, since: $s}'
 {
   printf '{"time":"%s","event":"worker_start","issue":"FX-101","stage":"dev","model":"acme/model-a"}\n' "$(ago 5)"
   printf '{"time":"%s","event":"merged","issue":"FX-106","stage":"merge","result":"invented"}\n' "$(ago 4)"
+  printf '{"time":"%s","event":"merged","issue":"FX-120","pr":120,"project":"Lumen Storefront","title":"Ship the shipped list","repository":"lumen-storefront","url":"https://github.com/example-org/lumen-storefront/pull/120","mergedAt":"%s","additions":42,"deletions":7}\n' "$(ago 3)" "$(ago 3)"
   printf '{"time":"%s","issue":"FX-101","stage":"dev","result":"invented"}\n' "$(ago 3)"
 } > "$FX/logs/factory.jsonl"
 
@@ -297,12 +298,12 @@ STUB_ORCA_QUESTION_SHOWS=$(jq -nc --argjson a1 "$ASK1_MS" --argjson a2 "$ASK2_MS
   "question-fx-102": {ok: true, result: {item: {}, events: [{id: "evt-fx-102", kind: "commented", at: $a2}]}}
 }')
 STUB_PR_MAP=$(jq -nc '{
-  "example-org/lumen-storefront#101": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}, {name: "test", conclusion: "SUCCESS"}]},
-  "example-org/lumen-billing#102": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}]},
-  "example-org/lumen-storefront#106": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "FAILURE"}]},
-  "example-org/lumen-storefront#7": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}]},
-  "example-org/lumen-storefront#108": {state: "OPEN", isDraft: false, headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", statusCheckRollup: [{name: "build", conclusion: null, status: "IN_PROGRESS"}]},
-  "example-org/lumen-billing#109": {state: "CLOSED", isDraft: false, statusCheckRollup: []}
+  "example-org/lumen-storefront#101": {state: "OPEN", isDraft: false, additions: 40, deletions: 12, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}, {name: "test", conclusion: "SUCCESS"}]},
+  "example-org/lumen-billing#102": {state: "OPEN", isDraft: false, additions: 0, deletions: 0, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}]},
+  "example-org/lumen-storefront#106": {state: "OPEN", isDraft: false, additions: 9, deletions: 4, statusCheckRollup: [{name: "build", conclusion: "FAILURE"}]},
+  "example-org/lumen-storefront#7": {state: "OPEN", isDraft: false, additions: 5, deletions: 2, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}]},
+  "example-org/lumen-storefront#108": {state: "OPEN", isDraft: false, additions: 13, deletions: 6, headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", statusCheckRollup: [{name: "build", conclusion: null, status: "IN_PROGRESS"}]},
+  "example-org/lumen-billing#109": {state: "CLOSED", isDraft: false, additions: 1, deletions: 1, statusCheckRollup: []}
 }')
 export STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP
 export STUB_ORCA_QUESTIONS STUB_ORCA_QUESTION_SHOWS

@@ -53,6 +53,9 @@ case "$*" in
     if [ -s "$lf" ]; then printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"; else printf '{"labels":[]}\n'; fi
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  *"--json isDraft"*)
+    [ "${STUB_IS_DRAFT_FAIL:-0}" = 1 ] && { echo "gh: simulated draft status read failure" >&2; exit 1; }
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   *"--json state "*) printf '{"state":"%s"}\n' "${STUB_PR_STATE:-open}"; exit 0;;
   *"--json statusCheckRollup"*)
     [ "${STUB_CHECKS_FAIL:-0}" = 1 ] && { echo "gh: simulated checks read failure" >&2; exit 1; }
@@ -3402,6 +3405,72 @@ for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null &
 cp "$T/merge.sh.real-f14" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 ok "F14 after the direct merge the next rerun counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-f14' && ! grep -q 'released ENG-1' '$T/log/recover-f14' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 
+echo "--- DEV-805: a direct merge killed after spending a journaled clash record does not count the round twice"
+mkdir -p "$T/killstub"
+cat > "$T/killstub/gh" <<EOS
+#!/bin/bash
+case "\$*" in
+  *"--json statusCheckRollup"*)
+    if [ -f "\$KILL_PID_FILE" ]; then
+      _pid=\$(cat "\$KILL_PID_FILE" 2>/dev/null)
+      rm -f "\$KILL_PID_FILE"
+      if [ -n "\$_pid" ]; then kill -9 "\$_pid" 2>/dev/null; fi
+      exit 1
+    fi;;
+esac
+exec "$T/stub/gh" "\$@"
+EOS
+chmod +x "$T/killstub/gh"
+for dev805_stage in review merging; do
+  rm -rf "$SFT/state/claims/test-app/ENG-1/pending-updates"
+  hand_clash_claim
+  jq '.attempts=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+  cp "$SFT/bin/run.sh" "$T/run.sh.real-dev805"
+  cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+"$HOME/.orca/software-factory/bin/run.sh.real-dev805" "$@" || exit $?
+"$HOME/.orca/software-factory/bin/claimctl.sh" lock ENG-1
+exit 0
+EOS
+  mv "$T/run.sh.real-dev805" "$SFT/bin/run.sh.real-dev805"
+  chmod +x "$SFT/bin/run.sh"
+  rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+  "$SFT/bin/lock.sh" release "claim-test-app-ENG-1" >/dev/null 2>&1 || true
+  mv "$SFT/bin/run.sh.real-dev805" "$T/run.sh.real-dev805"; cp "$T/run.sh.real-dev805" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+  ok "DEV-805 $dev805_stage setup: busy claim lock after the clash review start journals the clash record" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && [ \$(grep -rl '\"lastFixRoundKind\":\"clash\"' '$SFT/state/claims/test-app/ENG-1/pending-updates' 2>/dev/null | wc -l | tr -d ' ') -ge 1 ] && jq -e '.stage==\"review\" and .attempts==1 and .clashRounds==1' '$F' >/dev/null"
+  post_review_verdict worker
+  if [ "$dev805_stage" = merging ]; then
+    "$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+  fi
+  ok "DEV-805 $dev805_stage setup: the clash record is in state.json and a journal file, attempts 1 and clashRounds 1" "jq -e '.lastFixRoundKind==\"clash\" and .attempts==1 and .clashRounds==1' '$F' >/dev/null && [ \$(grep -rl '\"lastFixRoundKind\":\"clash\"' '$SFT/state/claims/test-app/ENG-1/pending-updates' 2>/dev/null | wc -l | tr -d ' ') -ge 1 ]"
+  if [ "$dev805_stage" = merging ]; then expected_clash_after_kill=2; else expected_clash_after_kill=1; fi
+  reset_env
+  rm -f "$T/merge-kill.pid"
+  rc=$(KILL_PID_FILE="$T/merge-kill.pid" PATH="$T/killstub:$PATH" DRY_MERGE=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 bash -c 'echo $$ > "$KILL_PID_FILE"; exec "$@"' _ "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/merge-kill-dev805-$dev805_stage" 2>&1; echo $?)
+  ok "DEV-805 $dev805_stage direct merge is killed at the first check read after spending the journaled record" "[ $rc = 137 ]"
+  ok "DEV-805 $dev805_stage killed merge leaves the claim and PR locks held" "'$SFT/bin/lock.sh' show claim-test-app-ENG-1 >/dev/null 2>&1 && '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+  ok "DEV-805 $dev805_stage after the kill the record and journal are gone and only clashRounds moved as expected" "jq -e '.attempts==1 and .clashRounds==$expected_clash_after_kill and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null && ! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+  for _ld in "$SFT/state/locks/claim-test-app-ENG-1" "$SFT/state/locks/pr-test-app-5"; do
+    jq '.since="2020-01-01T00:00:00Z"' "$_ld/owner.json" > "$T/lock-owner.$$" && mv "$T/lock-owner.$$" "$_ld/owner.json"
+  done
+  cp "$SFT/bin/merge.sh" "$T/merge.sh.real-dev805"
+  cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+  chmod +x "$SFT/bin/merge.sh"
+  reset_env
+  STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-dev805-$dev805_stage" 2>&1; rrc=$?
+  for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+  cp "$T/merge.sh.real-dev805" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+  ok "DEV-805 $dev805_stage recover exits 0, restarts the merge and does not release the claim" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-dev805-$dev805_stage' && ! grep -q 'released ENG-1' '$T/log/recover-dev805-$dev805_stage' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
+  ok "DEV-805 $dev805_stage recover leaves the record and journal gone, counts the rerun in attempts and keeps clashRounds at $expected_clash_after_kill" "jq -e '.attempts==2 and .clashRounds==$expected_clash_after_kill and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null && ! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+  "$SFT/bin/lock.sh" release claim-test-app-ENG-1 >/dev/null 2>&1 || true
+done
+
 echo "--- DEV-757 review fix: hand-started clash start dry run and failed kind write"
 hand_clash_claim
 cp "$F" "$T/hand-clash-dry-before"
@@ -3983,5 +4052,26 @@ cp "$T/review-stage.real-retry" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/r
 jq '.limits.maxRemediationAttempts=2 | del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- draft during QA is skipped by remediate only when draftDuringQa is on"
+jq '.repositories["Test App"].draftDuringQa=false' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_IS_DRAFT=true STUB_UNRESOLVED_THREADS=1 run)
+ok "draft off: a draft PR still gets the normal fix worker as before" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start' '$STUB_LOG')\" = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim qa 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_IS_DRAFT=true STUB_UNRESOLVED_THREADS=1 run)
+ok "draft on: a claim at stage qa with a draft PR is skipped with no worker, attempt or blocker scan" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: draft pull request is still in QA' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^gh api graphql' '$STUB_LOG' && jq -e '.attempts==0 and .stage==\"qa\"' '$F' >/dev/null"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_IS_DRAFT=true STUB_UNRESOLVED_THREADS=1 run)
+ok "draft on: any draft pull request is skipped entirely without a repair or an attempt count" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: draft pull request is still in QA' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^gh api graphql' '$STUB_LOG' && jq -e '.attempts==0 and .stage==\"released\"' '$F' >/dev/null"
+claim qa 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_IS_DRAFT_FAIL=1 STUB_UNRESOLVED_THREADS=1 run)
+ok "unreadable draft status: remediate skips the claim with no worker, attempt or blocker scan" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: could not read whether the pull request is a draft' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^gh api graphql' '$STUB_LOG' && jq -e '.attempts==0 and .stage==\"qa\"' '$F' >/dev/null"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

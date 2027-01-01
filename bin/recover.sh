@@ -4,7 +4,9 @@
 #   (including the merge stages and fix) resolves it first: a live worker found in the claim's worktree is adopted
 #   under the stage the mark names, with no attempt charged and nothing reset or rerun; an unreadable Orca list
 #   starts nothing and changes nothing; no mark, or a worker gone with no trace, clears the mark and acts as below.
-#   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1
+#   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1, except a draft
+#     pull request in stage qa, which is relaunched like any other QA stage without counting an attempt, while
+#     its draft QA restarts count separately and release with needs-human at limits.maxRemediationAttempts
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
 #   stage fix : PR merged -> finish.sh; PR readable and open -> hand to bin/remediate.sh before any round limit
 #     is applied, whatever its mergeable state (bin/remediate.sh applies the limits; it decides the next step: restarts
@@ -25,7 +27,7 @@
 #   extra review round continuation retries at limits.maxRemediationAttempts : released with needs-human, naming retries and
 #     that limit, recording the owner ask fields the same way; extraReviewRounds counts only fix rounds really started
 #   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts, clashRounds,
-#     extraReviewRounds and extraReviewRetries reset to 0, the last fix round record cleared, resume as today
+#     draftQaRestarts, extraReviewRounds and extraReviewRetries reset to 0, the last fix round record cleared, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"
@@ -176,19 +178,34 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
     fi
     if [ "$ROUND_KIND" = review ]; then
       jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    elif [ "$DRAFT_QA" = 1 ]; then
+      jq '.draftQaRestarts=((.draftQaRestarts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     else
       jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     fi
-    log "$K" recover "stage $NS worker start result unknown$UNKNOWN_SHORT (attempt $((A+1))); leaving the claim active for the next sweep"
+    if [ "$DRAFT_QA" = 1 ]; then
+      DQ_RESTARTS=$(jq -r '.draftQaRestarts // 0' "$F" 2>/dev/null) || DQ_RESTARTS=0
+      ATTEMPT_LOG="no attempt counted for the draft; draft QA restart $DQ_RESTARTS of $(max_remediation_attempts)"
+    else
+      ATTEMPT_LOG="attempt $((A+1))"
+    fi
+    log "$K" recover "stage $NS worker start result unknown$UNKNOWN_SHORT ($ATTEMPT_LOG); leaving the claim active for the next sweep"
     echo "skip $K: stage $NS start result unknown ($UNKNOWN_DETAIL); leaving the claim active for the next sweep"
     return 0
   fi
   if [ "$ROUND_KIND" = review ]; then
     jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  elif [ "$DRAFT_QA" = 1 ]; then
+    jq '.draftQaRestarts=((.draftQaRestarts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   else
     jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   fi
-  log "$K" recover "resuming stage $NS (attempt $((A+1)))"
+  if [ "$DRAFT_QA" = 1 ]; then
+    DQ_RESTARTS=$(jq -r '.draftQaRestarts // 0' "$F" 2>/dev/null) || DQ_RESTARTS=0
+    log "$K" recover "resuming stage $NS (draft in QA, no attempt counted); draft QA restart $DQ_RESTARTS of $(max_remediation_attempts)"
+  else
+    log "$K" recover "resuming stage $NS (attempt $((A+1)))"
+  fi
   [ "$RC" = 0 ] && echo "resumed $K at $NS" || echo "resume of $K failed"
 }
 for K in $("$SF/bin/claimctl.sh" active); do
@@ -201,6 +218,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   MERGED_EXCEPTION=0
   STALE_REVIEW_IGNORED=0
   CHAIN_UNREADABLE=0
+  DRAFT_QA=0
+  DRAFT_QA_UNKNOWN=0
   CI_CLAIM_SNAPSHOT=""
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   if lead_handoff_waiting "$F"; then
@@ -243,10 +262,34 @@ for K in $("$SF/bin/claimctl.sh" active); do
     fi
     unlock_claim; continue
   fi
+  # A draft pull request open while QA runs is still QA work: remember whether this claim is one so
+  # the pending-CI exemption below never treats it as a merge-stage PR, and relaunch its dead QA
+  # worker without counting an attempt after the start mark probe. This read never skips the claim
+  # before that probe; an unreadable value is handled as unknown after the probe.
+  if [ "$STAGE" = "qa" ] && draft_during_qa; then
+    DQ_PR=$(claim_pr_number "$F")
+    if ! [[ "$DQ_PR" =~ ^[0-9]+$ ]]; then
+      DQ_LIST=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null); DQ_LRC=$?
+      if [ "$DQ_LRC" -ne 0 ] || { [ -n "$DQ_LIST" ] && ! printf '%s' "$DQ_LIST" | jq -e 'type=="array"' >/dev/null 2>&1; }; then
+        DRAFT_QA_UNKNOWN=1
+      else
+        DQ_PR=$(printf '%s\n' "$DQ_LIST" | jq -r 'if type=="array" then (.[0].number // empty) else empty end' 2>/dev/null) || DQ_PR=""
+      fi
+    fi
+    if [ "$DRAFT_QA_UNKNOWN" = 0 ] && [[ "$DQ_PR" =~ ^[0-9]+$ ]]; then
+      is_draft "$REPO_GH" "$DQ_PR"; DQ_RC=$?
+      case "$DQ_RC" in
+        0) DRAFT_QA=1;;
+        1) DRAFT_QA=0;;
+        *) DRAFT_QA_UNKNOWN=1;;
+      esac
+    fi
+  fi
   if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ]; then
+  # A draft in QA is never such a merge-stage wait.
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ] && [ "$DRAFT_QA" = 0 ] && [ "$DRAFT_QA_UNKNOWN" = 0 ]; then
     CPR=$(claim_pr_number "$F")
     if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
       CLRC=0
@@ -441,6 +484,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
       echo "skip $K: start in progress at stage $STAGE and Orca could not be read; starting nothing"
       unlock_claim; continue;;
   esac
+  if [ "$DRAFT_QA_UNKNOWN" = 1 ]; then
+    echo "skip $K: stage qa but could not read whether the pull request is a draft"
+    [ "$DRY" = 1 ] || log "$K" recover "stage qa and could not read whether the pull request is a draft, skipping"
+    READ_FAILED=1
+    unlock_claim; continue
+  fi
   # A claim at stage fix with a readable open pull request goes to bin/remediate.sh before any round limit is
   # applied, whatever its mergeable state: bin/remediate.sh applies the limits. The start mark probe above runs
   # first. A merged, closed, missing or unreadable pull request keeps the path below; the dry run prints the
@@ -565,8 +614,28 @@ for K in $("$SF/bin/claimctl.sh" active); do
       unlock_claim; continue
     fi
   fi
+  # A draft in QA is an idempotent check relaunch, not a repair round, so its attempts budget is not spent or
+  # capped; its own draft QA restart counter still stops a QA worker that dies on every start from looping and
+  # asks the owner at limits.maxRemediationAttempts.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$DRAFT_QA" = 1 ]; then
+    DRAFT_QA_MAX=$(max_remediation_attempts)
+    DRAFT_QA_USED=$(jq -r '.draftQaRestarts // 0' "$F" 2>/dev/null) || DRAFT_QA_USED=0
+    case "$DRAFT_QA_USED" in ''|*[!0-9]*) DRAFT_QA_USED=0;; esac
+    if [ "$DRAFT_QA_USED" -ge "$DRAFT_QA_MAX" ]; then
+      if [ $DRY = 1 ]; then
+        echo "WOULD release $K with needs-human: $DRAFT_QA_USED of $DRAFT_QA_MAX draft QA restarts used (limits.maxRemediationAttempts)"
+        unlock_claim
+      else
+        reset_claim "$K" "no live worker after $DRAFT_QA_USED of $DRAFT_QA_MAX draft QA restarts used (limits.maxRemediationAttempts)" needs-human limits.maxRemediationAttempts
+        unlock_claim
+        echo "released $K (needs-human)"
+      fi
+      continue
+    fi
+  fi
   ROUND_BUDGET_OK=1
-  if [ "$MERGED_EXCEPTION" = 0 ]; then
+  # A draft in QA is an idempotent check relaunch, not a repair round, so its attempts budget is not spent or capped.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$DRAFT_QA" != 1 ]; then
     if [ "$ROUND_KIND" = review ]; then
       # A finished extra review round always goes on to its review or merge step, also the last one of
       # the budget; continuation retries (lost review worker, merge rerun) have their own claim field
