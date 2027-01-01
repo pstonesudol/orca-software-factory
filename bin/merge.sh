@@ -217,7 +217,7 @@ wait_gates() { # [CONTEXT]
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
   local label st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
   local tr_poll="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
-  local st_eff=""
+  local st_eff="" nh=""
   WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
   # shellcheck disable=SC2034 # read by bin/test-rerun.sh
   TR_PRS_JSON="[$PR]"
@@ -259,6 +259,13 @@ wait_gates() { # [CONTEXT]
       total=$((total+1))
       tr_poll=""
       if [ -n "$head" ]; then tr_poll=$(test_rerun_poll "$K" "$R" "$head" ci 2>/dev/null) || tr_poll=""; fi
+      if [ "$gated" = 0 ] && [ -n "$tr_poll" ]; then
+        # The ungated wait drops rerun tracking for a moved head and goes on with the new head's checks.
+        nh=$(cr_view "$R" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || nh=""
+        if [ -n "$nh" ] && [ "$nh" != "$head" ]; then
+          head=$nh; tr_poll=""; active=0; last_queued=0
+        fi
+      fi
       s=$(req); rc=$?
       if [ $rc -ne 0 ]; then
         last_read_ok=0
