@@ -3614,7 +3614,7 @@ it_reset() { : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; rm -f "$STUB_WORKER
 it_wait_merge() {
   local i=0
   while [ "$i" -lt 400 ]; do
-    if grep -q 'NEEDS HUMAN: CI failed' "$SFT/logs/factory.jsonl" 2>/dev/null \
+    if grep -q 'NEEDS HUMAN: CI not green' "$SFT/logs/factory.jsonl" 2>/dev/null \
       && "$SFT/bin/claimctl.sh" lock ENG-1 >/dev/null 2>&1; then
       "$SFT/bin/claimctl.sh" unlock ENG-1 >/dev/null 2>&1
       ! "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1 && break
