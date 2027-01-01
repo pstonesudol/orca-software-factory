@@ -504,7 +504,7 @@ handback_check() { # KEY FILE DRY
   if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
     return 1
   fi
-  if jq '.attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0
+  if jq '.attempts=0 | .clashRounds=0 | .draftQaRestarts=0 | .extraReviewRounds=0 | .extraReviewRetries=0
       | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .factoryReleaseReason, .fixRounds, .rootCause)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
@@ -2674,6 +2674,21 @@ ensure_watch_label() {
 }
 # Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
 review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
+# Per-repository switch for opening a draft pull request when the developer stage finishes: GitHub only,
+# false unless repositories.<project>.draftDuringQa is the JSON boolean true.
+draft_during_qa() {
+  [ "$FORGE" = github ] && [ "$(repo_value '.draftDuringQa // false' 2>/dev/null)" = true ]
+}
+# Check whether the change request REPO NUMBER is a draft. Returns 0 when it is a draft, 1 when it is
+# not, and 2 when the value could not be read (after retries) or was not a boolean isDraft, so every
+# caller can stop on unknown instead of treating a failed forge read as a ready pull request.
+is_draft() { # REPO NUMBER
+  local out rc
+  out=$(retry cr_view "$1" "$2" isDraft 2>/dev/null); rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  printf '%s\n' "$out" | jq -e 'type == "object" and (.isDraft | type) == "boolean"' >/dev/null 2>&1 || return 2
+  printf '%s\n' "$out" | jq -e '.isDraft == true' >/dev/null 2>&1
+}
 # Optional pre-merge commit status gate: the context that must pass on the exact commit being merged (absent or empty
 # means no gate), the pull request label that starts that run (default ci: macos), and the total wait in minutes for the
 # status to pass (default 180, covering a one hour macOS queue plus the run). All are per repository, so a repository

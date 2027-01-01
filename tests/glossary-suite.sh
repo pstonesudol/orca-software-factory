@@ -67,6 +67,7 @@ repositories.<project>.mergeMode
 repositories.<project>.testCommands
 repositories.<project>.prTitleRule
 repositories.<project>.prScreenshots
+repositories.<project>.draftDuringQa
 repositories.<project>.allowBotMergeLocked
 repositories.<project>.reviewWait
 repositories.<project>.batch

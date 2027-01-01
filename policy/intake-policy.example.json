@@ -70,6 +70,7 @@
       "checksRe": "<CHECKS_RE>",
       "requiredCheckCount": 2,
       "allowBotMerge": false,
+      "draftDuringQa": false,
       "preMergeStatus": "",
       "preMergeStatusLabel": "ci: macos",
       "preMergeStatusWaitMinutes": 180,

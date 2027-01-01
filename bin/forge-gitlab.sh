@@ -892,7 +892,7 @@ forge_gitlab_whoami() { # REPO -> the signed-in username on that host
 }
 
 # ---- writes ----
-forge_gitlab_create() { # REPO BASE HEAD TITLE BODYFILE -> the new merge request's web_url
+forge_gitlab_create() { # REPO BASE HEAD TITLE BODYFILE [--draft] -> the new merge request's web_url (draft flag ignored)
   _gl_split "$1"
   local title body raw rc url
   title=$(_gl_safe_text "$4")
@@ -912,6 +912,11 @@ forge_gitlab_set_title_body() { # REPO NUM TITLE BODYFILE
   body=$(_gl_safe_text "$(cat "$4")")
   raw=$(_gl_api "projects/$GL_ENC/merge_requests/$num" PUT "$(jq -nc --arg ti "$title" --arg d "$body" '{title:$ti, description:$d}')"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not set the title and description of merge request $num on $GL_PROJECT: $raw" >&2; return 1; }
+}
+
+forge_gitlab_mark_ready() { # REPO NUM -> unsupported: GitLab keeps its existing merge request flow
+  echo "forge-gitlab: marking a merge request ready for review is not supported on GitLab (cr_mark_ready)" >&2
+  return "$FG_UNSUPPORTED"
 }
 
 forge_gitlab_comment() { # REPO NUM --body TEXT | --body-file FILE
