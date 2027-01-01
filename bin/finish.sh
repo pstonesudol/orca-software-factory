@@ -20,7 +20,9 @@ fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 S=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state); [ "$S" = "merged" ] || { echo "PR $PR is $S, not merged"; exit 1; }
 for _ in 1 2 3 4; do orca linear status set "$K" --to Done 2>&1 | grep -q -E "Set $K to Done" && break; sleep 5; done
-CUR=$(orca linear issue "$K" --json | jq -r .result.issue.state.name); [ "$CUR" = "Done" ] || { echo "Linear status is $CUR"; exit 1; }
+LINEAR_ISSUE=$(orca linear issue "$K" --json)
+CUR=$(printf '%s' "$LINEAR_ISSUE" | jq -r .result.issue.state.name); [ "$CUR" = "Done" ] || { echo "Linear status is $CUR"; exit 1; }
+ISSUE_TITLE=$(printf '%s' "$LINEAR_ISSUE" | jq -r 'if (.result.issue.title | type) == "string" then .result.issue.title else "" end' 2>/dev/null) || ISSUE_TITLE=""
 retry orca linear comment add "$K" --body "Merged: $(change_request_url "$PR") (squash, CI green, reviewer approved). Authored by AI" >/dev/null
 "$SF/bin/claimctl.sh" release "$K" "done"
 if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
@@ -262,5 +264,33 @@ if [ "$KEEP" = 0 ] && [ "$BRANCH_UNSAFE" = 0 ] && [ -z "$IDENTITY_HOLD" ]; then
   fi
   [ -z "$FAILED" ] && REMOVED="$REMOVED; branch removed"
 fi
-log "$K" finish "PR $PR merged; Linear Done; claim released; $REMOVED" "$(jq -nc --arg p "$PR" '{event:"merged",pr:($p|tonumber? // $p)}')"
+# Record the shipped facts once on the merged line. One best-effort forge read, never retried and never delaying the
+# finish: a failed or malformed read logs nulls, and if building the richer object itself fails, fall back to the
+# original {event, pr} object so usage reports still see the merge.
+FACTS=$(cr_view "$REPO_GH" "$PR" url,mergedAt,additions,deletions 2>/dev/null) || FACTS=""
+FACTS_JSON=$(printf '%s' "${FACTS:-null}" | jq -c 'if type == "object" then . else {} end' 2>/dev/null) || FACTS_JSON='{}'
+BASE_EVENT=$(jq -nc --arg p "$PR" '{event:"merged",pr:($p|tonumber? // $p)}')
+MERGED_EVENT=""
+if [ -n "$FACTS_JSON" ]; then
+  MERGED_EVENT=$(printf '%s' "$FACTS_JSON" | jq -c --arg p "$PR" --arg title "$ISSUE_TITLE" --arg repo "$PROJECT_SLUG" '
+    def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+    def count: if (type == "number") and . == floor and . >= 0 then . else null end;
+    def plain_https: if (type == "string") and test("^https://[^[:space:]]+$") then . else null end;
+    def strip_frac: if type == "string" then sub("\\.[0-9]+(?=Z$)"; "") else "" end;
+    (.url | plain_https) as $url
+    | (.mergedAt | strip_frac) as $ma
+    | (.additions | count) as $add
+    | (.deletions | count) as $del
+    | { event: "merged",
+        pr: ($p | tonumber? // $p),
+        title: ($title | if length > 0 then . else null end),
+        repository: ($repo | if length > 0 then . else null end),
+        url: $url,
+        mergedAt: (if ($ma | test(TS)) then $ma else null end),
+        additions: (if $add != null and $del != null then $add else null end),
+        deletions: (if $add != null and $del != null then $del else null end) }
+  ' 2>/dev/null) || MERGED_EVENT=""
+fi
+[ -n "$MERGED_EVENT" ] || MERGED_EVENT="$BASE_EVENT"
+log "$K" finish "PR $PR merged; Linear Done; claim released; $REMOVED" "$MERGED_EVENT"
 echo "$K done"
