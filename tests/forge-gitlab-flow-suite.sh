@@ -131,7 +131,13 @@ env PROJECT_NAME="Widgets" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=w 
 SF="$HOME/.orca/software-factory"
 jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets",preMergeStatus:"tests macOS"}) | .merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 mkdir -p "$SF/state/claims/widgets/ENG-9"; echo '{"issue":"ENG-9","stage":"review","reviewApproved":false}' > "$SF/state/claims/widgets/ENG-9/state.json"
-mkdir -p "$HOME/orca/workspaces/widgets/eng-9-test"
+git init -q --bare -b main "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
+git -C "$T/co" push -q -u origin main
+git -C "$T/co" branch factory/ENG-9 main
+mkdir -p "$HOME/orca/workspaces/widgets"
+git -C "$T/co" worktree add -q "$HOME/orca/workspaces/widgets/eng-9-test" factory/ENG-9
 
 echo "--- open: bin/pr.sh creates the merge request through the API (POST .../merge_requests), not gh"
 : > "$STUB_LOG"
