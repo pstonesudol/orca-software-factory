@@ -81,11 +81,11 @@ _tr_write_sha_single() { # KEY SHA SHA_OBJECT
 
 # _tr_parse_log: reads a raw job log on stdin and prints {suites:[...],tests:[...],readable:bool}.
 _tr_parse_log() {
-  jq -R -s '
-    gsub("\u001b\\[[0-9;?]*[A-Za-z]"; "")
-    | gsub("[\\u0000-\\u0008\\u000b-\\u001f\\u007f]"; "")
-    | split("\n")
-    | map(sub("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?[ \t]*"; "") | sub("[ \t]+$"; ""))
+  sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' \
+    | tr -d '\000-\010\013-\037\177' \
+    | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?[[:space:]]*//; s/[[:space:]]+$//' \
+    | jq -R -s '
+    split("\n")
     | {
         suites: [ .[] | (try capture("^FAILED:[ \t]+(?<s>[^ \t]+)") catch null) | select(. != null) | .s ],
         tests: [ .[] | select((startswith("FAILED:")) | not)
@@ -200,8 +200,9 @@ _tr_log_request() { # KEYS SHA RUN_ID CHECKS
 #   inflight | passed | failed | readerr
 # The entry may be updated on the claim (stopping -> requested, result pass/fail). Prints the possibly updated entry
 # on line 2 for the caller.
-test_rerun_follow_one() { # KEY REPO SHA CHECK ENTRY
-  local key=$1 repo=$2 sha=$3 chk=$4 entry=$5
+test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
+  local keys=$1 repo=$2 sha=$3 chk=$4 entry=$5
+  local key=${keys%% *}
   local phase attempt run_id detail rc b status conclusion head r2 post_rc jobs newentry allow
   phase=$(printf '%s' "$entry" | jq -r '.phase // ""')
   attempt=$(printf '%s' "$entry" | jq -r '.attempt // 0')
@@ -228,7 +229,7 @@ test_rerun_follow_one() { # KEY REPO SHA CHECK ENTRY
     jobs=$(_tr_collect_jobs "$repo" "$run_id" "$allow") || jobs=$(printf '%s' "$entry" | jq -c '.jobs // []')
     newentry=$(printf '%s' "$entry" | jq -c --argjson j "$jobs" '.jobs=$j | .phase="requested"')
     _tr_set_entry "$key" "$sha" "$chk" "$newentry" || true
-    _tr_log_request "$key" "$sha" "$run_id" "$chk"
+    _tr_log_request "$keys" "$sha" "$run_id" "$chk"
     cr_rerun_failed "$repo" "$run_id" >/dev/null 2>&1; post_rc=$?
     if [ $post_rc -ne 0 ]; then
       detail=$(cr_run_detail "$repo" "$run_id" 2>/dev/null) || detail=""
@@ -254,17 +255,16 @@ test_rerun_follow_one() { # KEY REPO SHA CHECK ENTRY
     printf 'readerr\n%s\n' "$entry"; return 0
   fi
   if ! [[ "$b" =~ ^[0-9]+$ ]] || [ "$b" -le "${attempt:-0}" ]; then
-    _tr_set_result "$key" "$sha" "$chk" "$entry" fail >/dev/null 2>&1 || true
-    log "$key" merge "test rerun request was not accepted: $chk on ${sha:0:12}: run $run_id" '{"event":"test_rerun_request_failed"}'
-    newentry=$(printf '%s' "$entry" | jq -c '.result="fail"')
-    printf 'failed\n%s\n' "$newentry"; return 0
+    # The POST was accepted (a failed POST already followed today's path when it was sent); GitHub may report the
+    # old attempt for a moment, so the rerun is still in flight and the POST is never sent again.
+    printf 'inflight\n%s\n' "$entry"; return 0
   fi
   if [ "$status" != completed ]; then
     printf 'inflight\n%s\n' "$entry"; return 0
   fi
   if [ "$conclusion" = success ]; then
     newentry=$(printf '%s' "$entry" | jq -c '.result="pass"')
-    _tr_log_pass "$key" "$sha" "$chk" "$newentry"
+    _tr_log_pass "$keys" "$sha" "$chk" "$newentry"
     printf 'passed\n%s\n' "$newentry"; return 0
   fi
   newentry=$(printf '%s' "$entry" | jq -c '.result="fail"')
@@ -294,7 +294,7 @@ test_rerun_poll() { # KEYS REPO SHA [SIDE]
     [ -n "$chk" ] || continue
     entry=$(printf '%s' "$st" | jq -c --arg s "$sha" --arg c "$chk" '.[$s][$c] // empty') || continue
     [ -n "$entry" ] || continue
-    out=$(test_rerun_follow_one "$first" "$repo" "$sha" "$chk" "$entry")
+    out=$(test_rerun_follow_one "$keys" "$repo" "$sha" "$chk" "$entry")
     state=${out%%$'\n'*}
     newentry=${out#*$'\n'}
     # Propagate the updated entry to every key (single key is a no-op rewrite of the same value).
@@ -559,14 +559,43 @@ test_rerun_stop_check() { # KEYS REPO SHA SIDE CHECKS_LINES [CTX]
       printf 'none\n'; return 0
     fi
   done <<< "$unfinished"
-  local runs rid rid2 common="" url
+  local runs rid rid2 common="" url missing="" cand="" nr nrid nstatus njobs njn njst okrun
   runs=$(_tr_runs_for_sha "$repo" "$sha") || { printf 'none\n'; return 0; }
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    rid2=$(_tr_find_run_for_check "$runs" "$repo" "$name") || { printf 'none\n'; return 0; }
-    if [ -z "$common" ]; then common=$rid2
-    elif [ "$common" != "$rid2" ]; then printf 'none\n'; return 0; fi
+    if rid2=$(_tr_find_run_for_check "$runs" "$repo" "$name"); then
+      if [ -z "$common" ]; then common=$rid2
+      elif [ "$common" != "$rid2" ]; then printf 'none\n'; return 0; fi
+    else
+      missing="${missing}${missing:+
+}$name"
+    fi
   done <<< "$unfinished"
+  if [ -n "$missing" ]; then
+    # A required check whose job has not been listed yet (tests appears only after the suites end) still belongs to
+    # the one live test-only run on this sha. Accept a unique live run whose jobs are all test groups.
+    nr=$(printf '%s' "$runs" | jq 'length' 2>/dev/null) || { printf 'none\n'; return 0; }
+    local pi=0
+    while [ "$pi" -lt "$nr" ]; do
+      nrid=$(printf '%s' "$runs" | jq -r ".[$pi].id // empty" 2>/dev/null) || { pi=$((pi+1)); continue; }
+      pi=$((pi+1))
+      [ -n "$nrid" ] || continue
+      nstatus=$(cr_run_detail "$repo" "$nrid" 2>/dev/null | jq -r '.status // ""' 2>/dev/null) || continue
+      [ "$nstatus" != completed ] || continue
+      njobs=$(cr_run_jobs "$repo" "$nrid" 2>/dev/null) || continue
+      okrun=1
+      while IFS=$'\t' read -r njn njst; do
+        [ -n "$njn" ] || continue
+        case "$njst" in success|skipped|neutral) ;; *) is_test_check "$njn" || { okrun=0; break; };; esac
+      done < <(printf '%s' "$njobs" | jq -r '.[] | [.name, (.conclusion // "")] | @tsv' 2>/dev/null)
+      [ "$okrun" = 1 ] || continue
+      if [ -z "$cand" ]; then cand=$nrid
+      elif [ "$cand" != "$nrid" ]; then cand="" ; break; fi
+    done
+    [ -n "$cand" ] || { printf 'none\n'; return 0; }
+    if [ -z "$common" ]; then common=$cand
+    elif [ "$common" != "$cand" ]; then printf 'none\n'; return 0; fi
+  fi
   [ -n "$common" ] || { printf 'none\n'; return 0; }
   local detail attempt status head jobs jn jst
   detail=$(cr_run_detail "$repo" "$common" 2>/dev/null) || { printf 'none\n'; return 0; }

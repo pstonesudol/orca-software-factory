@@ -835,6 +835,12 @@ apply_batch_poll() { # LINES POLL
             newlines="${newlines:+$newlines$'\n'}pending"$'\t'"$chk"
           fi
         fi;;
+      failed)
+        if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
+          newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="fail"} {print}')
+        else
+          newlines="${newlines:+$newlines$'\n'}fail"$'\t'"$chk"
+        fi;;
     esac
   done <<< "$poll"
   printf '%s\n' "$newlines"
@@ -888,7 +894,7 @@ wait_batch_gates() {
         s=$(printf '%s' "$out" | checks_by_name)
         if [ -n "$tr_poll" ]; then s=$(apply_batch_poll "$s" "$tr_poll"); fi
         if [ -n "$tr_poll" ] && printf '%s\n' "$tr_poll" | grep -q $'^readerr\t'; then
-          active=$((active+1)); last_queued=0; lasterr="could not read the test rerun run"
+          lasterr="could not read the test rerun run"
         fi
         if printf '%s\n' "$s" | grep -q $'^fail\t'; then
           names=$(printf '%s\n' "$s" | awk -F'\t' '$1=="fail"{print $2}')
@@ -961,6 +967,9 @@ wait_batch_gates() {
       st=$(printf '%s\n' "$detail" | sed -n '1p')
       url=$(printf '%s\n' "$detail" | sed -n '2p')
       st_eff=$st
+      if [ "$pm_state" = failed ]; then
+        st_eff=fail
+      else
       case "$st" in
         pass)
           [ "$pm_state" = inflight ] && st_eff=pending;;
@@ -976,6 +985,7 @@ wait_batch_gates() {
         pending) [ -n "$pm_state" ] && st_eff=pending;;
         none) case "$pm_state" in inflight|passed) st_eff=pending;; esac;;
       esac
+      fi
       case "$st_eff" in
         pass)
           BATCH_PM_DONE=1; mac_done=1

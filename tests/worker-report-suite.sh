@@ -345,4 +345,27 @@ NOCOST=$(FACTORY_LOG="$T/empty.jsonl" "$T/nocostbin/worker-report.sh" 2>&1); rc=
 ok "a usage document without cost prints estimated cost not reported" "[ $rc = 0 ] && printf '%s\n' \"\$NOCOST\" | grep -q '^estimated cost: not reported\$'"
 
 
+echo "--- DEV-857: test reruns passed on the second try in text and JSON"
+TRL="$T/test-reruns.jsonl"
+{
+  echo '{"time":"'$NOW'","issue":"ENG-30","stage":"merge","result":"test rerun passed: tests on abc123","event":"test_rerun_pass","check":"tests","commit":"abcdef1234567890","prs":[30],"jobs":[{"name":"tests","suites":["tests/a-suite.sh"],"tests":["a test"],"readable":true}]}'
+  echo '{"time":"'$NOW'","issue":"DEV-31","stage":"merge","result":"test rerun passed: tests macOS on def456","event":"test_rerun_pass","check":"tests macOS","commit":"def4567890abcdef","prs":[31],"jobs":[{"name":"macOS suites 2","suites":[],"tests":[],"readable":false}]}'
+  echo '{"time":"'$NOW'","issue":null,"stage":"merge","result":"test rerun passed: tests on batch","event":"test_rerun_pass","check":"tests","commit":"aabbccddeeff0011","issues":["DEV-32","DEV-33"],"prs":[32,33],"jobs":[{"name":"tests","suites":["tests/b-suite.sh"],"tests":["batch test"],"readable":true}]}'
+  echo '{"time":"'$NOW'","event":"test_rerun_pass","commit":"missingcheck"}'
+  echo '{"time":"'$OLD'","issue":"DEV-34","stage":"merge","event":"test_rerun_pass","check":"tests","commit":"oldoldoldold","prs":[34],"jobs":[]}'
+} > "$TRL"
+# shellcheck disable=SC2034 # TRJ is read inside eval
+TRJ=$(FACTORY_LOG="$TRL" FACTORY_USAGE_CLAUDE_DIR="$T/no-claude" FACTORY_USAGE_OPENCODE_DB="$T/no-opencode.db" "$D/bin/worker-report.sh" --json)
+ok "json lists each rerun pass once and ignores malformed and outside-window events" "echo '$TRJ' | jq -e '.test_reruns.total==3 and (.test_reruns.passes|length)==3 and .test_reruns.passes[0].check==\"tests\" and .test_reruns.passes[0].commit==\"abcdef1234567890\" and .test_reruns.passes[0].prs==[30] and .test_reruns.passes[0].issues==[\"ENG-30\"] and .test_reruns.passes[0].jobs[0].suites==[\"tests/a-suite.sh\"] and .test_reruns.passes[1].jobs[0].readable==false and .test_reruns.passes[2].issues==[\"DEV-32\",\"DEV-33\"] and .test_reruns.passes[2].prs==[32,33]' >/dev/null"
+# shellcheck disable=SC2034 # TRT is read inside eval
+TRT=$(FACTORY_LOG="$TRL" FACTORY_USAGE_CLAUDE_DIR="$T/no-claude" FACTORY_USAGE_OPENCODE_DB="$T/no-opencode.db" "$D/bin/worker-report.sh")
+ok "text lists the count and each pass with suite and test names" "printf '%s\n' \"\$TRT\" | grep -q '^tests passed on the second try: 3\$' && printf '%s\n' \"\$TRT\" | grep -q 'tests on abcdef123456: tests: suites tests/a-suite.sh; tests a test'"
+ok "unreadable names and batch issues appear in text" "printf '%s\n' \"\$TRT\" | grep -q 'tests macOS on def4567890ab: macOS suites 2: suite and test names were not readable' && printf '%s\n' \"\$TRT\" | grep -q 'DEV-32,DEV-33 PR 32,33 tests on aabbccddeeff: tests: suites tests/b-suite.sh; tests batch test'"
+# shellcheck disable=SC2034 # NONEJ is read inside eval
+NONEJ=$(FACTORY_LOG="$T/empty.jsonl" FACTORY_USAGE_CLAUDE_DIR="$T/no-claude" FACTORY_USAGE_OPENCODE_DB="$T/no-opencode.db" "$D/bin/worker-report.sh" --json)
+ok "json shows zero rerun passes when there are none" "echo '$NONEJ' | jq -e '.test_reruns.total==0 and .test_reruns.passes==[]' >/dev/null"
+# shellcheck disable=SC2034 # NONET is read inside eval
+NONET=$(FACTORY_LOG="$T/empty.jsonl" FACTORY_USAGE_CLAUDE_DIR="$T/no-claude" FACTORY_USAGE_OPENCODE_DB="$T/no-opencode.db" "$D/bin/worker-report.sh")
+ok "text still shows the rerun line with 0" "printf '%s\n' \"\$NONET\" | grep -q '^tests passed on the second try: 0\$'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

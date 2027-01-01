@@ -487,6 +487,13 @@ ok "cr_run_state exits FG_UNSUPPORTED with a clear stderr message on GitLab and 
 rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_cancel_run $REPO 4242" 2>"$T/err") || rc=$?
 ok "cr_cancel_run exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
 
+echo "--- DEV-857: commit runs, run detail, run jobs, job log and failed jobs rerun are unsupported on GitLab"
+for spec in 'cr_commit_runs REPO abc123|reading workflow runs for a commit' 'cr_run_detail REPO 4242|reading a workflow run' 'cr_run_jobs REPO 4242|reading workflow run jobs' 'cr_job_log REPO 9001|reading a job log' 'cr_rerun_failed REPO 4242|rerunning failed jobs'; do
+  cmd=${spec%%|*}; msg=${spec##*|}
+  rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; $cmd" 2>"$T/err") || rc=$?
+  ok "$cmd exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q '$msg' '$T/err'"
+done
+
 echo "--- cr_label_list, cr_repo_info (permission from access_level), cr_auth_check, cr_whoami (per host)"
 OUT=$(run "cr_label_list $REPO")
 ok "cr_label_list returns label names" "[ \"\$OUT\" = bug ]"
