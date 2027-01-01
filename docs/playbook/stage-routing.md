@@ -64,7 +64,9 @@ Paths and rule text travel as data through the request body file and the list fi
 ## Stage routing: short review scope (DEV-866)
 Both routes call `bin/review-scope.sh decide <ISSUE> <PR> <HEAD>` before building the review request and restore the prior review scope fields when the request fails to start.
 A short review request reviews `git diff <approved-head>..<HEAD>` and the code it touches, and a base merge only range says it holds only a clean merge with no own changed lines and asks the reviewer to check the touched code against the new base.
-Every reviewer reply carries a `SCOPE:` line naming SHORT with the approved base, FULL, or NEEDS-FULL, and a reply whose SCOPE line is missing or mismatched is rejected.
+Every reviewer reply carries a `SCOPE:` line naming SHORT with the approved base, FULL, or NEEDS-FULL.
+A reply whose SCOPE line does not match the requested scope is rejected.
+A reply with no SCOPE line is accepted as a full review only on a claim that has no scope fields, such as a request made before this upgrade.
 A short verdict in the trial is held with no comment and no round until the companion full review arrives, and one combined comment with both verdicts is posted when it does.
 Both review routes return SHORT-HELD (exit 8) and the Factory Lead starts the companion full review of the same head.
 A short verdict after the trial posts one comment with mode short, while a short verdict while stopped or reported NEEDS-FULL is discarded with SHORT-DISCARDED (exit 9), posts nothing and requires a full review of the same head.

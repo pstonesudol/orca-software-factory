@@ -155,6 +155,7 @@ The short review applies only below `review.shortReview.maxChangedLines` changed
 Open minor findings do not stop a short review and are listed in the short review request for context.
 Workflows, permission changes, secrets, migrations, unclassified or unreadable files, rewritten history, a mixed fix and base merge range, or the state file being stopped or unreadable fall back to a full review.
 Both review routes carry the scope line, and a reply whose SCOPE line does not match the requested scope is rejected.
+A reply with no SCOPE line is accepted as a full review only on a claim with no scope fields.
 The first `review.shortReview.trialCount` short reviews factory wide are held until a companion full review completes, then one comment and one round carry the effective verdict and both verdicts.
 A short reply that returns SHORT-HELD (exit 8) means the Factory Lead starts the companion full review of the same head with `bin/run.sh <ISSUE> review <model>` on the worker route or `bin/review-stage.sh start <ISSUE> <PR>` on the bot route.
 A short reply that returns SHORT-DISCARDED (exit 9) means the Factory Lead starts a full review of the same head and never posts the discarded verdict.
