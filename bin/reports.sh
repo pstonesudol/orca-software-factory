@@ -476,11 +476,11 @@ if [ "$SLOW_MS" -gt 0 ]; then
 fi
 if [ -z "$SLOW_JSON" ]; then
   if [ "$RUNNING" = 1 ]; then RUN_JSON=true; else RUN_JSON=false; fi
-  SLOW_JSON=$(printf '{"refresh":{"running":%s,"startedAt":null,"finishedAt":null,"trigger":null,"outcome":null},"slowReports":"unavailable","history":{"factory":[],"repositories":[]}}' "$RUN_JSON")
+  SLOW_JSON=$(printf '{"refresh":{"running":%s,"startedAt":null,"finishedAt":null,"trigger":null,"outcome":null},"slowReports":"unavailable","history":"unavailable"}' "$RUN_JSON")
 fi
 
-START_SECS=$(date +%s 2>/dev/null)
-case "${START_SECS:-}" in ''|*[!0-9]*) START_SECS=0;; esac
+START_MS=$(now_ms)
+case "${START_MS:-}" in ''|*[!0-9]*) START_MS=0;; esac
 WORKER_SCRIPT="$DIR/worker-report.sh"
 SCORE_SCRIPT="$DIR/score-summary.sh"
 

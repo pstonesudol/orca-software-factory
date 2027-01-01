@@ -826,6 +826,18 @@ printf '{"not":"history"}\n' > "$GOOD/state/reports/history.json"
 run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
 ok "a wrong-shaped history file gives history unavailable" "jq -e '.history == \"unavailable\" and .slowReports.tokens.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
 cp "$T/good-history-before.json" "$GOOD/state/reports/history.json"
+mkdir -p "$T/slowjq"
+REAL_JQ=$(command -v jq)
+cat > "$T/slowjq/jq" <<EOF
+#!/bin/bash
+case " \$* " in *" --rawfile state_raw "*) sleep 3;; esac
+exec "$REAL_JQ" "\$@"
+EOF
+chmod +x "$T/slowjq/jq"
+PATH="$T/slowjq:$PATH" FACTORY_SF="$GOOD" FACTORY_LOG="$GOOD_LOG" FACTORY_SCORES="$GOOD_SCORES" \
+  "$REPORTS" show --json --days 7 > "$T/out.json" 2> "$T/err"
+RC=$?
+ok "a timed out stored state read gives unavailable slow reports and history" "jq -e '.slowReports == \"unavailable\" and .history == \"unavailable\" and .reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ] && [ ! -s '$T/err' ]"
 
 echo "--- 7c. history query cost with 400 days and seven repositories"
 H400="$T/history400"
