@@ -269,6 +269,33 @@ run_keep_comments() { : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; rm -f "$ST
 f17_rounds() { # FINDINGS_JSON_ARRAY ROUNDS_JSON_ARRAY -> the reviewRounds object
   jq -nc --argjson f "$1" --argjson r "$2" '{pr:5,stop:false,ownerQuestionAt:null,findings:$f,rounds:$r}'
 }
+mkdir -p "$T/recstub"
+cat > "$T/recstub/gh" <<'EOS'
+#!/bin/bash
+echo "recgh $*" >> "$STUB_LOG"
+case "$*" in
+  "auth status") echo "Logged in"; exit 0;;
+  "pr list "*) printf '[{"number":5,"state":"open","title":"fix: recover","headSha":"deadbeef"}]\n'; exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/recstub/orca" <<'EOS'
+#!/bin/bash
+echo "recorca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Fix the thing that needs fixing","labels":[],"state":{"name":"In Progress"}}}}';;
+  "orchestration worker-show")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    echo '{"ok":true,"result":{"stage":"settled"}}';;
+  "orchestration worker-list")
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    if [ "${STUB_WORKER_LIST_RAW+set}" = set ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n';;
+esac
+exit 0
+EOS
+chmod +x "$T/recstub/gh" "$T/recstub/orca"
 F17_FINDING_ANSWERED=$(jq -nc '{id:"F1",blocking:true,text:"f one",note:null,whyMissed:null,firstRound:1,lastRound:1,status:"open",answer:"not fixed - out of scope",rounds:[1]}')
 F17_ROUND_1=$(jq -nc '{round:1,verdict:"CHANGES_REQUESTED",head:"def456",at:"2020-01-01T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F1"]}')
 F17_UNANSWERED=$(jq -nc '{id:"F1",blocking:true,text:"f one",note:null,whyMissed:null,firstRound:1,lastRound:1,status:"open",answer:null,rounds:[1]}')
