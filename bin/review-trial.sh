@@ -1073,7 +1073,7 @@ count_cmd() {
 record_off_cycle_cmd() {
   local key=$1 pr=$2 f locked=0 st effective latest_head was_stopped=0
   local off_found=0 off_mark='{}' hashes=() texts=() h miss_report miss_delivery notify_stop=0
-  local scopes_json scope_count new journaled_head
+  local scopes_json scope_count new
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || exit 0
   drain_journal_best_effort >/dev/null 2>&1 || true
