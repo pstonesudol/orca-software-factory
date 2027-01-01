@@ -92,7 +92,8 @@ scope_check() { # REPLY_FILE CH  -> sets CHECK_KIND (short|companion|full|needs-
   raw=$(sed -n -E 's/^SCOPE:[[:space:]]*(.*)$/\1/p' "$reply" | head -1 | sed -E 's/[[:space:]]+$//')
   CHECK_SCOPE_RAW=$raw
   if [ -z "$mode" ] && [ -z "$scopeh" ]; then
-    if [ -n "$raw" ] && [ "$raw" != "FULL" ]; then
+    if [ -z "$raw" ]; then CHECK_ERROR="missing SCOPE line"; return 1; fi
+    if [ "$raw" != "FULL" ]; then
       CHECK_ERROR="SCOPE line does not match the requested full scope"; return 1
     fi
     CHECK_KIND=full; CHECK_BASE=""; return 0

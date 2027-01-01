@@ -200,7 +200,8 @@ hold_cmd() {
     cat "$findings"
   } > "$vfile.tmp.$$" && mv "$vfile.tmp.$$" "$vfile" || exit 2
   jq --arg h "$head" --arg b "$base" --arg v "$verdict" --arg ff "$vfile" --arg now "$now" '
-    .shortReviewPending = {head:$h, shortBase:$b, verdict:$v, findingsFile:$ff, at:$now}
+    .reviewApproved = false | del(.reviewPostedHead, .reviewPostedAt)
+    | .shortReviewPending = {head:$h, shortBase:$b, verdict:$v, findingsFile:$ff, at:$now}
   ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || exit 2
   echo "SHORT-HELD: short $verdict verdict for head ${head:0:7} held without posting (PR $pr)"
   echo "Next step: start the companion full review of the same head (bin/run.sh $key review or bin/review-stage.sh start $key $pr)."
@@ -219,6 +220,7 @@ discard_cmd() {
   if [ -f "$f" ]; then
     jq --arg h "$head" --arg r "$reason" --arg now "$now" '
       .reviewMode="full" | .reviewScopeHead=$h | del(.reviewShortBase, .shortReviewPending)
+      | .reviewApproved = false | del(.reviewPostedHead, .reviewPostedAt)
       | (if ($r == "scope-needs-full" or $r == "needs-full") then .reviewNeedsFullHead=$h else . end)
     ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || exit 2
   fi
