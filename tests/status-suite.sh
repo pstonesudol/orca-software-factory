@@ -936,11 +936,11 @@ for spec in \
     '{issue: $key, repo: "acme/test-app", stage: $st, stageStartedAt: $t, dispatchId: $d} + $extra' \
     > "$FX/state/claims/test-app/$key/state.json"
 done
-mkdir -p "$FX/state/claims/test-app/ENG-603" "$FX/state/claims/test-app/ENG-604" "$FX/state/claims/test-app/ENG-610"
+mkdir -p "$FX/state/claims/test-app/ENG-603" "$FX/state/claims/test-app/ENG-604" "$FX/state/claims/test-app/ENG-619"
 ROUTE_OLD=$(hago_s 20)
 jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 20)" '{issue: "ENG-603", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route"}' > "$FX/state/claims/test-app/ENG-603/state.json"
 jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 200)" '{issue: "ENG-604", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-old"}' > "$FX/state/claims/test-app/ENG-604/state.json"
-jq -nc --arg t "$(hago_s 3600)" --arg r "$ROUTE_OLD" '{issue: "ENG-610", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route-old"}' > "$FX/state/claims/test-app/ENG-610/state.json"
+jq -nc --arg t "$(hago_s 3600)" --arg r "$ROUTE_OLD" '{issue: "ENG-619", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route-old"}' > "$FX/state/claims/test-app/ENG-619/state.json"
 ROUTE_OLD_TIMEOUT=$(epoch_to_iso $(( $(iso_epoch "$ROUTE_OLD") + 45 * 60 )))
 COMPLETED_MS=$(jq -rn --arg t "$(hago_s 20)" '$t | sub("Z$"; ".123Z")')
 FUTURE_60=$(epoch_to_iso $((HG_NOW + 60)))
@@ -990,7 +990,7 @@ check_shape "handover window" "$T/log/out"
 okj "recent stage change with settled worker gives working and handover reason" '.claims | any(.[]; .issue == "ENG-601" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
 okj "old stage with worker completed 20 seconds ago (milliseconds) gives working and handover reason" '.claims | any(.[]; .issue == "ENG-602" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
 okj "old stage with recent reviewRouteAt on worker-fallback gives working and handover reason" '.claims | any(.[]; .issue == "ENG-603" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
-okj "old stage with recent reviewRouteAt gives working and a fresh stage deadline" '.claims | any(.[]; .issue == "ENG-610" and .status == "working" and .statusReason == "handing over to the next worker" and .lastProgressAt == "'"$ROUTE_OLD"'" and .timeoutAt == "'"$ROUTE_OLD_TIMEOUT"'")' "$T/log/out"
+okj "old stage with recent reviewRouteAt gives working and a fresh stage deadline" '.claims | any(.[]; .issue == "ENG-619" and .status == "working" and .statusReason == "handing over to the next worker" and .lastProgressAt == "'"$ROUTE_OLD"'" and .timeoutAt == "'"$ROUTE_OLD_TIMEOUT"'")' "$T/log/out"
 okj "all three change times older than 120 seconds gives stuck" '.claims | any(.[]; .issue == "ENG-604" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "recent handover past the stage time limit gives stuck at once" '.claims | any(.[]; .issue == "ENG-605" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "recent heartbeatAt alone with an old stage gives stuck" '.claims | any(.[]; .issue == "ENG-606" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
