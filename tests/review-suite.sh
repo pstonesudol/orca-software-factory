@@ -32,6 +32,9 @@ case "$*" in
   api\ repos/acme/test-app/compare/*\ --jq\ .merge_base_commit.sha)
     [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge base failure" >&2; exit 1; }
     echo "${STUB_MERGE_BASE_SHA:-basetip000}"; exit 0;;
+  *"--json isDraft"*)
+    [ "${STUB_IS_DRAFT_FAIL:-0}" = 1 ] && { echo "gh: simulated draft status read failure" >&2; exit 1; }
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   "pr view"*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
 esac
@@ -1119,5 +1122,25 @@ ok "incomplete FILE list on a short review exits 7 and leaves the short scope in
 : > "$STUB_LOG"
 rc=0; out=$(STUB_PR_HEAD="$H94" "$SFT/bin/review-stage.sh" worker-finish ENG-94 12 "$T/reply94" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
 ok "retry after the incomplete short reply is still a short review" "[ $rc = 0 ] && grep -q 'mode=short -->' '$SFT/tmp/review-comment-ENG-94-12.md' && jq -e '.reviewRounds.rounds[-1].mode==\"short\"' '$SFT/state/claims/test-app/ENG-94/state.json' >/dev/null"
+echo "--- review-stage.sh start refuses a draft pull request only when draftDuringQa is on"
+fresh_claim ENG-64
+: > "$STUB_LOG"
+rc=0; STUB_IS_DRAFT=true "$SFT/bin/review-stage.sh" start ENG-64 42 > "$T/log/r64-off" 2>&1 || rc=$?
+ok "draft off: start proceeds as before without a draft refusal" "[ $rc = 0 ] && ! grep -q 'still a draft' '$T/log/r64-off' && grep -q '^orca orchestration send ' '$STUB_LOG'"
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+fresh_claim ENG-65
+cp "$SFT/state/claims/test-app/ENG-65/state.json" "$T/eng65.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true "$SFT/bin/review-stage.sh" start ENG-65 42 > "$T/log/r65" 2>&1 || rc=$?
+ok "draft PR: start exits 2 and reports the draft refusal" "[ $rc = 2 ] && grep -q 'refusing to request a review for ENG-65: PR 42 is still a draft' '$T/log/r65'"
+ok "draft PR: no review request is sent and the claim is unchanged" "! grep -q '^orca orchestration send ' '$STUB_LOG' && cmp -s '$SFT/state/claims/test-app/ENG-65/state.json' '$T/eng65.before'"
+ok "draft PR: the refusal is logged" "grep -q 'refused: PR 42 is still a draft' '$SFT/logs/factory.jsonl'"
+fresh_claim ENG-66
+cp "$SFT/state/claims/test-app/ENG-66/state.json" "$T/eng66.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-66 42 > "$T/log/r66" 2>&1 || rc=$?
+ok "unreadable draft status: start exits 2, requests no review and says it could not tell" "[ $rc = 2 ] && grep -q 'cannot tell whether PR 42 is a draft for ENG-66' '$T/log/r66' && ! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "unreadable draft status: the claim is unchanged and the failure is logged" "cmp -s '$SFT/state/claims/test-app/ENG-66/state.json' '$T/eng66.before' && grep -q 'could not read whether PR 42 is a draft' '$SFT/logs/factory.jsonl'"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

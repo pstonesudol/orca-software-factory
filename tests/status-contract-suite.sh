@@ -91,6 +91,7 @@ ok "doc lets merge-queue and merging reach stuck after their deadline" "grep -Fq
 ok "doc states rule 10's CI and fresh-push exemptions are not proposals" "grep -Fq 'are not proposals' '$DOC'"
 ok "doc adds rule 7b for a recorded wait hold" "grep -Fq '| 7b |' '$DOC' && grep -Fq 'on hold, waiting for a recorded pull request or ticket' '$DOC'"
 ok "doc adds rule 9b for an approved review waiting for tests or merge" "grep -Fq '| 9b |' '$DOC' && grep -Fq 'review approved, waiting for the tests or the merge queue' '$DOC'"
+ok "doc adds rule 9c for a draft pull request in QA" "grep -Fq '| 9c |' '$DOC' && grep -Fq 'draft pull request open while QA runs' '$DOC'"
 ok "doc explains the letter suffix keeps the first numbering valid" "grep -Fq 'A letter suffix marks a rule added after the first numbering' '$DOC' && grep -Fq 'the existing numbers 1 to 12 and every reference to them stay valid' '$DOC'"
 ok "doc documents waitingForPr and waitingForIssue in claims[].blockedBy" "grep -Fq '\`waitingForPr\`' '$DOC' && grep -Fq '\`waitingForIssue\`' '$DOC' && grep -Fq 'from \`overlapPr\` or, when that is null, \`waitingForPr\`' '$DOC' && grep -Fq 'or from \`waitingForIssue\` when both are null' '$DOC'"
 ok "doc extends the needs-you-decision row to all five reason fields" "grep -Fq '\`overlapPr\`, \`overlapIssue\` and \`blockerIssue\` all null, and \`waitingForPr\` and \`waitingForIssue\` also null' '$DOC'"
@@ -472,7 +473,7 @@ for f in "${files[@]}"; do
         elif \$s == \"merging\" then (\$r == \"stage is merge-queue\" or \$r == \"stage is merging\" or \$r == \"review approved, waiting for the tests or the merge queue\")
         elif \$s == \"stuck\" then (\$r == \"worker stage with no live worker\" or \$r == \"past the time limit\")
         elif \$s == \"at-risk\" then (\$r == \"past 70 percent of the stage time limit\" or \$r == \"past 70 percent of the CI wait limit\")
-        elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\" or \$r == \"handing over to the next worker\")
+        elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\" or \$r == \"handing over to the next worker\" or \$r == \"draft pull request open while QA runs\")
         else true end
       )
     ' '$f' >/dev/null"

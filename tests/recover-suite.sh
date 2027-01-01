@@ -50,6 +50,9 @@ case "$*" in
       *"compare/main...${STUB_NEW_HEAD:-newhead}"*) printf '%s\n' "${STUB_NEW_MB-newmb}";;
       *) printf '%s\n' "${STUB_MERGE_BASE:-mb}";;
     esac; exit 0;;
+  "pr view "*"--json isDraft"*)
+    [ "${STUB_IS_DRAFT_FAIL:-0}" = 1 ] && { echo "gh: simulated draft status read failure" >&2; exit 1; }
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   "pr view "*)
     printf '{"state":"%s","headSha":"%s"}\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
@@ -1849,5 +1852,97 @@ jq --arg h "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" '.reviewApproved=true | .r
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" --dry > "$T/log/recover-short-posted-head" 2>&1; rc=$?
 ok "a needs full marker already satisfied by a posted head does not block the approved review path" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-short-posted-head' && ! grep -q 'WOULD resume' '$T/log/recover-short-posted-head'"
+echo "--- draft in QA: recover relaunches a dead QA worker without counting an attempt"
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+WT="$HOME/orca/workspaces/test-app/eng-1-recovered"; mkdir -p "$WT"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa" 2>&1 || rc=$?
+ok "draft in QA: recover exits 0 and relaunches QA with one worker start" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at qa' '$T/log/recover-draft-qa' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+ok "draft in QA: attempts stays 0, draftQaRestarts is 1 and the claim stays at qa with draftOpen true" "jq -e '.stage==\"qa\" and .attempts==0 and .draftQaRestarts==1 and .draftOpen==true and .prNumber==5' '$F' >/dev/null"
+ok "draft in QA: the relaunch log says no attempt was counted" "grep -q 'resuming stage qa (draft in QA, no attempt counted)' '$SFT/logs/factory.jsonl'"
+
+echo "--- draft in QA: a dead start mark is probed and the QA worker relaunched without an attempt"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s qa --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-mark" 2>&1 || rc=$?
+ok "draft in QA dead start mark: recover relaunches QA and clears the mark with no attempt" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at qa' '$T/log/recover-draft-qa-mark' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"qa\" and .attempts==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- draft in QA: a live start mark is adopted with no attempt and no second worker"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s qa --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-draft-adopt)]")" "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-adopt" 2>&1 || rc=$?
+ok "draft in QA live start mark: recover adopts the dispatch, charges no attempt and starts no worker" "[ $rc = 0 ] && jq -e '.stage==\"qa\" and .dispatchId==\"disp-draft-adopt\" and .attempts==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'adopted dispatch disp-draft-adopt for stage qa start in progress' '$T/log/recover-draft-qa-adopt'"
+
+echo "--- draft in QA: pending checks do not exempt a stale stage from the QA relaunch"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+OLD_TS=$(utc_ago 120 M); NOW_TS=$(date -u +%FT%TZ)
+jq --arg o "$OLD_TS" --arg n "$NOW_TS" '.stageStartedAt=$o | .startedAt=$o | .updatedAt=$o | .heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$NOW_TS" "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-ci" 2>&1 || rc=$?
+ok "draft in QA: pending checks are not misread as merge-stage CI wait and QA is relaunched" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at qa' '$T/log/recover-draft-qa-ci' && ! grep -q 'waiting on CI' '$T/log/recover-draft-qa-ci' && ! grep -q 'statusCheckRollup' '$STUB_LOG' && jq -e '.stage==\"qa\" and .attempts==0' '$F' >/dev/null"
+
+echo "--- draft in QA: an unreadable draft status stops the sweep without touching the claim"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$F" "$T/draft-fail.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-fail" 2>&1 || rc=$?
+ok "unreadable draft status: recover exits 2, starts no worker and leaves the claim unchanged" "[ $rc = 2 ] && grep -q 'could not read whether the pull request is a draft' '$T/log/recover-draft-qa-fail' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && cmp -s '$F' '$T/draft-fail.before'"
+
+echo "--- draft in QA: draft QA restarts at limits.maxRemediationAttempts release and ask the owner"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftQaRestarts "$(jq -r '.limits.maxRemediationAttempts // 3' "$SFT/intake-policy.json")"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+LMT=$(jq -r '.limits.maxRemediationAttempts // 3' "$SFT/intake-policy.json")
+cp "$F" "$T/draft-qa-limit.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-draft-qa-limit-dry" 2>&1 || rc=$?
+ok "draft in QA restart limit dry run: WOULD release naming the limit and changes nothing" "[ $rc = 0 ] && grep -q \"WOULD release ENG-1 with needs-human: $LMT of $LMT draft QA restarts used (limits.maxRemediationAttempts)\" '$T/log/recover-draft-qa-limit-dry' && cmp -s '$F' '$T/draft-qa-limit.before' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-limit" 2>&1 || rc=$?
+ok "draft in QA restart limit: recover releases with needs-human and starts no worker" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-draft-qa-limit' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==0 and .draftQaRestarts==$LMT and ((.factoryReleaseReason // \"\") | contains(\"$LMT of $LMT draft QA restarts used\")) and ((.factoryReleaseReason // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+ok "draft in QA restart limit: asks the owner once naming the limit and records the ask" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*draft QA restarts used.*limits.maxRemediationAttempts' '$STUB_LOG' && jq -e '.ownerAskLimitKey==\"limits.maxRemediationAttempts\" and .ownerAskedAt != null and .ownerAskLabelPending==false and .ownerAskCommentPending==false' '$F' >/dev/null"
+
+echo "--- draftDuringQa off: a dead QA worker on a draft still relaunches with an attempt as before"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-off" 2>&1 || rc=$?
+ok "draft off: recover relaunches QA and counts an attempt as before" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at qa' '$T/log/recover-draft-qa-off' && jq -e '.stage==\"qa\" and .attempts==1' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

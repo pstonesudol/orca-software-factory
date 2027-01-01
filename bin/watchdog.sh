@@ -305,6 +305,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}
   AGE_NOHB=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE_NOHB") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
+  DRAFT_QA=0
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; unlock_claim; continue; fi
   HK=$(hold_kind "$F")
   if [ "$HK" != "none" ]; then
@@ -460,11 +461,23 @@ for K in $("$SF/bin/claimctl.sh" active all); do
       fi
       PR=$(printf '%s' "$PR_LIST" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
     fi
+    if [ "$STAGE" = "qa" ] && draft_during_qa && [[ "$PR" =~ ^[0-9]+$ ]]; then
+      is_draft "$REPO_GH" "$PR"; DRAFT_RC=$?
+      if [ "$DRAFT_RC" = 0 ]; then
+        DRAFT_QA=1
+      elif [ "$DRAFT_RC" = 2 ]; then
+        REASON="stage $STAGE idle ${AGE}m but could not read whether PR $PR is a draft"
+        echo "skip $K: $REASON"
+        log "$K" watchdog "$REASON"
+        READ_FAILED=1
+        unlock_claim; continue
+      fi
+    fi
     RELEASE=0; [ "$AGE" -gt "$LIMIT" ] && RELEASE=1
     RELEASE_CI=0
     CAPPED=0
     if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then CAPPED=1; RELEASE=1; fi
-    if [[ "$PR" =~ ^[0-9]+$ ]]; then
+    if [ "$DRAFT_QA" = 0 ] && [[ "$PR" =~ ^[0-9]+$ ]]; then
       ci_wait_info "$K" "$F" "$PR" "$DRY"; CI_RC=$?
       if [ "$CI_RC" = 13 ] || [ "$CI_RC" = 14 ]; then
         if [ "$CI_RC" = 13 ]; then REASON="stage $STAGE idle ${AGE}m but PR $PR checks could not be read, not released"
@@ -526,6 +539,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
           echo "released $K: stage $STAGE idle ${IDLE_AGE}m"
         fi
       fi
+    elif [ "$DRAFT_QA" = 1 ]; then echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m (draft pull request PR $PR in QA)"
     else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   unlock_claim

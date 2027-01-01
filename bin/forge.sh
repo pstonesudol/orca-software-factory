@@ -119,8 +119,10 @@
 #   cr_delete_branch REPO BRANCH -> deletes refs/heads/BRANCH
 #   cr_merge_into REPO BRANCH HEAD_SHA MESSAGE -> prints merged, uptodate or conflict: merges HEAD_SHA into BRANCH
 #   cr_compare_files REPO FROM TO -> newline-separated changed file paths between FROM and TO (merge-base relative)
-#   cr_create REPO BASE HEAD TITLE BODYFILE -> the change request URL on stdout
+#   cr_create REPO BASE HEAD TITLE BODYFILE [--draft] -> the change request URL on stdout. A draft flag asks GitHub
+#     for a draft pull request; GitLab ignores it and creates a normal merge request.
 #   cr_set_title_body REPO NUMBER TITLE BODYFILE -> replaces an existing change request's title and body
+#   cr_mark_ready REPO NUMBER -> marks a draft change request ready for review (GitHub only; GitLab exits FG_UNSUPPORTED)
 #   cr_comment REPO NUMBER --body TEXT | --body-file FILE -> posts a comment
 #   cr_label_create REPO NAME COLOR DESCRIPTION / cr_label_add REPO NUMBER NAME / cr_label_remove REPO NUMBER NAME
 #   cr_label_swap REPO NUMBER ADD REMOVE -> adds ADD and removes REMOVE in one forge call, so a reader of the change
@@ -145,7 +147,7 @@
 #   cr_branch_tip, cr_compare_files, cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads,
 #   cr_list_review_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami, cr_pr_commits,
 #   cr_ci_runs, cr_label_events.
-# Write: cr_create, cr_set_title_body, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap,
+# Write: cr_create, cr_set_title_body, cr_mark_ready, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap,
 #   cr_update_from_base, cr_squash_merge, cr_resolve_thread, cr_create_branch, cr_delete_branch, cr_merge_into,
 #   cr_cancel_run.
 #   FORGE_READONLY=1 makes every write function print a message and return 99
@@ -224,6 +226,7 @@ cr_commit_tree()          { _fg_dispatch commit_tree "$@"; }
 cr_base_strict()          { _fg_dispatch base_strict "$@"; }
 cr_create()               { _fg_dispatch_w create "$@"; }
 cr_set_title_body()       { _fg_dispatch_w set_title_body "$@"; }
+cr_mark_ready()           { _fg_dispatch_w mark_ready "$@"; }
 cr_comment()              { _fg_dispatch_w comment "$@"; }
 cr_label_create()        { _fg_dispatch_w label_create "$@"; }
 cr_label_add()            { _fg_dispatch_w label_add "$@"; }

@@ -563,6 +563,18 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   LOCK_HELD=1
+  if draft_during_qa; then
+    is_draft "$REPO_GH" "$PR"; DRAFT_RC=$?
+    if [ "$DRAFT_RC" = 0 ]; then
+      echo "skip $K PR $PR: draft pull request is still in QA"
+      [ "$DRY" = 1 ] || log "$K" remediate "skipped draft pull request PR $PR (draftDuringQa)"
+      unlock_claim; continue
+    elif [ "$DRAFT_RC" = 2 ]; then
+      echo "skip $K PR $PR: could not read whether the pull request is a draft"
+      [ "$DRY" = 1 ] || log "$K" remediate "could not read whether PR $PR is a draft, skipping"
+      unlock_claim; continue
+    fi
+  fi
   if lead_handoff_waiting "$F"; then
     HANDOFF_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
     echo "skip $K PR $PR: script-started worker $HANDOFF_D is waiting for a session handoff"

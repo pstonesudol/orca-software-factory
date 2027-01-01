@@ -27,6 +27,16 @@ case "$QFIRST" in
   "Stage 5 QA-VALIDATOR"*) echo "QA file is the QA stage prompt, not the QA results; refusing to post" >&2; exit 1;;
 esac
 grep -Eq '^QA: (PASS|FAIL)' "$QF" || { echo "QA file has no QA result line (expected a line like 'QA: PASS' or 'QA: FAIL'); refusing to post" >&2; exit 1; }
+if draft_during_qa; then
+  is_draft "$REPO_GH" "$PR"; DRAFT_RC=$?
+  if [ "$DRAFT_RC" = 0 ]; then
+    echo "refusing to post a review comment on draft pull request $PR" >&2
+    exit 1
+  elif [ "$DRAFT_RC" = 2 ]; then
+    echo "cannot tell whether pull request $PR is a draft; refusing to post a review comment, retry next sweep" >&2
+    exit 1
+  fi
+fi
 HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha); DS=$(cr_diff "$REPO_GH" "$PR" 2>/dev/null | shasum -a 256 | cut -c1-16)
 clean() { sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g' "$1"; }
 BODY="$TMP/review-comment-$K-$PR.md"

@@ -20,8 +20,8 @@
 # that was killed before it recorded a dispatch): a live worker found for it is adopted (recorded on the claim) and
 # exit 5 is returned without starting anything, the same as an unreadable probe; only a mark-free claim goes on. A
 # failed mark write also starts nothing and exits 1, so a start is never attempted with no mark to show for it.
-# Exit 0 worker started; exit 5 the per-ticket claim lock is busy, or a start-in-progress mark already names a
-# live or unreadable worker (no worker was started, retry next sweep);
+# Exit 0 worker started; exit 5 the per-ticket claim lock is busy, a start-in-progress mark already names a
+# live or unreadable worker, or a review PR's draft status could not be read (no worker was started, retry next sweep);
 # exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
 # was started, owner question at tmp/<KEY>-review-rounds-question.md), or when a direct eligible extra review
 # round has used up limits.autoExtraReviewRounds (the same stop is recorded and question written, no worker started);
@@ -99,6 +99,22 @@ append_docker_note() { # SPEC_FILE STAGE_NAME
       log "$K" "$logstage" "docker-ok probe returned unexpected status: $st";;
   esac
 }
+if [ "$S" = review ] && draft_during_qa; then
+  REVIEW_PR=$(fix_pr_number "$K" "$(claim_dir "$K")/state.json" 2>/dev/null || true)
+  if [[ "$REVIEW_PR" =~ ^[0-9]+$ ]]; then
+    is_draft "$REPO_GH" "$REVIEW_PR"; DRAFT_RC=$?
+    case "$DRAFT_RC" in
+      0)
+        echo "refusing to start a review worker for $K: PR $REVIEW_PR is still a draft; mark it ready first"
+        log "$K" review "refused: PR $REVIEW_PR is still a draft"
+        exit 2;;
+      2)
+        echo "cannot tell whether PR $REVIEW_PR is a draft for $K; not starting a review worker, retry next sweep"
+        log "$K" review "could not read whether PR $REVIEW_PR is a draft; not starting a review worker"
+        exit 5;;
+    esac
+  fi
+fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 PRIOR_SCOPE='{}'; SCOPE_DECIDED=0
 review_restore_scope() {

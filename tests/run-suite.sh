@@ -47,6 +47,9 @@ case "$*" in
     if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"
     else printf '[{"name":"build","state":"pass"}]\n'; fi
     exit 0;;
+  *"--json isDraft"*)
+    [ "${STUB_IS_DRAFT_FAIL:-0}" = 1 ] && { echo "gh: simulated draft status read failure" >&2; exit 1; }
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   *"--json headRefOid"*)
     [ "${STUB_PR_HEAD_FAIL:-0}" = 1 ] && { echo "gh: simulated head read failure" >&2; exit 1; }
     printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-${STUB_HEAD_SHA:-def456}}"; exit 0;;
@@ -1395,3 +1398,32 @@ WORKERS501=$(grep -c '^orca orchestration worker-start ' "$STUB_LOG")
 ok "run.sh review success: calls the scope decision and keeps shortReviewPending for the same head" "[ $rc = 0 ] && jq -e --arg h '$HEAD501' '.reviewMode==\"full\" and .reviewScopeHead==\$h and (has(\"reviewShortBase\")|not) and .shortReviewPending.head==\$h' '$F501' >/dev/null && [ '$WORKERS501' = 1 ]"
 
 
+echo "--- review worker refuses to start while the claim's pull request is a draft, only when draftDuringQa is on"
+new_claim ENG-425
+set_pr ENG-425 5
+"$SFT/bin/claimctl.sh" set-stage ENG-425 review
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true "$SFT/bin/run.sh" ENG-425 review claude/claude-sonnet-5-6 > "$T/run425-off.out" 2>&1 || rc=$?
+ok "review draft guard off: a draft pull request still starts the review worker as before" "[ $rc = 0 ] && ! grep -q 'still a draft' '$T/run425-off.out' && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ]"
+"$SFT/bin/claimctl.sh" set-stage ENG-425 "done" >/dev/null 2>&1 || true
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+new_claim ENG-426
+F426="$SFT/state/claims/test-app/ENG-426/state.json"
+set_pr ENG-426 5
+"$SFT/bin/claimctl.sh" set-stage ENG-426 review
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true "$SFT/bin/run.sh" ENG-426 review claude/claude-sonnet-5-6 > "$T/run426.out" 2>&1 || rc=$?
+ok "review draft guard: run.sh exits 2 with a clear message and starts no worker" "[ $rc = 2 ] && grep -q 'refusing to start a review worker for ENG-426: PR 5 is still a draft' '$T/run426.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "review draft guard: the claim keeps its stage and records no dispatch" "jq -e '.stage==\"review\" and (has(\"dispatchId\")|not) and (has(\"startInProgress\")|not)' '$F426' >/dev/null"
+: > "$STUB_LOG"
+rc=0; STUB_IS_DRAFT=false "$SFT/bin/run.sh" ENG-426 review claude/claude-sonnet-5-6 > "$T/run426b.out" 2>&1 || rc=$?
+ok "review draft guard: a ready pull request starts the review worker as before" "[ $rc = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ]"
+new_claim ENG-427
+F427="$SFT/state/claims/test-app/ENG-427/state.json"
+set_pr ENG-427 5
+"$SFT/bin/claimctl.sh" set-stage ENG-427 review
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 "$SFT/bin/run.sh" ENG-427 review claude/claude-sonnet-5-6 > "$T/run427.out" 2>&1 || rc=$?
+ok "unreadable draft status: run.sh exits 5, says it could not tell and starts no worker" "[ $rc = 5 ] && grep -q 'cannot tell whether PR 5 is a draft for ENG-427' '$T/run427.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "unreadable draft status: the claim keeps its stage and records no dispatch" "jq -e '.stage==\"review\" and (has(\"dispatchId\")|not) and (has(\"startInProgress\")|not)' '$F427' >/dev/null"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"

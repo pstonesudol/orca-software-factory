@@ -463,6 +463,9 @@ case "$*" in
     if [ -n "${STUB_ON_UPDATE_BRANCH:-}" ]; then "$STUB_ON_UPDATE_BRANCH"; fi
     exit "${STUB_UPDATE_RC:-0}";;
   "pr list "*) if [ -e "$STUB_LOG.merge" ]; then echo '[{"number":5,"state":"merged","title":"Test (#5)"}]'; else echo '[{"number":5,"state":"open","title":"Test (#5)"}]'; fi; exit 0;;
+  *"--json isDraft"*)
+    [ "${STUB_IS_DRAFT_FAIL:-0}" = 1 ] && { echo "gh: simulated draft status read failure" >&2; exit 1; }
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   *"--json labels "*)
     LBL_JSON='[]'
     [ "${STUB_APPROVED:-0}" = 1 ] && LBL_JSON='["merge-approved"]'
@@ -721,6 +724,18 @@ rc=$(STUB_WORKER_LIST="$(jq -nc --arg w "$WT_MARK" '{ok:true,result:{workers:[{w
 ok "a live mark: merge.sh exits 8 and does not touch the claim" "[ $rc = 8 ] && cmp -s '$SF/state/claims/test-app/ENG-1/state.json' '$T/eng1-mark.before'"
 ok "a live mark: no merge call is made and the stop is logged" "[ ! -e '$STUB_LOG.merge' ] && grep -q 'start in progress (live dispatch disp-mark-1 for stage fix); not touching the claim' '$SF/logs/factory.jsonl'"
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
+
+rc=$(STUB_IS_DRAFT=true STUB_NOREVIEW=1 GH_TRY_FAST=1 run)
+ok "draftDuringQa off: a draft pull request is not refused and reaches the normal review gate" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out' && ! grep -q 'still a draft' '$T/out'"
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
+jq '.repositories["Test App"].draftDuringQa=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+rc=$(STUB_IS_DRAFT=true DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
+ok "draft pull request: merge.sh refuses with exit 2 and says it is a draft" "[ $rc = 2 ] && grep -q 'PR 5 is still a draft' '$T/out'"
+ok "draft pull request: no CI wait, no macOS label or status, no awaiting label and no merge" "! grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q -- '--add-label' '$STUB_LOG' && ! grep -q '/commits/abc123/status' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+rc=$(STUB_IS_DRAFT_FAIL=1 GH_TRY_FAST=1 DRY_MERGE=1 STUB_APPROVED=1 run)
+ok "unreadable draft status: merge.sh stops with exit 6 and says it could not tell" "[ $rc = 6 ] && grep -q 'cannot tell whether PR 5 is a draft' '$T/out'"
+ok "unreadable draft status: no CI wait, macOS label or status, awaiting label or merge" "! grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q -- '--add-label' '$STUB_LOG' && ! grep -q '/commits/abc123/status' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 
 rc=$(STUB_NOREVIEW=1 run)
 ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"

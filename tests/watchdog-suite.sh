@@ -15,6 +15,9 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  *"--json isDraft"*)
+    [ "${STUB_IS_DRAFT_FAIL:-0}" = 1 ] && { echo "gh: simulated draft status read failure" >&2; exit 1; }
+    printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   *"--json state "*) echo '{"state":"merged"}'; exit 0;;
   "pr list "*)
     [ "$STUB_PR_LIST_FAIL" = 1 ] && exit 1
@@ -1346,6 +1349,28 @@ ho_wd_claim disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/wd-f4-live" 2>&1; rc=$?
 ok "F4 ordinary timeout, live active worker, no handover: one worker-show call as before" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 1 ] && grep -q 'ok ENG-1: stage dev idle .*live and active' '$T/log/wd-f4-live'"
+
+echo "--- draft during QA never triggers a CI release but still obeys the QA worker timeout and hard cap"
+jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+state qa "$OLD" "$NOW" "$OLD"; set_pr 5
+jq '.draftOpen=true' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_IS_DRAFT=true STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-draft-qa" 2>&1; rc=$?
+ok "draft in QA: old pending checks do not trigger a CI release or a check read" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage qa, [0-9]*m of 45m (draft pull request PR 5 in QA)' '$T/log/watchdog-draft-qa' && ! grep -q 'WOULD release\|waiting on CI' '$T/log/watchdog-draft-qa' && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+state qa "$OLD240" "$OLD240" "$OLD240"; set_pr 5
+jq '.draftOpen=true' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_IS_DRAFT=true STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-draft-qa-cap" 2>&1; rc=$?
+ok "draft in QA past the QA worker hard cap: still WOULD release" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m; stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-draft-qa-cap'"
+state qa "$OLD" "$NOW" "$OLD"; set_pr 5
+jq '.draftOpen=true' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_IS_DRAFT_FAIL=1 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-draft-qa-fail" 2>&1; rc=$?
+ok "unreadable draft status: watchdog skips the claim without releasing, exits 2 and reads no checks" "[ $rc = 2 ] && grep -q 'could not read whether PR 5 is a draft' '$T/log/watchdog-draft-qa-fail' && ! grep -q 'WOULD release\|waiting on CI' '$T/log/watchdog-draft-qa-fail' && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
 echo "--- DEV-816: a script-started worker waiting for a session handoff is kept, then released"
 set_lead() { # DISPATCH [READY_AT]
