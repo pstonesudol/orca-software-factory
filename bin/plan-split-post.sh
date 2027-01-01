@@ -87,9 +87,9 @@ write_proposal() {
 write_hold_body() { # MODE
   local mode=$1 reason_text
   case "$mode" in
-    ideas-off) reason_text="The idea lane is off, so the factory did not hand this ticket to it. Create these tickets by hand, or add the line \"Keep as one change: <reason>\" to the ticket description, then remove needs-human.";;
-    existing) reason_text="This ticket already has idea revision or split state, so the factory cannot hand this plan to the idea lane. Create these tickets by hand, or add the line \"Keep as one change: <reason>\" to the ticket description, then remove needs-human.";;
-    *) reason_text="The proposed split comment could not be read back completely, so the ticket was held for the owner. Create these tickets by hand from the proposed split, or add the line \"Keep as one change: <reason>\" to the ticket description, then remove needs-human.";;
+    ideas-off) reason_text="The idea lane is off, so the factory did not hand this ticket to it. Create the tickets by hand, or add the line \"Keep as one change: <reason>\" to the ticket description, then remove needs-human.";;
+    existing) reason_text="This ticket already has idea revision or split state, so the factory cannot hand this plan to the idea lane. Create the tickets by hand, or add the line \"Keep as one change: <reason>\" to the ticket description, then remove needs-human.";;
+    *) reason_text="The proposed split comment could not be read back completely, so the ticket was held for the owner. Create the tickets by hand from the proposed split, or add the line \"Keep as one change: <reason>\" to the ticket description, then remove needs-human.";;
   esac
   {
     echo '## Plan split needed'

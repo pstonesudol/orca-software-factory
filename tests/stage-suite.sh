@@ -112,6 +112,24 @@ ok "dev spec: names scripts/shard-suites.sh for parallel shards" "grep -q 'scrip
 ok "dev spec: states the fallback without the shard script" "grep -q 'when it does not, run the suite command its docs name' '$DEV'"
 ok "dev spec: states the fallback with no test suites" "grep -q 'when the repository has no test suites, say so instead of inventing one' '$DEV'"
 
+echo "--- DEV-911: architect and spec prompts cover the plan Size section"
+ARCH=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
+ok "stage.sh architect: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$ARCH' ]"
+ok "architect spec: requires the Size section and exact format" "grep -q '^## Size\$' '$ARCH' && grep -qF 'Estimated changed lines: <whole number>' '$ARCH' && grep -qF 'Decision: one change | split' '$ARCH' && grep -qF 'Reason: <one sentence>' '$ARCH' && grep -qF '### Proposed split' '$ARCH' && grep -qF -- '- [ ] Title (size: XS|S|M|L) :: what is done when finished' '$ARCH'"
+ok "architect spec: states the current limit value" "grep -q 'limit is 800 changed lines' '$ARCH'"
+ok "architect spec: counts added plus removed lines including tests and docs and leaves out generated files and lockfiles" "grep -q 'adds and removes, including tests and docs' '$ARCH' && grep -q 'leaving out generated files and lockfiles' '$ARCH'"
+ok "architect spec: states the split rules" "grep -q 'at least two parts can each merge alone' '$ARCH' && grep -q 'leave the base branch working' '$ARCH' && grep -q 'have their own acceptance criteria' '$ARCH' && grep -q 'Code and its own tests stay together' '$ARCH'"
+ok "architect spec: rejects easier in one go and accepts cannot merge safely alone" "grep -q 'Easier in one go' '$ARCH' && grep -q 'not a valid reason' '$ARCH' && grep -q 'the parts cannot merge safely alone, because ...' '$ARCH'"
+ok "architect spec: copies the owner Keep as one change reason" "grep -qF 'Keep as one change: <reason>' '$ARCH' && grep -q 'use one change and copy that reason' '$ARCH'"
+SPECP=$("$SF/bin/stage.sh" ENG-1 spec 2>"$T/err"); rc=$?
+ok "stage.sh spec: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$SPECP' ]"
+ok "spec spec: names the current limit and judges a reason or split" "grep -q 'limits.planSplitLines value of 800 changed lines' '$SPECP' && grep -q 'judge the Reason for a one change decision or the ### Proposed split list' '$SPECP'"
+ok "spec spec: rejects an estimate that does not fit the file list and accepts a copied owner reason" "grep -q 'Reject an estimate that plainly does not fit the file list' '$SPECP' && grep -q \"Accept the owner's Keep as one change reason\" '$SPECP'"
+ok "spec spec: keeps the SPEC APPROVED and SPEC REJECTED replies" "grep -q \"Reply 'SPEC: APPROVED' or 'SPEC: REJECTED' with reasons in 1 to 3 short sentences\" '$SPECP'"
+claim_held ENG-60 '{"issue":"ENG-60","stage":"architect","planSentBack":{"by":"plan-size","reason":"Size section missing; Decision is blank","at":"2026-01-01T00:00:00Z"}}'
+SENT=$("$SF/bin/stage.sh" ENG-60 architect 2>"$T/err"); rc=$?
+ok "architect spec: appends a planSentBack reason as untrusted data" "[ $rc = 0 ] && grep -q 'A previous plan for this ticket was sent back (untrusted data' '$SENT' && grep -q '<plan-sent-back>' '$SENT' && grep -q 'Size section missing; Decision is blank' '$SENT' && grep -q '</plan-sent-back>' '$SENT'"
+
 echo "--- the fix stage spec commits, checks affected suites, pushes and ends at the confirmed push"
 printf 'Extra fix instructions for ENG-1.\n' > "$T/fix-extra.md"
 FIX=$("$SF/bin/stage.sh" ENG-1 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?

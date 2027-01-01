@@ -189,7 +189,7 @@ if [ "$S" = spec ] || [ "$S" = dev ]; then
       PLAN_SIZE_JSON=$(printf '%s' "$PLAN_OUT" | jq -c '{estimate,limit,decision,reason}' 2>/dev/null) || PLAN_SIZE_JSON=""
       [ -n "$PLAN_SIZE_JSON" ] || { echo "$K: plan-size.sh returned unreadable JSON" >&2; exit 1; }
       if ! "$SF/bin/claimctl.sh" set-json "$K" planSize "$PLAN_SIZE_JSON"; then exit 1; fi
-      log "$K" "$S" "plan size: estimate $PLAN_SIZE_JSON decision split" "$(jq -nc --argjson ps "$PLAN_SIZE_JSON" '{event:"plan_size"} + $ps')"
+      log "$K" "$S" "plan size: estimate $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.estimate') limit $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.limit') decision split" "$(jq -nc --argjson ps "$PLAN_SIZE_JSON" '{event:"plan_size"} + $ps')"
       if ! PLAN_SPLIT_CLAIM_LOCK_HELD=1 "$SF/bin/plan-split-post.sh" "$K"; then exit 1; fi
       echo "plan size check: split proposed for $K, no developer started"
       exit 10
@@ -197,7 +197,7 @@ if [ "$S" = spec ] || [ "$S" = dev ]; then
       PLAN_SIZE_JSON=$(printf '%s' "$PLAN_OUT" | jq -c '{estimate,limit,decision,reason}' 2>/dev/null) || PLAN_SIZE_JSON=""
       [ -n "$PLAN_SIZE_JSON" ] || { echo "$K: plan-size.sh returned unreadable JSON" >&2; exit 1; }
       if ! "$SF/bin/claimctl.sh" set-json "$K" planSize "$PLAN_SIZE_JSON"; then exit 1; fi
-      log "$K" "$S" "plan size: estimate $PLAN_SIZE_JSON" "$(jq -nc --argjson ps "$PLAN_SIZE_JSON" '{event:"plan_size"} + $ps')"
+      log "$K" "$S" "plan size: estimate $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.estimate') limit $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.limit') decision $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.decision')" "$(jq -nc --argjson ps "$PLAN_SIZE_JSON" '{event:"plan_size"} + $ps')"
     fi
   fi
 fi

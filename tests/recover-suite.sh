@@ -80,7 +80,7 @@ case "$1 $2" in
   "linear comment")
     [ "${STUB_LINEAR_COMMENT_FAIL:-0}" = 1 ] && exit 1
     exit 0;;
-  "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
+  "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered"; printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n\n## Size\nEstimated changed lines: 10\nDecision: one change\n' > "$HOME/orca/workspaces/test-app/eng-1-recovered/FACTORY_PLAN.md";;
   "orchestration worker-show")
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
@@ -345,6 +345,25 @@ ok "recover.sh treats run.sh exit 5 as busy and retries next sweep" "[ $rc = 0 ]
 ok "recover.sh prints no resumed when run.sh is busy" "! grep -q 'resumed ENG-1' '$T/log/recover-run-busy'"
 ok "recover.sh burns no attempt when run.sh is busy" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
 ok "recover.sh starts no worker when run.sh is busy" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+echo "--- DEV-911: run.sh exit 10 from the plan size check burns no attempt"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$SFT/bin/run.sh" "$T/real-run.sh"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+echo "plan size check handled the ticket" >&2
+exit 10
+EOS
+chmod +x "$SFT/bin/run.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-run-plan" 2>&1; rc=$?
+cp "$T/real-run.sh" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "recover.sh treats run.sh exit 10 as a plan size skip" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage dev handled by the plan size check' '$T/log/recover-run-plan'"
+ok "recover.sh burns no attempt on run.sh exit 10" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+ok "recover.sh logs the plan size skip and reports no failed start" "grep -q 'handled by the plan size check' '$SFT/logs/factory.jsonl' && ! grep -q 'resume of ENG-1 failed' '$T/log/recover-run-plan'"
 
 echo "--- run.sh unknown exit 7 is not reported as resumed or as a clean failure"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
