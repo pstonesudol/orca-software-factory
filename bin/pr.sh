@@ -3,10 +3,12 @@
 #   Push branch factory/KEY and open the PR. --draft opens a GitHub draft pull request after the developer
 #   finishes (only when repositories.<project>.draftDuringQa is on), sets draftOpen true and stage qa; --ready
 #   applies the final title and body, marks the draft ready and hands the claim to review after QA passes.
-# Exit 0 PR opened; exit 2 refused because the branch conflicts with the base (nothing pushed or opened);
-# exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); exit 7 a start may
-# already be in progress for this claim (its startInProgress mark is live or could not be read against Orca), so
-# nothing is touched here either; retry on the next sweep once that start resolves. Other nonzero = failure.
+# Exit 0 PR opened; exit 2 refused because the branch conflicts with the base, because --draft is off for this
+# repository or forge, because --ready differs from the draft head, or because a --draft recovery found an existing
+# pull request that is not a draft (on conflict nothing was pushed; otherwise the existing pull request or claim was
+# left unchanged); exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); exit 7 a
+# start may already be in progress for this claim (its startInProgress mark is live or could not be read against Orca),
+# so nothing is touched here either; retry on the next sweep once that start resolves. Other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; T=$2; B=$3; MODE=${4:-}
 case "$MODE" in
@@ -42,6 +44,22 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT
+claim_set_field_or_fail() { # NAME VALUE
+  local name=$1 value=$2
+  if ! "$SF/bin/claimctl.sh" set-field "$K" "$name" "$value"; then
+    echo "could not record $name $value on claim $K" >&2
+    log "$K" pr "could not record $name on claim $K"
+    exit 1
+  fi
+}
+claim_set_stage_or_fail() { # STAGE
+  local stage=$1
+  if ! "$SF/bin/claimctl.sh" set-stage "$K" "$stage"; then
+    echo "could not set stage $stage on claim $K" >&2
+    log "$K" pr "could not set stage $stage on claim $K"
+    exit 1
+  fi
+}
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
 ST=$(merge_state_local "$W" "$BASE_BRANCH")
 case "$ST" in
@@ -178,13 +196,20 @@ if [ "$MODE" = --ready ]; then
     exit 1
   fi
   URL=$(change_request_url "$PR_NUM" 2>/dev/null || true)
-  "$SF/bin/claimctl.sh" set-field "$K" draftOpen false
-  "$SF/bin/claimctl.sh" set-stage "$K" review
+  claim_set_field_or_fail draftOpen false
+  claim_set_stage_or_fail review
   echo "$URL"
   log "$K" pr "PR ready $URL: applied the final title and body, marked ready and handed the claim to review"
   exit 0
 fi
-git -C "$W" push -u origin "factory/$K" 2>&1 | tail -1
+PUSH_OUT=$(git -C "$W" push -u origin "factory/$K" 2>&1); PUSH_RC=$?
+[ -n "$PUSH_OUT" ] && printf '%s\n' "$PUSH_OUT" | tail -n 1
+if [ "$PUSH_RC" -ne 0 ]; then
+  PUSH_REASON=$(printf '%s\n' "$PUSH_OUT" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-300)
+  echo "could not push factory/$K for $K${PUSH_REASON:+: $PUSH_REASON}" >&2
+  log "$K" pr "could not push factory/$K: ${PUSH_REASON:-git push failed}"
+  exit 1
+fi
 CREATE_ERR="$TMP/pr-create-$$.err"
 CREATE_RC=0
 if [ "$MODE" = --draft ]; then
@@ -227,6 +252,20 @@ if [ "$CREATE_RC" -ne 0 ]; then
     esac
   fi
   if [ -n "$EXISTING_URL" ]; then
+    if [ "$MODE" = --draft ]; then
+      is_draft "$REPO_GH" "$EXISTING_NUM"; DRAFT_RC=$?
+      case "$DRAFT_RC" in
+        0) ;;
+        1)
+          echo "refusing to reuse existing pull request $EXISTING_URL for $K: it is not a draft; the pull request and claim were left unchanged" >&2
+          log "$K" pr "refused draft open: existing PR $EXISTING_URL is not a draft"
+          exit 2;;
+        *)
+          echo "cannot tell whether existing pull request $EXISTING_URL is a draft for $K; the pull request and claim were left unchanged" >&2
+          log "$K" pr "could not read draft status of existing PR $EXISTING_NUM"
+          exit 1;;
+      esac
+    fi
     URL=$EXISTING_URL
     if EDIT_OUT=$(cr_set_title_body "$REPO_GH" "$EXISTING_NUM" "$T" "$B" 2>&1); then
       log "$K" pr "recovered PR $URL: applied the new title and body"
@@ -263,11 +302,11 @@ if [ "$MODE" = --draft ]; then
     log "$K" pr "could not record the draft pull request number from $URL"
     exit 1
   fi
-  "$SF/bin/claimctl.sh" set-field "$K" prNumber "$PR_NUM"
-  "$SF/bin/claimctl.sh" set-field "$K" draftOpen true
-  "$SF/bin/claimctl.sh" set-stage "$K" qa
+  claim_set_field_or_fail prNumber "$PR_NUM"
+  claim_set_field_or_fail draftOpen true
+  claim_set_stage_or_fail qa
   log "$K" pr "draft PR opened $URL"
 else
-  "$SF/bin/claimctl.sh" set-stage "$K" ci-wait
+  claim_set_stage_or_fail ci-wait
   log "$K" pr "PR opened $URL"
 fi

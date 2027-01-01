@@ -68,7 +68,9 @@ if [ "$1" = pr ] && [ "$2" = ready ]; then
 fi
 if [ "$1" = pr ] && [ "$2" = view ]; then
   case "$*" in
-    *"--json isDraft"*) printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
+    *"--json isDraft"*)
+      [ "${STUB_IS_DRAFT_FAIL:-0}" = 1 ] && { echo "gh: simulated draft status read failure" >&2; exit 1; }
+      printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
     *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-1111111111111111111111111111111111111111}"; exit 0;;
   esac
 fi
@@ -442,11 +444,67 @@ printf 'rework two\n' > "$W22/rw.txt"
 git -C "$W22" add rw.txt && git -C "$W22" commit -q -m "feat: rework two"
 H22=$(git -C "$W22" rev-parse HEAD)
 : > "$STUB_LOG"; rm -f "$T/log/rework-edit-body"
-rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_PR_EDIT_BODY="$T/log/rework-edit-body" "$B/pr.sh" ENG-22 "feat: rework final (ENG-22)" "$T/body" --draft > "$T/log/pr-rework2.out" 2>&1 || rc=$?
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_IS_DRAFT=true STUB_PR_EDIT_BODY="$T/log/rework-edit-body" "$B/pr.sh" ENG-22 "feat: rework final (ENG-22)" "$T/body" --draft > "$T/log/pr-rework2.out" 2>&1 || rc=$?
 ok "draft-rework: second --draft exits 0 and reuses the one open draft" "[ $rc = 0 ] && [ \"\$(tail -n 1 '$T/log/pr-rework2.out')\" = 'https://github.com/acme/test-app/pull/7' ]"
 ok "draft-rework: no second change request is created; the existing one gets the new title and body" "[ \"\$(grep -c '^gh pr create ' '$STUB_LOG')\" = 1 ] && grep -q '^gh pr edit 7 -R acme/test-app --title feat: rework final (ENG-22) --body-file ' '$STUB_LOG'"
 ok "draft-rework: it stays draft, draftOpen stays true and stage stays qa" "grep -q '^gh pr create .* --draft$' '$STUB_LOG' && ! grep -q '^gh pr ready ' '$STUB_LOG' && [ \"\$(state_field ENG-22 draftOpen)\" = true ] && [ \"\$(state_field ENG-22 stage)\" = qa ] && [ \"\$(state_field ENG-22 prNumber)\" = 7 ]"
 ok "draft-rework: the new head is what was pushed to the branch" "[ \"\$(git --git-dir='$T/origin.git' rev-parse refs/heads/factory/ENG-22)\" = '$H22' ] && grep -q 'recovered PR https://github.com/acme/test-app/pull/7: applied the new title and body' '$SFT/logs/factory.jsonl'"
+
+echo "--- draft-rework push failure: a rejected push exits nonzero and does not touch the claim"
+printf 'rework three amended\n' > "$W22/rw.txt"
+git -C "$W22" add rw.txt && git -C "$W22" commit -q --amend -m "feat: rework amended"
+H22A=$(git -C "$W22" rev-parse HEAD)
+: > "$STUB_LOG"; rm -f "$T/log/rework-edit-body"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_IS_DRAFT=true STUB_PR_EDIT_BODY="$T/log/rework-edit-body" "$B/pr.sh" ENG-22 "feat: rework final (ENG-22)" "$T/body" --draft > "$T/log/pr-rework-pushfail.out" 2>&1 || rc=$?
+ok "draft-rework push failure: pr.sh exits 1 and reports the failed push" "[ $rc = 1 ] && grep -q 'could not push factory/ENG-22' '$T/log/pr-rework-pushfail.out'"
+ok "draft-rework push failure: no create, edit or claim update is made" "! grep -q '^gh pr create ' '$STUB_LOG' && ! grep -q '^gh pr edit ' '$STUB_LOG' && [ \"\$(state_field ENG-22 draftOpen)\" = true ] && [ \"\$(state_field ENG-22 stage)\" = qa ] && [ \"\$(state_field ENG-22 prNumber)\" = 7 ]"
+ok "draft-rework push failure: the remote branch keeps the older head" "[ \"\$(git --git-dir='$T/origin.git' rev-parse refs/heads/factory/ENG-22)\" = '$H22' ] && [ \"\$(git -C '$W22' rev-parse HEAD)\" = '$H22A' ]"
+
+echo "--- draft recovery refuses an existing pull request that is already ready or its draft status is unreadable"
+W25=$(make_wt ENG-25 main)
+printf 'ready reuse\n' > "$W25/ready.txt"
+git -C "$W25" add ready.txt && git -C "$W25" commit -q -m "feat: ready reuse"
+"$B/claimctl.sh" claim ENG-25 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_IS_DRAFT=false "$B/pr.sh" ENG-25 "feat: ready reuse (ENG-25)" "$T/body" --draft > "$T/log/pr-readyreuse.out" 2>&1 || rc=$?
+ok "draft reuse ready PR: pr.sh exits 2 and refuses the ready pull request" "[ $rc = 2 ] && grep -q 'not a draft' '$T/log/pr-readyreuse.out' && grep -q '^gh pr view 7 ' '$STUB_LOG'"
+ok "draft reuse ready PR: no title/body edit and the claim stays claimed" "! grep -q '^gh pr edit ' '$STUB_LOG' && [ \"\$(state_field ENG-25 stage)\" = claimed ] && [ -z \"\$(state_field ENG-25 draftOpen)\" ] && [ -z \"\$(state_field ENG-25 prNumber)\" ]"
+: > "$STUB_LOG"
+rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one "$B/pr.sh" ENG-25 "feat: ready reuse (ENG-25)" "$T/body" --draft > "$T/log/pr-readyreuse-fail.out" 2>&1 || rc=$?
+ok "draft reuse unreadable draft status: pr.sh exits 1 and changes nothing" "[ $rc = 1 ] && grep -q 'cannot tell whether existing pull request' '$T/log/pr-readyreuse-fail.out' && ! grep -q '^gh pr edit ' '$STUB_LOG' && [ \"\$(state_field ENG-25 stage)\" = claimed ] && [ -z \"\$(state_field ENG-25 draftOpen)\" ]"
+
+echo "--- claim record failures in --draft and --ready exit nonzero instead of reporting success"
+mv "$B/claimctl.sh" "$B/claimctl.real"
+cat > "$B/claimctl.sh" <<'EOS'
+#!/bin/bash
+if [ "${STUB_CLAIMCTL_SET_STAGE_FAIL:-0}" = 1 ] && [ "$1" = set-stage ]; then
+  echo "claimctl.sh: simulated set-stage failure" >&2
+  exit 1
+fi
+exec "$(dirname "$0")/claimctl.real" "$@"
+EOS
+chmod +x "$B/claimctl.sh"
+W26=$(make_wt ENG-26 main)
+printf 'claim stage fail\n' > "$W26/claimfail.txt"
+git -C "$W26" add claimfail.txt && git -C "$W26" commit -q -m "feat: claim stage fail"
+"$B/claimctl.sh" claim ENG-26 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_CLAIMCTL_SET_STAGE_FAIL=1 "$B/pr.sh" ENG-26 "feat: claim stage fail (ENG-26)" "$T/body" --draft > "$T/log/pr-claimfail-draft.out" 2>&1 || rc=$?
+ok "draft claim stage failure: pr.sh exits 1 and reports the failed stage write" "[ $rc = 1 ] && grep -q 'could not set stage qa on claim ENG-26' '$T/log/pr-claimfail-draft.out'"
+ok "draft claim stage failure: create ran but the claim stays claimed with the fields recorded" "grep -q '^gh pr create .* --draft$' '$STUB_LOG' && [ \"\$(state_field ENG-26 stage)\" = claimed ] && [ \"\$(state_field ENG-26 draftOpen)\" = true ] && [ \"\$(state_field ENG-26 prNumber)\" = 1 ]"
+W27=$(make_wt ENG-27 main)
+printf 'ready stage fail\n' > "$W27/readystage.txt"
+git -C "$W27" add readystage.txt && git -C "$W27" commit -q -m "feat: ready stage fail"
+H27=$(git -C "$W27" rev-parse HEAD)
+"$B/claimctl.sh" claim ENG-27 || exit 1
+rc=0; "$B/pr.sh" ENG-27 "feat: ready stage fail (ENG-27)" "$T/body" --draft > "$T/log/pr-27-draft.out" 2>&1 || rc=$?
+ok "ready claim stage fixture: initial draft open succeeds" "[ $rc = 0 ] && [ \"\$(state_field ENG-27 stage)\" = qa ] && [ \"\$(state_field ENG-27 draftOpen)\" = true ]"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H27" STUB_CLAIMCTL_SET_STAGE_FAIL=1 "$B/pr.sh" ENG-27 "feat: final (ENG-27)" "$T/body" --ready > "$T/log/pr-claimfail-ready.out" 2>&1 || rc=$?
+ok "ready claim stage failure: pr.sh exits 1 after gh pr ready and reports the failed stage write" "[ $rc = 1 ] && grep -q 'could not set stage review on claim ENG-27' '$T/log/pr-claimfail-ready.out' && grep -q '^gh pr ready 1 -R acme/test-app$' '$STUB_LOG'"
+ok "ready claim stage failure: draftOpen is cleared but the claim stays qa instead of review" "[ \"\$(state_field ENG-27 stage)\" = qa ] && jq -e '.draftOpen==false' '$SFT/state/claims/test-app/ENG-27/state.json' >/dev/null"
+mv "$B/claimctl.real" "$B/claimctl.sh"
+chmod +x "$B/claimctl.sh"
 
 echo "--- gitlab-create-exists: FORGE=gitlab recovery runs bin/pr.sh end to end against the glab stub"
 jq '.repositories["Test App"] = ((.repositories["Test App"] | del(.github)) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/test-app",baseBranch:"main"})' "$P" > "$T/pol" && mv "$T/pol" "$P"
