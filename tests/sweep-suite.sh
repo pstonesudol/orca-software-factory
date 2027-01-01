@@ -528,6 +528,15 @@ reset_status; clear_stubs; export STUB_release_holds_OUT='skip ENG-1: cannot cle
 ok "DEV-885 stub: a failed release-holds hold clear is a failure report even when it exits 0" "[ $rc = 0 ] && grep -q 'Outcome: failure' '$T/out' && jq -e '.outcome==\"failure\" and (.decisions|length)==0 and (.failures|length)==1 and .failures[0].script==\"release-holds.sh\" and .failures[0].exitCode==1 and .failures[0].lines==[\"skip ENG-1: cannot clear hold\"]' '$(RJ health)' >/dev/null && grep -q '^score-failures ' '$T/calls'"
 cat > "$SF/precheck-health.sh" <<'EOS'
 #!/bin/bash
+echo "dry-run release-holds WOULD release ENG-1: blockerIssue ENG-9 settled (resume stage architect)"
+echo "dry-run release-holds WOULD release ENG-2: blockerIssue ENG-10 settled (resume stage architect)"
+exit 0
+EOS
+chmod +x "$SF/precheck-health.sh"
+reset_status; clear_stubs; export STUB_release_holds_OUT=$'skip ENG-1: cannot clear blockerIssue\nskip ENG-2: cannot clear stale blockerIssue'; run health
+ok "DEV-885 stub: failed blockerIssue hold clears are one failure entry with both lines in order" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and (.decisions|length)==0 and (.failures|length)==1 and .failures[0].script==\"release-holds.sh\" and .failures[0].exitCode==1 and .failures[0].lines==[\"skip ENG-1: cannot clear blockerIssue\",\"skip ENG-2: cannot clear stale blockerIssue\"]' '$(RJ health)' >/dev/null"
+cat > "$SF/precheck-health.sh" <<'EOS'
+#!/bin/bash
 echo "dry-run recover WOULD resume ENG-1 stage dev"
 exit 0
 EOS
