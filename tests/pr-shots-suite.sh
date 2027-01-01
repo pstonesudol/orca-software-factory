@@ -16,6 +16,10 @@ cat > "$T/stub/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in "auth status") echo "Logged in"; exit 0;; esac
+if [ "$1" = pr ] && [ "$2" = list ]; then
+  echo '[]'
+  exit 0
+fi
 if [ "$1" = pr ] && [ "$2" = create ]; then
   prev=""
   for a in "$@"; do
