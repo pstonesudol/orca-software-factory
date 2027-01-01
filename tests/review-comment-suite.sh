@@ -91,5 +91,12 @@ rc=0; "$SF/bin/review-comment.sh" ENG-4 12 APPROVED "$T/review.md" "$T/qa-valid.
 BODY4="$SF/tmp/review-comment-ENG-4-12.md"
 ok "no environment values: full mode marker and Full scope line" "[ $rc = 0 ] && grep -q 'mode=full -->$' '$BODY4' && grep -qx 'Review scope: Full' '$BODY4' && ! grep -q 'Short review verdict:' '$BODY4'"
 
+echo "--- a posted full review clears the one-head needs full marker"
+mkdir -p "$SF/state/claims/test-app/ENG-5"
+echo '{"issue":"ENG-5","stage":"review","reviewApproved":false,"reviewNeedsFullHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' > "$SF/state/claims/test-app/ENG-5/state.json"
+: > "$STUB_LOG"
+rc=0; "$SF/bin/review-comment.sh" ENG-5 12 APPROVED "$T/review.md" "$T/qa-valid.md" reviewer-model qa-model > "$T/rc7.out" 2>&1 || rc=$?
+ok "posted review clears reviewNeedsFullHead and records approval" "[ $rc = 0 ] && jq -e '.reviewApproved==true and (has(\"reviewNeedsFullHead\")|not)' '$SF/state/claims/test-app/ENG-5/state.json' >/dev/null"
+
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]

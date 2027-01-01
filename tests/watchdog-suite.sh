@@ -1438,5 +1438,10 @@ jq '.reviewNeedsFullHead="cccc3333" | .reviewMode="full" | .reviewScopeHead="ccc
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-short-discarded" 2>&1; rc=$?
 ok "discarded short verdict is review work in flight, never settled" "[ $rc = 0 ] && grep -q 'ok ENG-1: review work in flight' '$T/log/wd-short-discarded' && ! grep -q 'WOULD release' '$T/log/wd-short-discarded' && ! grep -q 'worker-show\|needs-human' '$STUB_LOG'"
+state review "$NOW" "" "$NOW"
+jq '.reviewApproved=true | .reviewPostedHead="cccc3333" | .reviewNeedsFullHead="cccc3333" | .reviewMode="full" | .reviewScopeHead="cccc3333"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-short-posted" 2>&1; rc=$?
+ok "a needs full marker already satisfied by a posted head is not review work in flight" "[ $rc = 0 ] && ! grep -q 'review work in flight' '$T/log/wd-short-posted' && grep -q 'ok ENG-1: stage review' '$T/log/wd-short-posted' && ! grep -q 'WOULD release' '$T/log/wd-short-posted'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

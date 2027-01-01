@@ -1841,4 +1841,13 @@ jq --arg n "$NOW_S" '.reviewNeedsFullHead="ccccccccccccccccccccccccccccccccccccc
 "$SFT/bin/recover.sh" > "$T/log/recover-short-discarded" 2>&1; rc=$?
 ok "discarded short verdict relaunches a review and is never treated as approved" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-short-discarded' && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ] && ! grep -q 'restarted merge\|rerun merge queue' '$T/log/recover-short-discarded' && jq -e '.stage==\"review\" and (.reviewApproved // false)==false' '$F' >/dev/null"
 
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg h "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" '.reviewApproved=true | .reviewPostedHead=$h | .reviewNeedsFullHead=$h | .reviewMode="full" | .reviewScopeHead=$h | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-short-posted-head" 2>&1; rc=$?
+ok "a needs full marker already satisfied by a posted head does not block the approved review path" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-short-posted-head' && ! grep -q 'WOULD resume' '$T/log/recover-short-posted-head'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

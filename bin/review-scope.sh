@@ -17,10 +17,10 @@ fail_closed_path() { # LOWERCASE_PATH
   case "$b" in
     dockerfile*|containerfile*) return 0;;
     sudoers*|*.service|*.plist|authorized_keys|known_hosts|codeowners) return 0;;
-    .env*|*secret*|*credential*|id_rsa*|id_ed25519*|*.pem|*.key) return 0;;
     *_migration.*) return 0;;
   esac
   case "/$p/" in
+    */.env*/*|*/*secret*/*|*/*credential*/*|*/id_rsa*/*|*/id_ed25519*/*|*/*.pem/*|*/*.key/*) return 0;;
     */migrate/*|*/migration/*|*/migrations/*|*/alembic/versions/*) return 0;;
   esac
   return 1

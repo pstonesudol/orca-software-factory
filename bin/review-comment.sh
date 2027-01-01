@@ -50,6 +50,11 @@ if [ "$V" = "APPROVED" ]; then "$SF/bin/claimctl.sh" set-field "$K" reviewApprov
 else "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false; fi
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedHead "$HEAD"
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedAt "$(date -u +%FT%TZ)"
+# A posted review satisfies any one head needs-full marker from a discarded short verdict.
+CF="$(claim_dir "$K")/state.json"
+if [ -f "$CF" ]; then
+  jq 'del(.reviewNeedsFullHead)' "$CF" > "$CF.tmp.$$" && mv "$CF.tmp.$$" "$CF" || rm -f "$CF.tmp.$$"
+fi
 ROUND=0; FINDINGS=0; BLOCKING=0; NEW=0; REPEATED=0; CHANGES_REQUESTED=0
 SUMMARY=""
 if REC_OUT=$(REVIEW_MODE="$MODE" REVIEW_SHORT_BASE="$SHORT_BASE" REVIEW_SHORT_VERDICT="$SHORT_VERDICT" REVIEW_FULL_VERDICT="$FULL_VERDICT" "$SF/bin/findings.sh" record "$K" "$PR" "$V" "$RF" "$HEAD" 2>&1); then

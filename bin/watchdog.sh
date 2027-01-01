@@ -314,7 +314,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     unlock_claim; continue
   fi
   SHORT_PENDING_HEAD=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.head // "") else "" end' "$F" 2>/dev/null) || SHORT_PENDING_HEAD=""
-  NEEDS_FULL_HEAD=$(jq -r 'if (.reviewNeedsFullHead|type)=="string" then .reviewNeedsFullHead else "" end' "$F" 2>/dev/null) || NEEDS_FULL_HEAD=""
+  NEEDS_FULL_HEAD=$(jq -r 'if (.reviewNeedsFullHead|type)=="string" and .reviewNeedsFullHead != "" and .reviewNeedsFullHead != ((.reviewPostedHead // "")|tostring) then .reviewNeedsFullHead else "" end' "$F" 2>/dev/null) || NEEDS_FULL_HEAD=""
   if [ "$STAGE" = "review" ] && { [ -n "$SHORT_PENDING_HEAD" ] || [ -n "$NEEDS_FULL_HEAD" ]; }; then
     RHEAD_LABEL=$SHORT_PENDING_HEAD
     [ -n "$RHEAD_LABEL" ] || RHEAD_LABEL=$NEEDS_FULL_HEAD
