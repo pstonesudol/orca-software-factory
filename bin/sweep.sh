@@ -167,6 +167,9 @@ job_main() {
   local work="$dir/work.$$" outs fails decs seq=0 claimed_count=0 started_count=0
   local LAST_OUT="" LAST_GATE_OUT="" LAST_RC=0 caller_rc caller_handle caller_msg
   unset FACTORY_PROJECT
+  # Drop the inherited AI session id: Orca refuses --from with consumer_fenced while it is set, and
+  # every Orca call of the job must act as the script runner instead of that session.
+  unset ORCA_AGENT_SESSION_ID
   # Keep the __job arguments so a replacement restart stays in the job process.
   set -- __job "$kind" "$dir" "$id" "$started_at"
   # The job itself holds a running record; the then-waited precheck process holds none.
@@ -424,6 +427,7 @@ job_main() {
   else
     export ORCA_TERMINAL_HANDLE="$caller_handle"
     export FACTORY_SCRIPT_START=1
+    export FACTORY_START_FAILURES="$work/start-failures"
     case "$kind" in
       intake)
         run_handoffs
@@ -561,6 +565,14 @@ job_main() {
         fi
         ;;
     esac
+  fi
+
+  if [ -n "${FACTORY_START_FAILURES:-}" ] && [ -s "$FACTORY_START_FAILURES" ]; then
+    local uniq_failures="$work/start-failures.uniq"
+    if ! awk '!seen[$0]++' "$FACTORY_START_FAILURES" > "$uniq_failures" 2>/dev/null; then
+      cp "$FACTORY_START_FAILURES" "$uniq_failures" 2>/dev/null || : > "$uniq_failures"
+    fi
+    if [ -s "$uniq_failures" ]; then record_failure run.sh 1 "$uniq_failures"; fi
   fi
 
   local outcome dec_count fail_count seconds fin rj cleanf
