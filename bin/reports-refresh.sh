@@ -20,6 +20,20 @@ now_iso() { date -u +%FT%TZ; }
 iso_from_epoch() { # EPOCH -> UTC timestamp
   date -u -r "$1" +%FT%TZ 2>/dev/null || date -u -d "@$1" +%FT%TZ
 }
+iso_epoch() { # ISO -> epoch seconds
+  date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null || date -u -d "$1" +%s
+}
+history_cutoff() { # DAY -> UTC day 399 days before DAY
+  local day_epoch
+  day_epoch=$(date -u -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null || date -u -d "$1" +%s) || { printf '%s' "$1"; return; }
+  case "$day_epoch" in ''|*[!0-9]*) printf '%s' "$1"; return;; esac
+  iso_from_epoch "$((day_epoch - 399 * 86400))" | cut -c1-10
+}
+iso_day() { # ISO timestamp -> UTC day, or empty when malformed
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) printf '%s' "${1%%T*}";;
+  esac
+}
 
 DUE_JQ='
 def old($t; $secs; $now):
@@ -265,7 +279,6 @@ set +u
 set -u
 
 WORKDIR="$STATE/work"
-CUTOFF_DAY=""
 state_update() {
   local tmp="$STATE/.state.json.tmp.$$"
   if jq -c "$@" "$STATE_FILE" > "$tmp" 2>/dev/null && jq -e . "$tmp" >/dev/null 2>&1; then
@@ -368,13 +381,11 @@ cleanup_work() {
   mkdir -p "$WORKDIR" 2>/dev/null || true
 }
 
-TODAY=$(date -u +%Y-%m-%d)
-TODAY_EPOCH=$(date -u -j -f "%Y-%m-%d" "$TODAY" +%s 2>/dev/null || date -u -d "$TODAY" +%s)
-CUTOFF_DAY=$(iso_from_epoch "$((TODAY_EPOCH - 399 * 86400))" | cut -c1-10)
 TRIGGER="${FACTORY_REPORTS_TRIGGER:-request}"
 case "$TRIGGER" in request|daily) ;; *) TRIGGER=request;; esac
 
 STARTED_AT=$(now_iso)
+TODAY=${STARTED_AT%%T*}
 if [ "$TRIGGER" = "daily" ]; then
   state_update --arg at "$STARTED_AT" --arg trigger "$TRIGGER" --arg today "$TODAY" \
     '.lastDailyDay = $today | .refresh = {startedAt:$at, finishedAt:null, trigger:$trigger, outcome:null}' \
@@ -385,6 +396,10 @@ else
     || { echo "reports-refresh.sh: cannot write the reports state" >&2; exit 1; }
 fi
 
+# Keep 2000 GitHub calls for intake and merging, plus a 500 call budget for the coming repository read
+# (about 22 calls per pull request at limit 20, plus lookups).
+GITHUB_RESERVE_CALLS=2000
+GITHUB_READ_BUDGET_CALLS=500
 TOTAL_LIMIT=3600
 case "${FACTORY_REPORTS_TOTAL_TIMEOUT:-}" in
   ''|*[!0-9]*|0) ;;
@@ -673,15 +688,18 @@ def opt_int: (. == null) or ((type == "number") and (. == floor) and (. >= 0));
   end
 '
 
-NOW_EPOCH=$(date -u +%s)
 report_due() { # KEY THRESHOLD
-  jq -r --arg key "$1" --argjson secs "$2" --argjson now "$NOW_EPOCH" "$DUE_JQ"'
+  local now
+  now=$(date -u +%s)
+  jq -r --arg key "$1" --argjson secs "$2" --argjson now "$now" "$DUE_JQ"'
     .reports[$key] as $r
     | if old($r.good.calculatedAt; $secs; $now) and old($r.attemptAt; $secs; $now) then true else false end
   ' "$STATE_FILE" 2>/dev/null
 }
 repo_due() { # SLUG
-  jq -r --arg slug "$1" --argjson now "$NOW_EPOCH" "$DUE_JQ"'
+  local now
+  now=$(date -u +%s)
+  jq -r --arg slug "$1" --argjson now "$now" "$DUE_JQ"'
     ((.reports.mergeTimes.repositories // []) | map(select(type == "object" and .repository == $slug)) | first // null) as $row
     | if $row == null then true else old($row.attemptAt; 3600; $now) end
   ' "$STATE_FILE" 2>/dev/null
@@ -722,8 +740,14 @@ else
   state_update '.reports.mergeTimes.problem = "policy could not be read"' || true
   ANY_PROBLEM=1
 fi
-TODAY_FROM_7=$(iso_from_epoch "$((NOW_EPOCH - 7 * 86400))")
-TODAY_FROM_1=$(iso_from_epoch "$((NOW_EPOCH - 1 * 86400))")
+set_calc_time() {
+  CALC=$(now_iso)
+  CALC_DAY=${CALC%%T*}
+  CALC_EPOCH=$(iso_epoch "$CALC")
+  CALC_CUTOFF=$(history_cutoff "$CALC_DAY")
+  CALC_FROM_7=$(iso_from_epoch "$((CALC_EPOCH - 7 * 86400))")
+  CALC_FROM_1=$(iso_from_epoch "$((CALC_EPOCH - 1 * 86400))")
+}
 
 # ---- tokens ----
 DUE_TOKENS=$(report_due tokens 600)
@@ -745,10 +769,10 @@ if [ "$DUE_TOKENS" = "true" ]; then
       run_step "$OUT" "$STEP_TIMEOUT" bash "$DIR/usage.sh" --json --days 7
       [ "$STOP_SIGNAL" = 1 ] && handle_stop
       if [ "$LIMIT_RC" = 0 ]; then
-        CALC=$(now_iso)
-        if jq -c --arg calc "$CALC" --argjson days 7 --arg fallback_from "$TODAY_FROM_7" "$TOKENS_NORM_JQ" "$OUT" > "$WORKDIR/tokens.norm" 2>/dev/null && jq -e . "$WORKDIR/tokens.norm" >/dev/null 2>&1; then
+        set_calc_time
+        if jq -c --arg calc "$CALC" --argjson days 7 --arg fallback_from "$CALC_FROM_7" "$TOKENS_NORM_JQ" "$OUT" > "$WORKDIR/tokens.norm" 2>/dev/null && jq -e . "$WORKDIR/tokens.norm" >/dev/null 2>&1; then
           state_update --slurpfile norm "$WORKDIR/tokens.norm" '.reports.tokens.good = $norm[0] | .reports.tokens.outcome = "ok" | .reports.tokens.problem = null' || true
-          history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --slurpfile g "$WORKDIR/tokens.norm" "$HISTORY_DEFS"'
+          history_update --arg day "$CALC_DAY" --arg cutoff "$CALC_CUTOFF" --slurpfile g "$WORKDIR/tokens.norm" "$HISTORY_DEFS"'
             upsert_factory($day; {
               tokens: ($g[0].data.totals // null),
               cost: {totalUsd: ($g[0].data.cost.totalUsd // null),
@@ -790,10 +814,10 @@ if [ "$DUE_CONTEXT" = "true" ]; then
       run_step "$OUT" "$STEP_TIMEOUT" bash "$DIR/context-size.sh" --json --days 1
       [ "$STOP_SIGNAL" = 1 ] && handle_stop
       if [ "$LIMIT_RC" = 0 ]; then
-        CALC=$(now_iso)
-        if jq -c --arg calc "$CALC" --arg fallback_from "$TODAY_FROM_1" "$CONV_NORM_JQ" "$OUT" > "$WORKDIR/context.norm" 2>/dev/null && jq -e . "$WORKDIR/context.norm" >/dev/null 2>&1; then
+        set_calc_time
+        if jq -c --arg calc "$CALC" --arg fallback_from "$CALC_FROM_1" "$CONV_NORM_JQ" "$OUT" > "$WORKDIR/context.norm" 2>/dev/null && jq -e . "$WORKDIR/context.norm" >/dev/null 2>&1; then
           state_update --slurpfile norm "$WORKDIR/context.norm" '.reports.conversationSize.good = $norm[0] | .reports.conversationSize.outcome = "ok" | .reports.conversationSize.problem = null' || true
-          history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --slurpfile g "$WORKDIR/context.norm" "$HISTORY_DEFS"'
+          history_update --arg day "$CALC_DAY" --arg cutoff "$CALC_CUTOFF" --slurpfile g "$WORKDIR/context.norm" "$HISTORY_DEFS"'
             upsert_factory($day; {conversationSize: $g[0].data}) | prune_history($cutoff)
           ' || true
           ANY_SUCCESS=1
@@ -883,7 +907,7 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   elif [ "$r_forge" = "github" ]; then
     case "$RATE" in
       ''|*[!0-9]*) SKIP=1;;
-      *) [ "$RATE" -ge 2000 ] || SKIP=1;;
+      *) [ "$RATE" -ge $((GITHUB_RESERVE_CALLS + GITHUB_READ_BUDGET_CALLS)) ] || SKIP=1;;
     esac
   fi
   if [ "$SKIP" = 1 ]; then
@@ -906,12 +930,12 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   run_step "$OUT" "$STEP_TIMEOUT" bash "$DIR/merge-metrics.sh" --project "$r_project" --days 7 --limit 20 --json
   [ "$STOP_SIGNAL" = 1 ] && handle_stop
   if [ "$LIMIT_RC" = 0 ]; then
-    CALC=$(now_iso)
-    if jq -c --arg calc "$CALC" --arg fallback_from "$TODAY_FROM_7" "$MERGE_NORM_JQ" "$OUT" > "$WORKDIR/merge.norm" 2>/dev/null && jq -e . "$WORKDIR/merge.norm" >/dev/null 2>&1; then
+    set_calc_time
+    if jq -c --arg calc "$CALC" --arg fallback_from "$CALC_FROM_7" "$MERGE_NORM_JQ" "$OUT" > "$WORKDIR/merge.norm" 2>/dev/null && jq -e . "$WORKDIR/merge.norm" >/dev/null 2>&1; then
       state_update --arg slug "$r_slug" --slurpfile norm "$WORKDIR/merge.norm" '
         .reports.mergeTimes.repositories |= map(if .repository == $slug then .good = $norm[0] | .outcome = "ok" | .problem = null else . end)
       ' || true
-      history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --arg project "$r_project" --arg repository "$r_slug" --slurpfile g "$WORKDIR/merge.norm" "$HISTORY_DEFS"'
+      history_update --arg day "$CALC_DAY" --arg cutoff "$CALC_CUTOFF" --arg project "$r_project" --arg repository "$r_slug" --slurpfile g "$WORKDIR/merge.norm" "$HISTORY_DEFS"'
         upsert_repo($day; $project; $repository; $g[0].data) | prune_history($cutoff)
       ' || true
       ANY_SUCCESS=1
@@ -930,33 +954,43 @@ done <<EOF
 $DUE_ROWS
 EOF
 
-# Fill today's history from stored results whose good calculatedAt is still fresh (not due) and not already recorded.
+# Fill history from stored results whose good calculatedAt is still fresh (not due) and not already recorded.
 FILL_NOW=$(date -u +%s)
 if [ "$DUE_TOKENS" != "true" ]; then
-  HAS_TOK=$(jq -r --arg day "$TODAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.tokens // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_TOK=yes
-  if [ "$HAS_TOK" = "no" ]; then
-    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
-      ($st[0].reports.tokens.good) as $good
-      | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
-          upsert_factory($day; {
-            tokens: ($good.data.totals // null),
-            cost: {totalUsd: ($good.data.cost.totalUsd // null),
-                   perMergedPullRequestUsd: ($good.data.cost.perMergedPullRequestUsd // null),
-                   unpricedTokens: ($good.data.cost.unpricedTokens // null)}
-          }) | prune_history($cutoff)
-        else . end
-    ' || true
+  GOOD_ISO=$(jq -r '.reports.tokens.good.calculatedAt // empty' "$STATE_FILE" 2>/dev/null) || GOOD_ISO=""
+  GOOD_DAY=$(iso_day "$GOOD_ISO")
+  if [ -n "$GOOD_DAY" ]; then
+    HAS_TOK=$(jq -r --arg day "$GOOD_DAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.tokens // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_TOK=yes
+    if [ "$HAS_TOK" = "no" ]; then
+      GOOD_CUTOFF=$(history_cutoff "$GOOD_DAY")
+      history_update --arg day "$GOOD_DAY" --arg cutoff "$GOOD_CUTOFF" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
+        ($st[0].reports.tokens.good) as $good
+        | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
+            upsert_factory($day; {
+              tokens: ($good.data.totals // null),
+              cost: {totalUsd: ($good.data.cost.totalUsd // null),
+                     perMergedPullRequestUsd: ($good.data.cost.perMergedPullRequestUsd // null),
+                     unpricedTokens: ($good.data.cost.unpricedTokens // null)}
+            }) | prune_history($cutoff)
+          else . end
+      ' || true
+    fi
   fi
 fi
 if [ "$DUE_CONTEXT" != "true" ]; then
-  HAS_CONV=$(jq -r --arg day "$TODAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.conversationSize // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_CONV=yes
-  if [ "$HAS_CONV" = "no" ]; then
-    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
-      ($st[0].reports.conversationSize.good) as $good
-      | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
-          upsert_factory($day; {conversationSize: $good.data}) | prune_history($cutoff)
-        else . end
-    ' || true
+  GOOD_ISO=$(jq -r '.reports.conversationSize.good.calculatedAt // empty' "$STATE_FILE" 2>/dev/null) || GOOD_ISO=""
+  GOOD_DAY=$(iso_day "$GOOD_ISO")
+  if [ -n "$GOOD_DAY" ]; then
+    HAS_CONV=$(jq -r --arg day "$GOOD_DAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.conversationSize // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_CONV=yes
+    if [ "$HAS_CONV" = "no" ]; then
+      GOOD_CUTOFF=$(history_cutoff "$GOOD_DAY")
+      history_update --arg day "$GOOD_DAY" --arg cutoff "$GOOD_CUTOFF" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
+        ($st[0].reports.conversationSize.good) as $good
+        | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
+            upsert_factory($day; {conversationSize: $good.data}) | prune_history($cutoff)
+          else . end
+      ' || true
+    fi
   fi
 fi
 SEEN_FILL=$'\n'
@@ -967,11 +1001,15 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   case "$DUE_REPO_LIST" in *$'\n'"$r_slug"$'\n'*) continue;; esac
   DUE_REPO=$(repo_due "$r_slug")
   [ "$DUE_REPO" = "true" ] && continue
-  HAS_REPO=$(jq -r --arg day "$TODAY" --arg slug "$r_slug" '
+  GOOD_ISO=$(jq -r --arg slug "$r_slug" '((.reports.mergeTimes.repositories // []) | map(select(type == "object" and .repository == $slug)) | first // {}) | .good.calculatedAt // empty' "$STATE_FILE" 2>/dev/null) || GOOD_ISO=""
+  GOOD_DAY=$(iso_day "$GOOD_ISO")
+  [ -n "$GOOD_DAY" ] || continue
+  HAS_REPO=$(jq -r --arg day "$GOOD_DAY" --arg slug "$r_slug" '
     ([.repositories[]? | select(.day == $day and .repository == $slug)] | last // {}) | if (.mergeTimes // null) == null then "no" else "yes" end
   ' "$HISTORY_FILE" 2>/dev/null) || HAS_REPO=yes
   if [ "$HAS_REPO" = "no" ]; then
-    history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --argjson now "$FILL_NOW" --arg project "$r_project" --arg repository "$r_slug" --slurpfile st "$STATE_FILE" --arg slug "$r_slug" "$HISTORY_DEFS"'
+    GOOD_CUTOFF=$(history_cutoff "$GOOD_DAY")
+    history_update --arg day "$GOOD_DAY" --arg cutoff "$GOOD_CUTOFF" --argjson now "$FILL_NOW" --arg project "$r_project" --arg repository "$r_slug" --slurpfile st "$STATE_FILE" --arg slug "$r_slug" "$HISTORY_DEFS"'
       ((($st[0].reports.mergeTimes.repositories // []) | map(select(type == "object" and .repository == $slug)) | first) // null) as $row
       | if $row != null and ($row.good|type) == "object" and ($row.good.data|type) == "object" and fresh_ts($row.good.calculatedAt; 3600; $now) then
           upsert_repo($day; $project; $repository; $row.good.data) | prune_history($cutoff)

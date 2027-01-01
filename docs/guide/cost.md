@@ -38,7 +38,7 @@ It calls `bin/worker-report.sh --no-usage` and `bin/score-summary.sh` once each 
 It also includes `refresh`, `slowReports` and `history` beside the quick reports, reading `state/reports/state.json` and `state/reports/history.json` in one bounded `jq` step.
 `bin/reports.sh refresh --json [--daily]` starts a detached background refresh of tokens and cost from `bin/usage.sh --json --days 7`, conversation size from `bin/context-size.sh --json --days 1`, and merge times per repository from `bin/merge-metrics.sh --project KEY --days 7 --limit 20 --json`.
 A refresh runs at nice 19 with a 20 minute limit for tokens and conversation size, a 10 minute limit per repository and a 60 minute total limit, one refresh at a time under a kernel `flock`.
-Results younger than 10 minutes and repository reads from the last hour are not calculated again, GitHub reads leave at least 2000 calls and skip a repository with the fixed reason `GitHub limit is low` below that, and a failed or stopped refresh keeps the last good result with its real age and one fixed problem reason.
+Results younger than 10 minutes and repository reads from the last hour are not calculated again, GitHub reads start only with at least 2500 calls left, the 2000 call reserve plus a 500 call budget for the coming read, and skip a repository with the fixed reason `GitHub limit is low` below that, and a failed or stopped refresh keeps the last good result with its real age and one fixed problem reason.
 The stored history has one entry per UTC day for the factory and one per UTC day and repository, keeps 400 days and marks days without data as missing.
 
 ## Sweep cost comparison

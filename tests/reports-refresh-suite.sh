@@ -8,10 +8,10 @@ D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-reports-refresh-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd)
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/home" "$T/stub" "$T/bin"
+mkdir -p "$T/home" "$T/stub" "$T/fakebin" "$T/bin"
 cp -R "$D/bin/." "$T/bin/" || exit 2
 chmod +x "$T/bin/"*.sh 2>/dev/null || true
-export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+export HOME="$T/home" PATH="$T/fakebin:$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 export FACTORY_REPORTS_SWEEP=0
 export STUB_LOG="$T/calls"
 SF="$HOME/.orca/software-factory"
@@ -34,7 +34,10 @@ if [ "$1 $2" = "api rate_limit" ]; then
   if [ "$mode" = fail ]; then echo "gh: simulated rate read failure" >&2; exit 1; fi
   if [ "$mode" = low ]; then echo '{"resources":{"core":{"remaining":100}}}'; exit 0; fi
   if [ "$mode" = hang ]; then sleep 30; echo '{"resources":{"core":{"remaining":5000}}}'; exit 0; fi
-  echo '{"resources":{"core":{"remaining":5000}}}'; exit 0
+  case "$mode" in
+    ''|high|*[!0-9]*) echo '{"resources":{"core":{"remaining":5000}}}'; exit 0;;
+    *) printf '{"resources":{"core":{"remaining":%s}}}\n' "$mode"; exit 0;;
+  esac
 fi
 echo "UNEXPECTED gh $*" >> "$STUB_LOG"
 exit 99
@@ -44,7 +47,23 @@ cat > "$T/stub/glab" <<'STUB'
 echo "UNEXPECTED glab $*" >> "$STUB_LOG"
 exit 99
 STUB
-chmod +x "$T/stub/gh" "$T/stub/glab"
+cat > "$T/fakebin/date" <<'STUB'
+#!/bin/bash
+if [ -n "${FAKE_CLOCK_FILE:-}" ] && [ -f "$FAKE_CLOCK_FILE" ]; then
+  n=$(cat "$FAKE_CLOCK_FILE" 2>/dev/null)
+  case "$n" in
+    ''|*[!0-9]*) ;;
+    *)
+      case "$*" in
+        "-u +%s") printf '%s\n' "$n"; exit 0;;
+        "-u +%FT%TZ") command -p date -u -r "$n" +%FT%TZ 2>/dev/null || command -p date -u -d "@$n" +%FT%TZ; exit 0;;
+        "-u +%Y-%m-%d") command -p date -u -r "$n" +%Y-%m-%d 2>/dev/null || command -p date -u -d "@$n" +%Y-%m-%d; exit 0;;
+      esac;;
+  esac
+fi
+command -p date "$@"
+STUB
+chmod +x "$T/stub/gh" "$T/stub/glab" "$T/fakebin/date"
 export T
 
 write_stubs() {
@@ -79,7 +98,7 @@ reset_env() {
   jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
   : > "$STUB_LOG"
   echo high > "$T/rate_mode"
-  unset NICE_FILE USAGE_BEFORE USAGE_OUT_FILE USAGE_RC CONTEXT_BEFORE CONTEXT_OUT_FILE CONTEXT_RC MERGE_BEFORE MERGE_OUT_FILE MERGE_RC
+  unset NICE_FILE USAGE_BEFORE USAGE_OUT_FILE USAGE_RC CONTEXT_BEFORE CONTEXT_OUT_FILE CONTEXT_RC MERGE_BEFORE MERGE_OUT_FILE MERGE_RC FAKE_CLOCK_FILE
   write_stubs
 }
 
@@ -480,6 +499,31 @@ jq -n --arg today "$(date -u +%Y-%m-%d)" '
 ' > "$SF/state/reports/history.json"
 refresh_req --json; wait_done
 ok "history 401 days is cut to the newest 400 days" "jq -e '.factory | length == 400' '$SF/state/reports/history.json' >/dev/null 2>&1"
+# A refresh that crosses UTC midnight records each result under its calculation day.
+reset_env
+mkdir -p "$SF/state/reports"
+PREV_DAY="2026-12-31"
+NEW_DAY="2027-01-01"
+START_EPOCH=$(iso_epoch "2026-12-31T23:59:50Z")
+ADVANCE_EPOCH=$(iso_epoch "2027-01-01T00:00:01Z")
+printf '%s\n' "$START_EPOCH" > "$T/fake-clock"
+export FAKE_CLOCK_FILE="$T/fake-clock"
+cat > "$T/advance-clock.sh" <<EOS
+#!/bin/bash
+printf '%s\n' "$ADVANCE_EPOCH" > "\$FAKE_CLOCK_FILE"
+EOS
+chmod +x "$T/advance-clock.sh"
+export USAGE_BEFORE="$T/advance-clock.sh"
+jq -n --arg day "$PREV_DAY" '
+  {schemaVersion:1, note:"x",
+   factory:[{day:$day, tokens:{total:999}, cost:{totalUsd:9.99, perMergedPullRequestUsd:4.99, unpricedTokens:7}, conversationSize:{complete:true, limit:200000, workers:{measured:9}, leads:{measured:9}}}],
+   repositories:[{day:$day, project:"Acme Storefront", repository:"storefront", mergeTimes:{sampled:7, truncated:false}}]}
+' > "$SF/state/reports/history.json"
+refresh_req --json
+wait_done
+ok "a refresh that crosses UTC midnight keeps the previous day's factory and repository history" "jq -e --arg d '$PREV_DAY' '([.factory[] | select(.day == \$d)][0].tokens.total) == 999 and ([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 9 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")][0].mergeTimes.sampled) == 7' '$SF/state/reports/history.json' >/dev/null 2>&1"
+ok "a refresh that crosses UTC midnight records each result under its calculation day" "jq -e --arg d '$NEW_DAY' '([.factory[] | select(.day == \$d)][0].tokens.total) == 100 and ([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 1 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")][0].mergeTimes.sampled) == 3' '$SF/state/reports/history.json' >/dev/null 2>&1"
+unset USAGE_BEFORE FAKE_CLOCK_FILE
 
 echo "--- 11. cost"
 reset_env
@@ -504,6 +548,15 @@ echo low > "$T/rate_mode"
 refresh_req --json; wait_done
 show_req
 ok "a low GitHub limit skips the repository read with the fixed reason" "[ \"$(calls merge)\" = 0 ] && jq -e '([.slowReports.mergeTimes.repositories[] | select(.repository == \"storefront\")][0] | .state == \"unavailable\" and .problem == \"GitHub limit is low\")' '$T/show.out' >/dev/null 2>&1"
+reset_env
+echo 2499 > "$T/rate_mode"
+refresh_req --json; wait_done
+show_req
+ok "2499 GitHub calls left skips the repository read" "[ \"$(calls merge)\" = 0 ] && jq -e '([.slowReports.mergeTimes.repositories[] | select(.repository == \"storefront\")][0] | .state == \"unavailable\" and .problem == \"GitHub limit is low\")' '$T/show.out' >/dev/null 2>&1"
+reset_env
+echo 2500 > "$T/rate_mode"
+refresh_req --json; wait_done
+ok "2500 GitHub calls left reads the repository" "grep -q 'merge --project Acme Storefront ' '$STUB_LOG' && jq -e '.refresh.outcome == \"ok\"' '$SF/state/reports/state.json' >/dev/null 2>&1"
 reset_env
 echo fail > "$T/rate_mode"
 refresh_req --json; wait_done
