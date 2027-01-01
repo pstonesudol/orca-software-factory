@@ -170,7 +170,7 @@ if [ "$CMD" = "refresh" ]; then
 use strict;
 use warnings;
 use Fcntl qw(:flock O_RDWR O_CREAT F_GETFD F_SETFD FD_CLOEXEC);
-use POSIX qw(setsid);
+use POSIX qw(setsid nice);
 use Time::HiRes qw(sleep);
 my ($lock, $script, $trigger, $daily) = @ARGV;
 my $fh;
@@ -218,7 +218,11 @@ if ($pid == 0) {
   $ENV{FACTORY_REPORTS_RUN} = "1";
   $ENV{FACTORY_REPORTS_LOCK_FD} = fileno($fh);
   $ENV{FACTORY_REPORTS_TRIGGER} = $trigger;
-  exec("nice", "-n", "19", "bash", $script, "run") or exit 1;
+  my $current = nice(0);
+  $current = defined $current ? 0 + $current : 0;
+  my $delta = $current < 19 ? 19 - $current : 0;
+  nice($delta) if $delta > 0;
+  exec("bash", $script, "run") or exit 1;
   exit 1;
 }
 close $fh;

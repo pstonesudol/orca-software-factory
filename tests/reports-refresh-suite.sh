@@ -535,7 +535,11 @@ reset_env
 export NICE_FILE="$T/nice.txt"
 refresh_req --json; wait_done
 NICE_VALUE=$(cat "$T/nice.txt" 2>/dev/null)
-ok "the report step runs at nice 19" "[ \"$NICE_VALUE\" = 19 ]"
+# macOS has niceness 20, so the runner targets 19 without lowering an already lower-priority parent.
+PARENT_NICE=$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')
+case "$PARENT_NICE" in ''|*[!0-9-]*) PARENT_NICE=0;; esac
+NICE_EXPECTED=$(( PARENT_NICE > 19 ? PARENT_NICE : 19 ))
+ok "the report step runs at nice 19" "[ \"$NICE_VALUE\" = \"$NICE_EXPECTED\" ]"
 unset NICE_FILE
 
 echo "--- 14. no side records or Orca call"
