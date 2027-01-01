@@ -818,6 +818,14 @@ printf '{"broken":' > "$GOOD/state/reports/state.json"
 run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
 ok "a broken state file gives slowReports unavailable and keeps the quick reports ok" "jq -e '.slowReports == \"unavailable\" and .reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
 cp "$T/good-state-before.json" "$GOOD/state/reports/state.json"
+cp "$GOOD/state/reports/history.json" "$T/good-history-before.json"
+printf '{"broken":' > "$GOOD/state/reports/history.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "a broken history file gives history unavailable and keeps slow reports and quick reports ok" "jq -e '.history == \"unavailable\" and .slowReports.tokens.state == \"ok\" and .reports.workers.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
+printf '{"not":"history"}\n' > "$GOOD/state/reports/history.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "a wrong-shaped history file gives history unavailable" "jq -e '.history == \"unavailable\" and .slowReports.tokens.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
+cp "$T/good-history-before.json" "$GOOD/state/reports/history.json"
 
 echo "--- 7c. history query cost with 400 days and seven repositories"
 H400="$T/history400"

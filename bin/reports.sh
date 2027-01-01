@@ -378,8 +378,11 @@ if [ "$SLOW_MS" -gt 0 ]; then
        elif $state_mode == "file" and (($ps|type) == "object") and (($ps.reports|type) == "object") then $ps
        else null end) as $st
     | (if $state_mode != "missing" and $st == null then true else false end) as $state_bad
-    | (if ($ph|type) == "object" and (($ph.factory // [])|type) == "array" and (($ph.repositories // [])|type) == "array" then $ph
-       else {factory:[], repositories:[]} end) as $hist
+    | (if ($ph|type) == "object" and ($ph.factory|type) == "array" and ($ph.repositories|type) == "array" then $ph
+       else null end) as $ph_ok
+    | (if $history_mode == "missing" then {factory:[], repositories:[]} else $ph_ok end) as $hist_pre
+    | (if $history_mode != "missing" and $hist_pre == null then true else false end) as $history_bad
+    | (if $hist_pre == null then {factory:[], repositories:[]} else $hist_pre end) as $hist
     | ($policy_raw | try fromjson catch null) as $pol_raw
     | (if $policy_mode == "file" and ($pol_raw|type) == "object" and ($pol_raw.repositories|type) == "object" then
          $pol_raw as $p
@@ -415,7 +418,7 @@ if [ "$SLOW_MS" -gt 0 ]; then
                 mergeTimes:{problem:$mp, repositories:[$mr[]? | select(type == "object") | select($policy_slugs == null or ((.repository|type) == "string" and (.repository as $r | ($policy_slugs | index($r)) != null))) | norm_merge_row(. ; $is_running; $now_epoch; $home)]}
               }
           end),
-        history:(
+        history:(if $history_bad then "unavailable" else (
           (($now_epoch | floor | todateiso8601 | split("T")[0]) + "T00:00:00Z" | fromdateiso8601) as $today_ep
           | day_list($days; $today_ep) as $days_list
           | (reduce $days_list[] as $d ({}; .[$d] = true)) as $wanted_days
@@ -449,7 +452,7 @@ if [ "$SLOW_MS" -gt 0 ]; then
                   end
               ]
             }
-        )
+        ) end)
       }
   '
   SLOW_JSON=$LIMIT_OUT
