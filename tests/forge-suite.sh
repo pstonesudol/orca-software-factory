@@ -315,7 +315,7 @@ ok "cr_cancel_run propagates a failed gh call" "[ $rc -ne 0 ]"
 rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_cancel_run acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_cancel_run is refused when read only" "[ $rc -eq 99 ] && grep -q 'blocked write' '$T/err'"
 OUT=$(run 'cr_commit_runs acme/repo def456')
-ok "cr_commit_runs returns [{id,status}] for the workflow runs on the commit" "[ \"\$OUT\" = '[{\"id\":11,\"status\":\"completed\"},{\"id\":12,\"status\":\"in_progress\"}]' ] && grep -q 'actions/runs?head_sha=def456&per_page=100' '$STUB_LOG'"
+ok "cr_commit_runs returns [{id,status}] for the workflow runs on the commit" "echo \"\$OUT\" | jq -e 'length==2 and .[0].id==11 and .[0].status==\"completed\" and .[1].id==12 and .[1].status==\"in_progress\"' >/dev/null && grep -q 'actions/runs?head_sha=def456&per_page=100' '$STUB_LOG'"
 OUT=$(STUB_COMMIT_RUNS_JSON='{"total_count":0,"workflow_runs":[]}' run 'cr_commit_runs acme/repo def456')
 ok "cr_commit_runs returns an empty array when the commit has no runs" "[ \"\$OUT\" = '[]' ]"
 rc=0; STUB_COMMIT_RUNS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_runs acme/repo def456" >/dev/null 2>"$T/err" || rc=$?

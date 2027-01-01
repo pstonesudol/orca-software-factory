@@ -694,6 +694,7 @@ run approvals
 ok "early trial tick runs when state/early-batch exists even with the switch off" "[ $rc = 1 ] && grep -q '^early-batch project=Test App\$' '$STUB_LOG'"
 rm -rf "$SF/state/early-batch"
 jq 'del(.merge.batch)' "$P" > "$T/p" && mv "$T/p" "$P"
+printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-approvals.sh
 reset_status; clear_stubs; export STUB_approvals_RC=2 STUB_approvals_OUT='approvals.sh: cannot read state for PR 5'; run approvals
 ok "approvals: a failed approvals.sh is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"approvals.sh\" and .failures[0].exitCode==2' '$(RJ approvals)' >/dev/null"
 cat > "$SF/precheck-approvals.sh" <<'EOS'
