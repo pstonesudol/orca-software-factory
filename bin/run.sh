@@ -65,7 +65,7 @@ else
     echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
   fi
 fi
-trap 'r=$?; record_start_failure "$r"; "$SF/bin/claimctl.sh" unlock "$K"' EXIT
+trap 'record_start_failure "$?"; "$SF/bin/claimctl.sh" unlock "$K"' EXIT
 START_LOCK_NAME="start-${PROJECT_SLUG}-${K}"
 START_LOCK_OWNER="run-${K}-$$"
 START_OK=0; START_TRIES=0
