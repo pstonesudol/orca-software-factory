@@ -371,6 +371,7 @@ if [ "$MODE" = --draft ]; then
   fi
   claim_set_field_or_fail prNumber "$PR_NUM"
   claim_set_field_or_fail draftOpen true
+  claim_set_field_or_fail draftQaRestarts 0
   claim_set_stage_or_fail qa
   log "$K" pr "draft PR opened $URL"
 else

@@ -1834,7 +1834,7 @@ F="$SFT/state/claims/test-app/ENG-1/state.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa" 2>&1 || rc=$?
 ok "draft in QA: recover exits 0 and relaunches QA with one worker start" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at qa' '$T/log/recover-draft-qa' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
-ok "draft in QA: attempts stays 0 and the claim stays at qa with draftOpen true" "jq -e '.stage==\"qa\" and .attempts==0 and .draftOpen==true and .prNumber==5' '$F' >/dev/null"
+ok "draft in QA: attempts stays 0, draftQaRestarts is 1 and the claim stays at qa with draftOpen true" "jq -e '.stage==\"qa\" and .attempts==0 and .draftQaRestarts==1 and .draftOpen==true and .prNumber==5' '$F' >/dev/null"
 ok "draft in QA: the relaunch log says no attempt was counted" "grep -q 'resuming stage qa (draft in QA, no attempt counted)' '$SFT/logs/factory.jsonl'"
 
 echo "--- draft in QA: a dead start mark is probed and the QA worker relaunched without an attempt"
@@ -1885,6 +1885,23 @@ cp "$F" "$T/draft-fail.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-fail" 2>&1 || rc=$?
 ok "unreadable draft status: recover exits 2, starts no worker and leaves the claim unchanged" "[ $rc = 2 ] && grep -q 'could not read whether the pull request is a draft' '$T/log/recover-draft-qa-fail' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && cmp -s '$F' '$T/draft-fail.before'"
+
+echo "--- draft in QA: draft QA restarts at limits.maxRemediationAttempts release and ask the owner"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 qa
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftOpen true
+"$SFT/bin/claimctl.sh" set-field ENG-1 draftQaRestarts "$(jq -r '.limits.maxRemediationAttempts // 3' "$SFT/intake-policy.json")"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+LMT=$(jq -r '.limits.maxRemediationAttempts // 3' "$SFT/intake-policy.json")
+cp "$F" "$T/draft-qa-limit.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-draft-qa-limit-dry" 2>&1 || rc=$?
+ok "draft in QA restart limit dry run: WOULD release naming the limit and changes nothing" "[ $rc = 0 ] && grep -q \"WOULD release ENG-1 with needs-human: $LMT of $LMT draft QA restarts used (limits.maxRemediationAttempts)\" '$T/log/recover-draft-qa-limit-dry' && cmp -s '$F' '$T/draft-qa-limit.before' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+rc=0; STUB_IS_DRAFT=true GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-draft-qa-limit" 2>&1 || rc=$?
+ok "draft in QA restart limit: recover releases with needs-human and starts no worker" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-draft-qa-limit' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==0 and .draftQaRestarts==$LMT and ((.factoryReleaseReason // \"\") | contains(\"$LMT of $LMT draft QA restarts used\")) and ((.factoryReleaseReason // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+ok "draft in QA restart limit: asks the owner once naming the limit and records the ask" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*draft QA restarts used.*limits.maxRemediationAttempts' '$STUB_LOG' && jq -e '.ownerAskLimitKey==\"limits.maxRemediationAttempts\" and .ownerAskedAt != null and .ownerAskLabelPending==false and .ownerAskCommentPending==false' '$F' >/dev/null"
 
 echo "--- draftDuringQa off: a dead QA worker on a draft still relaunches with an attempt as before"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"

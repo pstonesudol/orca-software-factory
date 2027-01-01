@@ -504,7 +504,7 @@ handback_check() { # KEY FILE DRY
   if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
     return 1
   fi
-  if jq '.attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0
+  if jq '.attempts=0 | .clashRounds=0 | .draftQaRestarts=0 | .extraReviewRounds=0 | .extraReviewRetries=0
       | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .factoryReleaseReason, .fixRounds, .rootCause)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then

@@ -5,7 +5,8 @@
 #   under the stage the mark names, with no attempt charged and nothing reset or rerun; an unreadable Orca list
 #   starts nothing and changes nothing; no mark, or a worker gone with no trace, clears the mark and acts as below.
 #   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1, except a draft
-#     pull request in stage qa, which is relaunched like any other QA stage without counting an attempt
+#     pull request in stage qa, which is relaunched like any other QA stage without counting an attempt, while
+#     its draft QA restarts count separately and release with needs-human at limits.maxRemediationAttempts
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
 #   stage fix : PR merged -> finish.sh; PR readable and open -> hand to bin/remediate.sh before any round limit
 #     is applied, whatever its mergeable state (bin/remediate.sh applies the limits; it decides the next step: restarts
@@ -26,7 +27,7 @@
 #   extra review round continuation retries at limits.maxRemediationAttempts : released with needs-human, naming retries and
 #     that limit, recording the owner ask fields the same way; extraReviewRounds counts only fix rounds really started
 #   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts, clashRounds,
-#     extraReviewRounds and extraReviewRetries reset to 0, the last fix round record cleared, resume as today
+#     draftQaRestarts, extraReviewRounds and extraReviewRetries reset to 0, the last fix round record cleared, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"
@@ -177,22 +178,31 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
     fi
     if [ "$ROUND_KIND" = review ]; then
       jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-    elif [ "$DRAFT_QA" != 1 ]; then
+    elif [ "$DRAFT_QA" = 1 ]; then
+      jq '.draftQaRestarts=((.draftQaRestarts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    else
       jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     fi
-    if [ "$DRAFT_QA" = 1 ]; then ATTEMPT_LOG="no attempt counted for the draft"
-    else ATTEMPT_LOG="attempt $((A+1))"; fi
+    if [ "$DRAFT_QA" = 1 ]; then
+      DQ_RESTARTS=$(jq -r '.draftQaRestarts // 0' "$F" 2>/dev/null) || DQ_RESTARTS=0
+      ATTEMPT_LOG="no attempt counted for the draft; draft QA restart $DQ_RESTARTS of $(max_remediation_attempts)"
+    else
+      ATTEMPT_LOG="attempt $((A+1))"
+    fi
     log "$K" recover "stage $NS worker start result unknown$UNKNOWN_SHORT ($ATTEMPT_LOG); leaving the claim active for the next sweep"
     echo "skip $K: stage $NS start result unknown ($UNKNOWN_DETAIL); leaving the claim active for the next sweep"
     return 0
   fi
   if [ "$ROUND_KIND" = review ]; then
     jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-  elif [ "$DRAFT_QA" != 1 ]; then
+  elif [ "$DRAFT_QA" = 1 ]; then
+    jq '.draftQaRestarts=((.draftQaRestarts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  else
     jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   fi
   if [ "$DRAFT_QA" = 1 ]; then
-    log "$K" recover "resuming stage $NS (draft in QA, no attempt counted)"
+    DQ_RESTARTS=$(jq -r '.draftQaRestarts // 0' "$F" 2>/dev/null) || DQ_RESTARTS=0
+    log "$K" recover "resuming stage $NS (draft in QA, no attempt counted); draft QA restart $DQ_RESTARTS of $(max_remediation_attempts)"
   else
     log "$K" recover "resuming stage $NS (attempt $((A+1)))"
   fi
@@ -602,6 +612,25 @@ for K in $("$SF/bin/claimctl.sh" active); do
       echo "skip $K: PR $MPR head ${CUR_HEAD:0:7} is still red after a base branch clash round, this head needs a fix round with bin/run.sh $K fix"
       [ "$DRY" = 1 ] || log "$K" recover "PR $MPR head ${CUR_HEAD:0:7} is still red after a base branch clash round, this head needs a fix round with bin/run.sh $K fix"
       unlock_claim; continue
+    fi
+  fi
+  # A draft in QA is an idempotent check relaunch, not a repair round, so its attempts budget is not spent or
+  # capped; its own draft QA restart counter still stops a QA worker that dies on every start from looping and
+  # asks the owner at limits.maxRemediationAttempts.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$DRAFT_QA" = 1 ]; then
+    DRAFT_QA_MAX=$(max_remediation_attempts)
+    DRAFT_QA_USED=$(jq -r '.draftQaRestarts // 0' "$F" 2>/dev/null) || DRAFT_QA_USED=0
+    case "$DRAFT_QA_USED" in ''|*[!0-9]*) DRAFT_QA_USED=0;; esac
+    if [ "$DRAFT_QA_USED" -ge "$DRAFT_QA_MAX" ]; then
+      if [ $DRY = 1 ]; then
+        echo "WOULD release $K with needs-human: $DRAFT_QA_USED of $DRAFT_QA_MAX draft QA restarts used (limits.maxRemediationAttempts)"
+        unlock_claim
+      else
+        reset_claim "$K" "no live worker after $DRAFT_QA_USED of $DRAFT_QA_MAX draft QA restarts used (limits.maxRemediationAttempts)" needs-human limits.maxRemediationAttempts
+        unlock_claim
+        echo "released $K (needs-human)"
+      fi
+      continue
     fi
   fi
   ROUND_BUDGET_OK=1
