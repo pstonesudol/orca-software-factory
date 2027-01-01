@@ -182,7 +182,7 @@ The scheduled health sweep runs `bin/sweep.sh health` as its precheck: on a quie
 When the health gate wakes it, the job runs `bin/approvals.sh`, `bin/release-holds.sh`, `bin/watchdog.sh`, `bin/recover.sh`, `bin/remediate.sh`, `bin/cleanup.sh` and `bin/score-failures.sh` in order, continuing after a failure and running the gate again.
 Every line a second gate still reports is classified by the table below: work the scripts already handle is quiet, and the rest is a decision line, except an `eligible` reason that the next tick handles, and new scoring failures and held or failed cleanups are decision lines too.
 A script failure, a gate that exits 2 twice, a dead job or a job over 30 minutes becomes a failure report, which always starts a session and is never silent.
-A `resume of <KEY> failed` line from `bin/recover.sh` or a `cannot clear` line from `bin/release-holds.sh` is also a failure, even when the script exits 0.
+A `cannot clear` line from `bin/release-holds.sh` is a failure even when the script exits 0, and so is a `resume of <KEY> failed` line from `bin/recover.sh`, unless `bin/run.sh` already recorded that ticket's failed start in the same report.
 The session reads the report and acknowledges it once, and for a failure it sends the owner one short plain note in chat naming the script, what failed and what is affected.
 
 Second gate line table (`quiet` = bin/sweep.sh drops it, `decision` = bin/sweep.sh sends it to the session; `bin/sweep.sh`'s `health_second_gate_quiet` follows this table):
