@@ -43,11 +43,13 @@ case "$*" in
     fi
     exit 0;;
   "api --allow-escape-sequences repos/acme/test-app/actions/jobs/"*"/logs")
-    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
     if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
     exit 0;;
   "api repos/acme/test-app/actions/jobs/"*"/logs")
-    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
     if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
     exit 0;;
   "api -X POST repos/acme/test-app/actions/runs/"*"/rerun-failed-jobs")

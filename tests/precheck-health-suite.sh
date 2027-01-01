@@ -1324,11 +1324,11 @@ ok "transient gitlab checks read failure still exits 2, never 1" "[ $rc = 2 ] &&
 echo "--- DEV-857: health precheck stays quiet while a test rerun run is live"
 mkdir -p "$T/actions"
 rerun_claim() { # KEY RUN_ID PHASE RESULT JSON
-  claim "$1" '{"issue":"'"$1"'","repo":"acme/test-app","stage":"fix","testReruns":{"abc123":{"test":{"runId":'"$2"',"attempt":1,"phase":"'"$3"'","at":"'"$(now)"'","jobs":[],"result":'"$4"'}}}}'
+  claim "$1" '{"issue":"'"$1"'","repo":"acme/test-app","stage":"awaiting-approval","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'","testReruns":{"abc123":{"test":{"runId":'"$2"',"attempt":1,"phase":"'"$3"'","at":"'"$(now)"'","jobs":[],"result":'"$4"'}}}}'
 }
 rerun_setup() {
   defaults; claims_reset
-  open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+  open_prs '[{"number":4,"state":"open","title":"t","headSha":"abc123","headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
   printf '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]\n' > "$T/checks-4.json"
   rm -f "$T"/actions/*
 }

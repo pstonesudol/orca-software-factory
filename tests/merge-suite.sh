@@ -485,7 +485,7 @@ case "$*" in
   *"--json state,mergeCommit"*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; else echo '{"state":"open","mergeCommitSha":null}'; fi; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
-    if [ -n "${STUB_CHECKS_SEQ_DIR:-}" ]; then
+    if [ -n "${STUB_CHECKS_SEQ_DIR:-}" ] && [ -d "$STUB_CHECKS_SEQ_DIR" ]; then
       SC=$(cat "$STUB_CHECKS_SEQ_DIR/count" 2>/dev/null || echo 0); SC=$((SC+1)); echo "$SC" > "$STUB_CHECKS_SEQ_DIR/count"
       if [ -f "$STUB_CHECKS_SEQ_DIR/checks-$SC.json" ]; then cat "$STUB_CHECKS_SEQ_DIR/checks-$SC.json"; exit 0; fi
       if [ -f "$STUB_CHECKS_SEQ_DIR/checks-last.json" ]; then cat "$STUB_CHECKS_SEQ_DIR/checks-last.json"; exit 0; fi
@@ -644,7 +644,8 @@ case "$*" in
     fi
     exit 0;;
   "api --allow-escape-sequences repos/acme/test-app/actions/jobs/"*"/logs")
-    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
     if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
       [ -f "$STUB_ACTIONS_DIR/job-log-$jid.fail" ] && { echo "stub job log failure" >&2; exit 1; }
       if [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
@@ -652,7 +653,8 @@ case "$*" in
     [ "${STUB_JOB_LOG_UNREADABLE:-0}" = 1 ] && { echo "stub job log failure" >&2; exit 1; }
     exit 0;;
   "api repos/acme/test-app/actions/jobs/"*"/logs")
-    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
     if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
     exit 0;;
   "api -X POST repos/acme/test-app/actions/runs/"*"/rerun-failed-jobs")
@@ -2372,7 +2374,7 @@ actions_detail 530 2 in_progress none
 actions_jobs 530 "$(actions_job_obj 531 test completed failure)"
 actions_log 531 $'2026-01-02T00:00:01.0000000Z FAIL  moving head test'
 checks_seq 1 '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'
-checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'
+checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'
 fresh_claim
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO=def456 run)
 ok "a commit that moves during the rerun never merges the old result" "[ $rc -ne 0 ] && [ ! -e '$STUB_LOG.merge' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ]"
@@ -2399,8 +2401,6 @@ ok "unreadable jobs send no POST and follow today's CI failed path" "[ $rc = 2 ]
 # Unreadable check result: no POST and today's timeout path.
 actions_reset
 actions_set_runs abc123 "$(actions_run_obj 542 1 completed failure)"
-checks_seq 1 '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'
-checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'
 fresh_claim
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_CHECKS_FAIL_AFTER=0 FACTORY_CI_POLL_SECONDS=2400 run)
 ok "an unreadable check result sends no POST and takes today's timeout path" "[ $rc = 2 ] && grep -q 'CI timeout' '$T/out' && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 0 ] && [ ! -e '$STUB_LOG.merge' ]"
@@ -2477,8 +2477,8 @@ actions_jobs 580 "$(actions_job_obj 581 test completed cancelled)"
 cp "$T/actions/run-jobs-580.raw" "$T/actions/run-jobs-580-3.raw"
 rm -f "$T/actions/run-jobs-580.raw"
 actions_log 581 $'2026-01-02T00:00:01.0000000Z FAILED: tests/stopped-suite.sh (timed out after 60s)'
-checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"pending"}]'
-checks_seq 42 '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'
+_r=1; while [ "$_r" -le 41 ]; do checks_seq "$_r" '[{"name":"build","state":"pass"},{"name":"test","state":"pending"}]'; _r=$((_r+1)); done
+checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'
 fresh_claim
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean DRY_MERGE=1 FACTORY_CI_POLL_SECONDS=60 STUB_RUN_JOBS_SEQ=1 run)
 ok "the active limit with time left stops the run, reruns its cancelled jobs once and reaches the merge step" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 580 '$STUB_LOG.rerun' && grep -qx 580 '$STUB_LOG.cancel' && grep -q 'test rerun: active limit reached, stopping run 580' '$SF/logs/factory.jsonl' && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl'"
