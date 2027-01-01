@@ -1097,9 +1097,10 @@ F="$SFT/state/claims/test-app/ENG-1/state.json"
 STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" > "$T/log/recover-fix-no-pr" 2>&1; rc=$?
 ok "fix claim with no PR is reset and starts no worker" "[ $rc = 0 ] && grep -q 'reset ENG-1' '$T/log/recover-fix-no-pr' && grep -q 'reset: stage fix but no pull request exists' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
+write_valid_plan() { printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n\n## Size\nEstimated changed lines: 10\nDecision: one change\n' > "$1/FACTORY_PLAN.md"; }
 echo "--- DEV-658: a killed start with a live worker is adopted on the next sweep"
 WT="$HOME/orca/workspaces/test-app/eng-1-recovered"
-mkdir -p "$WT"
+mkdir -p "$WT"; write_valid_plan "$WT"
 marker_row() { # WORKSPACE LIVENESS DISPATCH
   jq -nc --arg w "$1" --arg l "$2" --arg d "$3" '{workspace:$w,liveness:$l,dispatchId:$d,terminalState:"active"}'
 }
@@ -1112,7 +1113,7 @@ sweep1_signal() { # SIGNAL
   rm -rf "$SFT/state/claims/test-app/ENG-1"
   "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
   "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
-  mkdir -p "$WT"
+  mkdir -p "$WT"; write_valid_plan "$WT"
   cp "$SFT/bin/run.sh" "$T/run.sh.real"
   cat > "$SFT/bin/run.sh" <<EOS
 #!/bin/bash
@@ -1191,7 +1192,7 @@ echo "--- DEV-658: a claim with no mark makes no worker-list call and relaunches
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
-mkdir -p "$WT"
+mkdir -p "$WT"; write_valid_plan "$WT"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 export STUB_WORKER_LIST_RAW='not json'
 "$SFT/bin/recover.sh" > "$T/log/no-mark" 2>&1; rc=$?
@@ -1242,7 +1243,7 @@ recover_mismatch_signal() { # SIGNAL CLAIM_STAGE MARK_STAGE
   rm -rf "$SFT/state/claims/test-app/ENG-1"
   "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
   "$SFT/bin/claimctl.sh" set-stage ENG-1 "$cstage"
-  mkdir -p "$WT"
+  mkdir -p "$WT"; write_valid_plan "$WT"
   cp "$SFT/bin/run.sh" "$T/run.sh.real"
   cat > "$SFT/bin/run.sh" <<EOS
 #!/bin/bash
@@ -1292,7 +1293,7 @@ seed_merge_marked() { # CLAIM_STAGE MARK_STAGE
   rm -rf "$SFT/state/claims/test-app/ENG-1"
   "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
   "$SFT/bin/claimctl.sh" set-stage ENG-1 "$1"
-  mkdir -p "$WT"
+  mkdir -p "$WT"; write_valid_plan "$WT"
   "$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s "$2" --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
 }
 F="$SFT/state/claims/test-app/ENG-1/state.json"
@@ -1332,7 +1333,7 @@ f6_prime() { # bring the claim to attempts MAXA-1, stage dev, no mark
 }
 f6_kill_sweep() { # SIGNAL: a relaunch killed by signal charges one attempt (reaching the cap) and leaves a mark
   local sig=$1
-  mkdir -p "$WT"
+  mkdir -p "$WT"; write_valid_plan "$WT"
   cp "$SFT/bin/run.sh" "$T/run.sh.real"
   cat > "$SFT/bin/run.sh" <<EOS
 #!/bin/bash
@@ -1380,7 +1381,7 @@ echo "--- DEV-658 (F8): a mark cleared while capacity blocks the relaunch still 
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
-mkdir -p "$WT"
+mkdir -p "$WT"; write_valid_plan "$WT"
 "$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s qa --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 jq '.limits.maxConcurrentImplementations=0' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
@@ -1502,7 +1503,7 @@ STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-recove
 ok "recover.sh: the recorded dispatchId is excluded from the mark's search even though it reads live, the other live row is adopted, no second worker started" "[ $rc = 0 ] && grep -q 'adopted dispatch disp-recovered-new for stage dev start in progress; no second worker started' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-recovered-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
 
 echo "--- DEV-741: adopted fix starts charge only their round kind, a legacy pending record counts as attempts, and a conflict never blocks a live mark"
-mkdir -p "$WT"
+mkdir -p "$WT"; write_valid_plan "$WT"
 adopt_fix_claim() { # PENDING_JSON ATTEMPTS CLASH CLAIM_STAGE
   rm -rf "$SFT/state/claims/test-app/ENG-1"
   "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
@@ -1629,7 +1630,7 @@ run_recover_env
 ok "the same head with a proven red check is still skipped without a clash count" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'still red after a base branch clash round' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\" and .stage==\"merging\"' '$F' >/dev/null"
 echo "--- DEV-759 F3: recover continues the review or merge step of a finished extra round on the review counter"
 jq '.limits.maxRemediationAttempts=3 | .limits.autoExtraReviewRounds=6' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
-mkdir -p "$WT"
+mkdir -p "$WT"; write_valid_plan "$WT"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 review
@@ -1789,7 +1790,7 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 unset STUB_WORKER_LIST_RAW STUB_WORKER_LIST_FAIL STUB_WORKER_LIST_EMPTY STUB_WORKER_LIST STUB_HANDOVER_LIVE STUB_HANDOVER_MAP STUB_HANDOVER_COMPLETED STUB_WORKER_SHOW_FAIL STUB_WORKER_SHOW_FAIL_IDS
 rm -rf "$SFT/state/locks/claim-test-app-ENG-1" "$SFT/state/locks/pr-test-app-5"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
-mkdir -p "$WT"
+mkdir -p "$WT"; write_valid_plan "$WT"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
 F="$SFT/state/claims/test-app/ENG-1/state.json"
@@ -1843,7 +1844,7 @@ ok "an owner hand-back clears fixRounds, rootCause and the accepted note along w
 
 echo "--- draft in QA: recover relaunches a dead QA worker without counting an attempt"
 jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
-WT="$HOME/orca/workspaces/test-app/eng-1-recovered"; mkdir -p "$WT"
+WT="$HOME/orca/workspaces/test-app/eng-1-recovered"; mkdir -p "$WT"; write_valid_plan "$WT"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 qa
