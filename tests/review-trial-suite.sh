@@ -137,7 +137,7 @@ pair_case() { # NAME SHORT_VERDICT SHORT_FINDINGS COMPANION_VERDICT COMPANION_FI
 }
 pair_case ok1 APPROVED "$T/f-short-ok.md" APPROVED "$T/f-short-ok.md" APPROVED short
 pair_case apcr APPROVED "$T/f-short-ok.md" CHANGES_REQUESTED "$T/f-blocking.md" CHANGES_REQUESTED short
-ok "short APPROVED plus companion CHANGES_REQUESTED records a miss and writes the owner report" "[ \"\$(state_field '.missesTotal')\" = 1 ] && [ -s '$SF/tmp/P-apcr-short-review-miss.md' ] && grep -q 'companion blocking finding' '$SF/tmp/P-apcr-short-review-miss.md' && grep -q '^Authored by AI$' '$SF/tmp/P-apcr-short-review-miss.md'"
+ok "short APPROVED plus companion CHANGES_REQUESTED records a miss and writes the owner report" "[ \"\$(state_field '.missesTotal')\" = 1 ] && ls '$SF/tmp'/P-apcr-short-review-miss-*.md >/dev/null 2>&1 && grep -q 'companion blocking finding' '$SF/tmp'/P-apcr-short-review-miss-*.md && grep -q '^Authored by AI$' '$SF/tmp'/P-apcr-short-review-miss-*.md"
 ok "the companion miss report is delivered to the owner as a Linear comment" "grep -q '^orca linear comment add P-apcr --body-file ' '$STUB_LOG'"
 ok "the companion miss is named in the PR comment and command output" "grep -q '^Short review miss: the short review approved' '$SF/tmp/review-comment-P-apcr-9.md' && grep -q '^MISS: short review approved' '$T/complete-apcr.out' && grep -q 'owner report delivered' '$T/complete-apcr.out'"
 pair_case crap CHANGES_REQUESTED "$T/f-short-cr.md" APPROVED "$T/f-short-ok.md" CHANGES_REQUESTED short
@@ -301,11 +301,11 @@ new_claim EARLY1
 printf 'FINDING 1 [blocking]: Earlier short scope blocker\n  in-short-scope: yes\n' > "$T/f-earlier.md"
 : > "$STUB_LOG"
 rc=0; "$SF/bin/review-trial.sh" complete EARLY1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-earlier.md" "$T/qa.md" reviewer qa > "$T/complete-early.out" 2>&1 || rc=$?
-ok "a companion full review finding a blocker in an earlier short scope records one miss" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.stopped')\" = false ] && grep -qi 'Earlier short scope blocker' '$SF/tmp/EARLY1-short-review-miss.md'"
+ok "a companion full review finding a blocker in an earlier short scope records one miss" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.stopped')\" = false ] && grep -qi 'Earlier short scope blocker' '$SF/tmp'/EARLY1-short-review-miss-*.md"
 ok "the earlier-scope companion miss is reported to the owner and named in the output" "grep -q '^orca linear comment add EARLY1 --body-file ' '$STUB_LOG' && grep -q '^MISS: later full review' '$T/complete-early.out' && grep -q '^MISS:' '$T/complete-early.out'"
 
 echo "--- an APPROVED companion does not count the short reviewer's own blocker as an earlier-scope miss"
-rm -f "$SF/tmp/COMPAPP-short-review-miss.md"
+rm -f "$SF/tmp"/COMPAPP-short-review-miss*.md
 reset_state
 write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["old.sh"],"at":"2026-01-01T00:00:00Z"}]}'
 new_claim COMPAPP
@@ -313,7 +313,7 @@ new_claim COMPAPP
 printf 'No findings.\n' > "$T/comp-clean.md"
 : > "$STUB_LOG"
 rc=0; "$SF/bin/review-trial.sh" complete COMPAPP 9 "$CLAIM_HEAD" APPROVED "$T/comp-clean.md" "$T/qa.md" reviewer qa > "$T/complete-compapp.out" 2>&1 || rc=$?
-ok "an APPROVED companion with no findings counts no earlier-scope miss for the short reviewer's blocker" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(state_field '.stopped')\" = false ] && [ ! -e '$SF/tmp/COMPAPP-short-review-miss.md' ] && ! grep -q '^MISS:' '$T/complete-compapp.out'"
+ok "an APPROVED companion with no findings counts no earlier-scope miss for the short reviewer's blocker" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(state_field '.stopped')\" = false ] && ! ls '$SF/tmp'/COMPAPP-short-review-miss-*.md >/dev/null 2>&1 && ! grep -q '^MISS:' '$T/complete-compapp.out'"
 
 echo "--- a repeated still open finding in a later full review counts one miss"
 set_scope_state
@@ -339,7 +339,7 @@ ok "complete with the state lock busy posts full and journals the miss instead o
 ok "the journaled completion still keeps pending reports from blocking short reviews only until applied" "grep -q '^review-trial: short review state lock unavailable; completion' '$T/complete-jcomp.out' && jq -e '(has(\"shortReviewPending\")|not)' \"\$(cf DEV-41)\" >/dev/null"
 rm -rf "$SF/state/short-review.lock"
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
-ok "draining the journal records the second miss, stops short reviews and queues the owner reports" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 2 ] && [ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.pendingReports|length')\" = 2 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ] && [ -s '$SF/tmp/DEV-41-short-review-miss.md' ] && [ -s '$SF/tmp/DEV-41-short-review-stop.md' ]"
+ok "draining the journal records the second miss, stops short reviews and queues the owner reports" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 2 ] && [ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.pendingReports|length')\" = 2 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ] && ls '$SF/tmp'/DEV-41-short-review-miss-*.md >/dev/null 2>&1 && [ -s '$SF/tmp/DEV-41-short-review-stop.md' ]"
 out=$("$SF/bin/review-trial.sh" gate DEV-41 "$CLAIM_HEAD" 2>&1)
 ok "gate then delivers the journaled owner report and still discards short reviews" "[ \"\$out\" = discard ] && grep -q '^orca linear comment add DEV-41 --body-file ' '$STUB_LOG' && [ \"\$(state_field '.pendingReports // [] | length')\" = 0 ]"
 
@@ -365,7 +365,7 @@ rc=0; SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" record-off-cycle DEV-4
 ok "record-off-cycle with the state lock busy journals the miss and exits 0" "[ $rc = 0 ] && grep -q 'journaled' '$T/off-journal.out' && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ]"
 rm -rf "$SF/state/short-review.lock"
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
-ok "draining the off-cycle journal records the miss and queues the owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && grep -qi 'Journaled off cycle finding' '$SF/tmp/DEV-43-short-review-miss.md'"
+ok "draining the off-cycle journal records the miss and queues the owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && grep -qi 'Journaled off cycle finding' '$SF/tmp'/DEV-43-short-review-miss-*.md"
 
 echo "--- an off-cycle miss journaled at round N is kept when round N+1 is recorded before the drain"
 reset_state
@@ -381,7 +381,7 @@ rm -rf "$SF/state/short-review.lock"
 printf 'No findings.\n' > "$T/offn-clean.md"
 "$SF/bin/findings.sh" record DEV-71 9 APPROVED "$T/offn-clean.md" "$CLAIM_HEAD" >/dev/null 2>&1
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
-ok "draining after the next round still counts the round N miss and writes its report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && grep -qi 'Journaled round N missed finding' '$SF/tmp/DEV-71-short-review-miss.md'"
+ok "draining after the next round still counts the round N miss and writes its report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && grep -qi 'Journaled round N missed finding' '$SF/tmp'/DEV-71-short-review-miss-*.md"
 
 echo "--- a companion miss on an earlier scope lists the finding once under one hash"
 reset_state
@@ -391,7 +391,7 @@ new_claim DUP16
 printf 'FINDING 1 [blocking]: Same missed finding text\n  in-short-scope: yes\n' > "$T/f-dup16.md"
 : > "$STUB_LOG"
 rc=0; "$SF/bin/review-trial.sh" complete DUP16 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-dup16.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
-ok "a companion miss on an earlier scope records one hash and lists the finding once" "[ $rc = 3 ] && [ \"\$(state_field '.sameMisses|length')\" = 1 ] && [ \"\$(grep -ci 'Same missed finding text' '$SF/tmp/DUP16-short-review-miss.md')\" = 1 ]"
+ok "a companion miss on an earlier scope records one hash and lists the finding once" "[ $rc = 3 ] && [ \"\$(state_field '.sameMisses|length')\" = 1 ] && [ \"\$(grep -ci 'Same missed finding text' '$SF/tmp'/DUP16-short-review-miss-*.md)\" = 1 ]"
 
 echo "--- journaled updates replay in creation order"
 reset_state
@@ -419,7 +419,58 @@ new_claim F19A
 rc=0; STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" complete F19A 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-blocking.md" "$T/qa.md" reviewer qa > "$T/f19.out" 2>&1 || rc=$?
 ok "a miss whose state write fails still journals the completion and keeps the owner report queued for later" "[ $rc = 3 ] && [ \"\$(comment_count)\" = 1 ] && grep -q 'state write failed' '$T/f19.out' && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && jq -e '(has(\"shortReviewPending\")|not)' \"\$(cf F19A)\" >/dev/null && [ ! -e '$STATE' ]"
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
-ok "draining the journaled miss records it and queues its owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && [ \"\$(state_field '.pendingReports[0].kind')\" = miss ] && [ -s '$SF/tmp/F19A-short-review-miss.md' ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ]"
+ok "draining the journaled miss records it and queues its owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && [ \"\$(state_field '.pendingReports[0].kind')\" = miss ] && ls '$SF/tmp'/F19A-short-review-miss-*.md >/dev/null 2>&1 && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ]"
+
+echo "--- a failed state write on an earlier-scope companion miss journals it and leaves the claim unmarked"
+reset_state
+set_scope_state
+new_claim F19B
+"$SF/bin/review-trial.sh" hold F19B 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-short-cr.md" >/dev/null 2>&1 || true
+printf 'FINDING 1 [blocking]: Earlier scope write failure finding\n  in-short-scope: yes\n' > "$T/f-f19b.md"
+: > "$STUB_LOG"
+rc=0; STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" complete F19B 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-f19b.md" "$T/qa.md" reviewer qa > "$T/f19b.out" 2>&1 || rc=$?
+ok "a companion miss on an earlier scope whose state write fails is journaled without marking the claim" "[ $rc = 3 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && [ \"\$(state_field '.missesTotal // 0')\" = 0 ] && ! jq -e '.reviewRounds.shortMissCounted | length > 0' \"\$(cf F19B)\" >/dev/null"
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "draining the journaled earlier-scope miss counts it once and queues one owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && [ \"\$(state_field '.pendingReports[0].kind')\" = miss ] && jq -e '.reviewRounds.shortMissCounted | length == 1' \"\$(cf F19B)\" >/dev/null && grep -qi 'Earlier scope write failure finding' '$SF/tmp'/F19B-short-review-miss-*.md"
+
+echo "--- a failed state write on record-off-cycle journals the miss and leaves the claim unmarked"
+reset_state
+set_scope_state
+mk_full_round F21A yes CHANGES_REQUESTED
+: > "$STUB_LOG"
+rc=0; out=$(STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" record-off-cycle F21A 9 2>&1) || rc=$?
+ok "an off-cycle miss whose state write fails is journaled without marking the claim" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q 'journaled' && [ \"\$(state_field '.missesTotal // 0')\" = 0 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && ! jq -e '.reviewRounds.shortMissCounted | length > 0' \"\$(cf F21A)\" >/dev/null"
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "draining the journaled off-cycle miss counts it once and queues one owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && jq -e '.reviewRounds.shortMissCounted | length == 1' \"\$(cf F21A)\" >/dev/null && grep -qi 'Off cycle finding' '$SF/tmp'/F21A-short-review-miss-*.md"
+
+echo "--- a failed state write on count journals the count and exits 0"
+reset_state
+new_claim F21C
+jq '.reviewApproved=true' "$(cf F21C)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf F21C)"
+rc=0; out=$(STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" count F21C 9 "$CLAIM_HEAD" 2>&1) || rc=$?
+ok "count whose state write fails journals the count and exits 0" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q 'journaled' && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && [ ! -e '$STATE' ]"
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "draining the journaled count increments the count and records the scope" "[ $drc = 0 ] && [ \"\$(state_field '.shortReviewsUsed')\" = 1 ] && [ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].repo')\" = 'acme/test-app' ]"
+
+echo "--- two misses on one ticket with failed delivery keep two pending miss reports with different files"
+reset_state
+set_scope_state
+new_claim MISS2 '.reviewMode="full" | del(.reviewShortBase)'
+printf 'FINDING 1 [blocking]: First ticket miss\n  in-short-scope: yes\n' > "$T/m2-f1.md"
+"$SF/bin/findings.sh" record MISS2 9 CHANGES_REQUESTED "$T/m2-f1.md" "$CLAIM_HEAD" >/dev/null 2>&1
+: > "$STUB_LOG"
+STUB_LINEAR_FAIL=1 GH_TRY_FAST=1 "$SF/bin/review-trial.sh" record-off-cycle MISS2 9 >/dev/null 2>&1
+jq '.reviewRounds.rounds += [{round:2,verdict:"CHANGES_REQUESTED",head:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",ids:["F2"]}] | .reviewRounds.findings += [{id:"F2",blocking:true,text:"Second ticket miss",status:"open",inShortScope:true}]' "$(cf MISS2)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf MISS2)"
+STUB_LINEAR_FAIL=1 GH_TRY_FAST=1 "$SF/bin/review-trial.sh" record-off-cycle MISS2 9 >/dev/null 2>&1
+MISS_FILES=$(jq -r '[.pendingReports[] | select(.kind=="miss") | .file] | unique[]' "$STATE" 2>/dev/null)
+MISS_FILE_COUNT=0; FIRST_COUNT=0; SECOND_COUNT=0
+while IFS= read -r mf; do
+  [ -n "$mf" ] && [ -s "$mf" ] && MISS_FILE_COUNT=$((MISS_FILE_COUNT+1))
+  grep -qi 'First ticket miss' "$mf" 2>/dev/null && FIRST_COUNT=$((FIRST_COUNT+1))
+  grep -qi 'Second ticket miss' "$mf" 2>/dev/null && SECOND_COUNT=$((SECOND_COUNT+1))
+done <<< "$MISS_FILES"
+ok "two misses on one ticket with failed delivery leave two pending miss reports with distinct files" "jq -e '([.pendingReports[]|select(.kind==\"miss\")]|length)==2 and (([.pendingReports[]|select(.kind==\"miss\")|.file]|unique|length)==2)' '$STATE' >/dev/null && [ '$MISS_FILE_COUNT' = 2 ]"
+ok "each pending miss report on the ticket keeps its own finding" "[ '$FIRST_COUNT' = 1 ] && [ '$SECOND_COUNT' = 1 ] && printf '%s\n' \"\$MISS_FILES\" | grep -q -- '-short-review-miss-'"
 
 echo "--- a journal drain leaves another ticket claim alone while its claim lock is held"
 reset_state
