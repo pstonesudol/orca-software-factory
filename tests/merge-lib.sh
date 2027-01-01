@@ -138,7 +138,35 @@ case "$*" in
     [ "${STUB_BASE_FILES_FAIL:-0}" = 1 ] && exit 1
     for f in ${STUB_BASE_FILES:-}; do echo "$f"; done; exit 0;;
   "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
-  "api graphql"*) echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api graphql"*)
+    if [[ "$*" == *"pageInfo{hasNextPage endCursor}"* ]]; then
+      n=$(cat "$STUB_THREADS_COUNTER" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_THREADS_COUNTER"
+      if [ -n "${STUB_THREADS_MOVE_HEAD_ON:-}" ] && [ "$n" = "$STUB_THREADS_MOVE_HEAD_ON" ] && [ -n "${STUB_THREADS_MOVED_TO:-}" ]; then printf '%s\n' "$STUB_THREADS_MOVED_TO" > "$STUB_HEAD_FILE"; fi
+      [ "${STUB_THREADS_FAIL_ALWAYS:-0}" = 1 ] && { echo "stub review thread read failure" >&2; exit 1; }
+      case " ${STUB_THREADS_FAIL_ON:-} " in *" $n "*) echo "stub review thread read failure" >&2; exit 1;; esac
+      case " ${STUB_THREADS_MALFORMED_ON:-} " in *" $n "*) echo 'not json'; exit 0;; esac
+      turl="${STUB_THREAD_URL-https://github.com/acme/test-app/pull/5#discussion_r1}"
+      if [ "${STUB_THREADS_OPEN:-0}" = 1 ] || { [ -n "${STUB_THREADS_OPEN_AFTER:-}" ] && [ "$n" -gt "$STUB_THREADS_OPEN_AFTER" ]; }; then
+        jq -cn --arg id "${STUB_THREAD_ID:-PRRT_1}" --arg author "${STUB_THREAD_AUTHOR:-alice}" \
+          --arg path "${STUB_THREAD_PATH:-src/app.sh}" --argjson line "${STUB_THREAD_LINE:-42}" \
+          --arg url "$turl" --arg body "${STUB_THREAD_BODY:-stub thread body}" \
+          '{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:$id,isResolved:false,path:$path,line:$line,comments:{pageInfo:{hasNextPage:false},nodes:[{url:(if $url=="" then null else $url end),body:$body,author:{login:$author,__typename:"User"}}]}}]}'
+      else
+        printf '{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}\n'
+      fi
+      exit 0
+    fi
+    if [ -n "${STUB_UNRESOLVED_COUNTER:-}" ]; then
+      uc=$(cat "$STUB_UNRESOLVED_COUNTER" 2>/dev/null || echo 0); uc=$((uc+1)); echo "$uc" > "$STUB_UNRESOLVED_COUNTER"
+    else
+      uc=999
+    fi
+    if [ -n "${STUB_UNRESOLVED_AFTER_COUNT:-}" ] && [ "$uc" -le "$STUB_UNRESOLVED_AFTER_COUNT" ]; then
+      echo 0
+    else
+      echo "${STUB_UNRESOLVED_THREADS:-0}"
+    fi
+    exit 0;;
   "api repos/"*"/pulls/"*"/reviews"*"authorIsBot"*)
     # forge_github_list_reviews's own --jq filter is the only one of the two reviews readers that asks for authorIsBot.
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews api failure" >&2; exit 1; }
@@ -290,13 +318,13 @@ echo "sleep $*" >> "$STUB_LOG"
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count" STUB_COMMENTS_COUNTER="$T/comments-count"
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count" STUB_COMMENTS_COUNTER="$T/comments-count" STUB_THREADS_COUNTER="$T/threads-count" STUB_UNRESOLVED_COUNTER="$T/unresolved-count"
 git_init_fast "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 # the stub diff hash must match what bin/lib.sh or merge.sh computes; the review comment line is rebuilt from the real hash below
 mkdir -p "$SF/state/claims/test-app/ENG-1"; echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
-run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_LOG.cancel" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER" "$STUB_COMMENTS_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_LOG.cancel" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER" "$STUB_COMMENTS_COUNTER" "$STUB_THREADS_COUNTER" "$STUB_UNRESOLVED_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
 
 set_repo_pol() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 fresh_claim() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED STUB_TICKET_LABELS STUB_TICKET_FAIL STUB_TICKET_RAW_SET STUB_TICKET_RAW STUB_ON_UPDATE_BRANCH; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
