@@ -443,8 +443,17 @@ for K in $("$SF/bin/claimctl.sh" active all); do
       fi
       PR=$(printf '%s' "$PR_LIST" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
     fi
-    if [ "$STAGE" = "qa" ] && draft_during_qa && [[ "$PR" =~ ^[0-9]+$ ]] && is_draft "$REPO_GH" "$PR"; then
-      DRAFT_QA=1
+    if [ "$STAGE" = "qa" ] && draft_during_qa && [[ "$PR" =~ ^[0-9]+$ ]]; then
+      is_draft "$REPO_GH" "$PR"; DRAFT_RC=$?
+      if [ "$DRAFT_RC" = 0 ]; then
+        DRAFT_QA=1
+      elif [ "$DRAFT_RC" = 2 ]; then
+        REASON="stage $STAGE idle ${AGE}m but could not read whether PR $PR is a draft"
+        echo "skip $K: $REASON"
+        log "$K" watchdog "$REASON"
+        READ_FAILED=1
+        unlock_claim; continue
+      fi
     fi
     RELEASE=0; [ "$AGE" -gt "$LIMIT" ] && RELEASE=1
     RELEASE_CI=0

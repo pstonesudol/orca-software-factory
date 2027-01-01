@@ -3,8 +3,9 @@
 #
 #   start  KEY PR                 bot route: message the Code Reviewer bot with the PR number, head sha, plan path and checklist.
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
-#                                 Exit 0 request sent, 2 refused because the PR conflicts with its base or is still a
-#                                   draft (no request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
+#                                 Exit 0 request sent, 2 refused because the PR conflicts with its base, is still a draft,
+#                                   or its draft status could not be read (no request sent, claim review fields untouched),
+#                                   5 busy (another path holds the per-ticket
 #                                   claim lock; no request is sent, retry start on the next sweep), 6 stopped (the claim's
 #                                   reviewRounds.stop is true at the review round limit; no request is sent and the claim
 #                                   stays parked until findings.sh resume), 7 a start may already be in progress for this
@@ -120,10 +121,18 @@ case $CMD in
     log "$K" review "$RS_LINE"
     exit 6
   fi
-  if is_draft "$REPO_GH" "$PR"; then
-    echo "refusing to request a review for $K: PR $PR is still a draft; mark it ready first. No review was requested."
-    log "$K" review "refused: PR $PR is still a draft"
-    exit 2
+  if draft_during_qa; then
+    is_draft "$REPO_GH" "$PR"; DRAFT_RC=$?
+    case "$DRAFT_RC" in
+      0)
+        echo "refusing to request a review for $K: PR $PR is still a draft; mark it ready first. No review was requested."
+        log "$K" review "refused: PR $PR is still a draft"
+        exit 2;;
+      2)
+        echo "cannot tell whether PR $PR is a draft for $K; no review was requested, retry next sweep"
+        log "$K" review "could not read whether PR $PR is a draft; no review requested"
+        exit 2;;
+    esac
   fi
   MST_INFO=$(merge_state_pr_detail "$REPO_GH" "$PR")
   ST=${MST_INFO%% *}; ST_SRC=${MST_INFO#* }

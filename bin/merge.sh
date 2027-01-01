@@ -93,10 +93,18 @@ case "$SF_START_PROBE" in
     log "$K" merge "start in progress and Orca could not be read; not touching the claim"
     exit 8;;
 esac
-if is_draft "$R" "$PR"; then
-  echo "refusing to merge $K: PR $PR is still a draft; no checks, labels or merge were started"
-  log "$K" merge "refused: PR $PR is still a draft"
-  exit 2
+if draft_during_qa; then
+  is_draft "$R" "$PR"; DRAFT_RC=$?
+  case "$DRAFT_RC" in
+    0)
+      echo "refusing to merge $K: PR $PR is still a draft; no checks, labels or merge were started"
+      log "$K" merge "refused: PR $PR is still a draft"
+      exit 2;;
+    2)
+      echo "cannot tell whether PR $PR is a draft for $K; not merging, retry next sweep"
+      log "$K" merge "could not read whether PR $PR is a draft; not merging"
+      exit 6;;
+  esac
 fi
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
 # Fold journaled post-start claim updates under the claim lock before reading the fix round record,

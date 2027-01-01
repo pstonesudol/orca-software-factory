@@ -732,9 +732,15 @@ assess_finished_claim_locked() { # KEY
     SD=$(printf '%s\n' "$STALE_IDLE_IDS" | head -n 1)
     FC_DECISION=keep; FC_REASON="worker $SD is live"; return 0
   fi
-  if [ "$STAGE" = "qa" ] && draft_during_qa && [[ "$PR" =~ ^[0-9]+$ ]] && is_draft "$REPO_GH" "$PR"; then
-    FC_DECISION=release; FC_REASON="ticket $FIN_STATE with a draft pull request in QA"
-    return 0
+  if [ "$STAGE" = "qa" ] && draft_during_qa && [[ "$PR" =~ ^[0-9]+$ ]]; then
+    is_draft "$REPO_GH" "$PR"; DRAFT_RC=$?
+    if [ "$DRAFT_RC" = 0 ]; then
+      FC_DECISION=release; FC_REASON="ticket $FIN_STATE with a draft pull request in QA"
+      return 0
+    elif [ "$DRAFT_RC" = 2 ]; then
+      FC_DECISION=keep; FC_REASON="cannot read whether pull request #$PR is a draft"
+      return 0
+    fi
   fi
   if [ "$FIN_STATE" = "Done" ]; then
     case "$STAGE" in

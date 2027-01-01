@@ -3094,6 +3094,15 @@ for pair in "DEV-870:Done" "DEV-871:Canceled"; do
   run_cleanup_659
   ok "$st ticket with a draft PR in QA: claim released and no finish.sh run" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim $key (ticket $st)\$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
 done
+reset_fixtures
+set_claim DEV-872 qa
+set_pr_number DEV-872 872
+set_ticket DEV-872 Done
+set_pr_list DEV-872 '[{"number":872,"state":"open"}]'
+set_pr_view 872 open
+: > "$STUB_CTRL/view/872.fail"
+run_cleanup_659
+ok "unreadable draft status: cleanup keeps the claim instead of releasing or finishing it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q 'kept claim DEV-872: cannot read whether pull request #872 is a draft' && jq -e '.stage==\"qa\"' '$SF/state/claims/test-app/DEV-872/state.json' >/dev/null && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
