@@ -116,7 +116,8 @@ for s in "${all_suite_files[@]}"; do
     list="${marker#*suite-parts:}"
     set -f
     parts_line=""
-    for p in $list; do
+        # shellcheck disable=SC2086
+for p in $list; do
       if [ -z "$parts_line" ]; then
         parts_line="tests/$p"
       else

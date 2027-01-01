@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/merge-lib.sh [not a suite; sourced by tests/merge-*-suite.sh]
 # Shared stubs, fixture, assertions and helpers for the merge suite files. Each suite sets D to the repository root
 # and sources this file, so every tests/merge-*-suite.sh file can run on its own.

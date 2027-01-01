@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/cleanup-lib.sh [not a suite; sourced by tests/cleanup-*-suite.sh]
 # Shared stubs, fixture, assertions and helpers for the cleanup suite files. Each suite sets D to the repository root
 # and sources this file, so every tests/cleanup-*-suite.sh file can run on its own.

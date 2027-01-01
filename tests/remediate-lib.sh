@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/remediate-lib.sh [not a suite; sourced by tests/remediate-*-suite.sh]
 # Shared stubs, fixture, assertions and helpers for the remediate suite files. Each suite sets D to the repository root
 # and sources this file, so every tests/remediate-*-suite.sh file can run on its own.

@@ -138,7 +138,8 @@ for s in "${all_suites[@]}"; do
     list="${marker#*suite-parts:}"
     set -f
     parts=()
-    for p in $list; do
+        # shellcheck disable=SC2086
+for p in $list; do
       parts+=("$p")
     done
     set +f

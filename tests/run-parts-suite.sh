@@ -106,7 +106,8 @@ check_wrapper() { # WRAPPER [LIB]
   ok "$base has a suite-parts line that starts with exec of run-parts.sh" 'grep -Fq "exec bash \"\$(dirname \"\$0\")/run-parts.sh\" \"\$0\" \"\$@\"" "$wrapper"'
   ok "$base names at least one part" '[ -n "'"$marker"'" ]'
   local all_ok=1
-  for part in $marker; do
+    # shellcheck disable=SC2086
+for part in $marker; do
     [ -f "$D/tests/$part" ] || all_ok=0
     if grep -q '^# suite-parts:' "$D/tests/$part"; then all_ok=0; fi
   done

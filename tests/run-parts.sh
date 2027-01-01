@@ -26,6 +26,7 @@ LIST="${MARKER#*suite-parts:}"
 set -f
 # Split the space-separated part list without globbing.
 PARTS=()
+# shellcheck disable=SC2086
 for p in $LIST; do
   PARTS+=("$p")
 done
