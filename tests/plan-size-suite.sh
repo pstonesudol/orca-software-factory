@@ -5,6 +5,7 @@
 # setup/init.sh. Never touches a real orca, gh or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-plan-size.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+export T
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" GH_TRY_FAST=1
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
@@ -189,7 +190,7 @@ ok "path two: ticket has spec-ready, Todo, and the proposal comment with marker 
 ok "path two: the claim is released done" "jq -e '.stage==\"done\"' '$(claim_file ENG-1)' >/dev/null"
 "$SF/bin/idea-list.sh" > "$T/list-before"
 ok "path two: idea-list prints no SPLIT line before approve-split" "! grep -q '^SPLIT ENG-1\$' '$T/list-before'"
-jq '.labels += [\"approve-split\"]' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+jq '.labels += ["approve-split"]' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
 "$SF/bin/idea-list.sh" > "$T/list-after"
 ok "path two: idea-list prints SPLIT ENG-1 after approve-split" "grep -qx 'SPLIT ENG-1' '$T/list-after'"
 : > "$CALL_LOG"
@@ -269,7 +270,7 @@ write_plan ENG-1 "$(split_plan_801)"
 rc=0; "$SF/bin/run.sh" ENG-1 spec stub/a > "$T/spec.out" 2>&1 || rc=$?
 ok "spec with a valid split still starts the spec worker" "[ $rc = 0 ] && [ \$(worker_count) = 1 ] && jq -e '.stage==\"spec\" and .dispatchId==\"disp-1\" and (has(\"planSize\")|not)' '$(claim_file ENG-1)' >/dev/null"
 setup_key ENG-1 agent-ready
-jq '.stage=\"dev\" | .skipped=[\"spec\"] | .skipReasons={spec:\"policy asked for it\"}' "$(claim_file ENG-1)" > "$T/c.tmp" && mv "$T/c.tmp" "$(claim_file ENG-1)"
+jq '.stage="dev" | .skipped=["spec"] | .skipReasons={spec:"policy asked for it"}' "$(claim_file ENG-1)" > "$T/c.tmp" && mv "$T/c.tmp" "$(claim_file ENG-1)"
 write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: split\n### Proposed split\n- [ ] One (size: S) :: a\n- [ ] Two (size: S) :: b\n'
 rc=0; "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/skip.out" 2>&1 || rc=$?
 ok "spec skipped still applies the dev gate and posts no developer worker" "[ $rc = 10 ] && [ \$(worker_count) = 0 ] && jq -e '.stage==\"done\"' '$(claim_file ENG-1)' >/dev/null && grep -q 'split proposed' '$T/skip.out'"
@@ -277,7 +278,7 @@ ok "spec skipped still applies the dev gate and posts no developer worker" "[ $r
 echo "--- a claim whose developer already ran is not checked again"
 reset_policy
 setup_key ENG-1
-jq '.stage=\"dev\" | .dispatchId=\"disp-old\" | .dispatchStage=\"dev\"' "$(claim_file ENG-1)" > "$T/c.tmp" && mv "$T/c.tmp" "$(claim_file ENG-1)"
+jq '.stage="dev" | .dispatchId="disp-old" | .dispatchStage="dev"' "$(claim_file ENG-1)" > "$T/c.tmp" && mv "$T/c.tmp" "$(claim_file ENG-1)"
 rm -f "$(plan_file ENG-1)"
 rc=0; "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/ran.out" 2>&1 || rc=$?
 ok "a claim whose developer already ran starts dev with no Size section" "[ $rc = 0 ] && [ \$(worker_count) = 1 ] && jq -e '.stage==\"dev\" and .dispatchId==\"disp-1\"' '$(claim_file ENG-1)' >/dev/null"
@@ -369,7 +370,7 @@ ok "the revision hold releases the claim with a reason" "jq -e '.stage==\"releas
 
 echo "--- claimctl claim clears planSize and planSentBack"
 setup_key ENG-1
-jq '.planSize={estimate:801,limit:800,decision:"one change",reason:"x"} | .planSentBack={by:"plan-size",reason:"bad",at:"2026-01-01T00:00:00Z"}' '$(claim_file ENG-1)' > "$T/c.tmp" && mv "$T/c.tmp" "$(claim_file ENG-1)"
+jq '.planSize={estimate:801,limit:800,decision:"one change",reason:"x"} | .planSentBack={by:"plan-size",reason:"bad",at:"2026-01-01T00:00:00Z"}' "$(claim_file ENG-1)" > "$T/c.tmp" && mv "$T/c.tmp" "$(claim_file ENG-1)"
 "$SF/bin/claimctl.sh" release ENG-1 released >/dev/null 2>&1 || true
 rc=0; "$SF/bin/claimctl.sh" claim ENG-1 > "$T/claim.out" 2>&1 || rc=$?
 ok "claimctl claim clears planSize and planSentBack on a finished claim" "[ $rc = 0 ] && jq -e '.stage==\"claimed\" and (has(\"planSize\")|not) and (has(\"planSentBack\")|not)' '$(claim_file ENG-1)' >/dev/null"

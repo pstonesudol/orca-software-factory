@@ -112,6 +112,7 @@ IDEAS_ON=$(policy '.ideas.enabled' 2>/dev/null) || IDEAS_ON=""
 if [ "$IDEAS_ON" != "true" ]; then
   write_hold_body ideas-off
   plan_hold "$K" "$HOLD" "plan split proposal needs manual handling because ideas.enabled is not true" || exit 1
+  echo "held with needs-human: $K (ideas.enabled is not true)"
   exit 0
 fi
 
@@ -125,6 +126,7 @@ fi
 if [ "$EXISTING" = 1 ]; then
   write_hold_body existing
   plan_hold "$K" "$HOLD" "plan split proposal needs manual handling because idea revision or split state already exists" || exit 1
+  echo "held with needs-human: $K (idea revision or split state already exists)"
   exit 0
 fi
 
@@ -167,6 +169,7 @@ fi
 if [ "$READBACK_OK" != 1 ]; then
   write_hold_body readback
   plan_hold "$K" "$HOLD" "plan split proposal could not be read back completely" || exit 1
+  echo "held with needs-human: $K (proposal could not be read back)"
   exit 0
 fi
 
