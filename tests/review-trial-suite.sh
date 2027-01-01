@@ -395,6 +395,7 @@ ok "a companion miss on an earlier scope records one hash and lists the finding 
 
 echo "--- journaled updates replay in creation order"
 reset_state
+rm -rf "$SF/state/short-review-journal"
 new_claim JORD
 jq '.reviewApproved=true | .reviewMode="short" | .reviewScopeHead="'"$CLAIM_HEAD"'" | .reviewShortBase="'"$CLAIM_BASE"'"' "$(cf JORD)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf JORD)"
 printf 'FINDING 1 [blocking]: Ordered journal finding\n  in-short-scope: yes\n' > "$T/jord-f.md"
