@@ -1360,7 +1360,6 @@ cp "$T/pol.before-818" "$SFT/intake-policy.json"
 
 echo "--- review worker refuses to start while the claim's pull request is a draft, only when draftDuringQa is on"
 new_claim ENG-425
-F425="$SFT/state/claims/test-app/ENG-425/state.json"
 set_pr ENG-425 5
 "$SFT/bin/claimctl.sh" set-stage ENG-425 review
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
