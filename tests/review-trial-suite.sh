@@ -42,6 +42,16 @@ if [ -n "${STUB_LINEAR_SLEEP:-}" ] && [ "$1 $2" = "linear comment" ]; then sleep
 [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
 exit 0
 EOS
+REAL_MV=$(command -v mv) || REAL_MV=/bin/mv
+cat > "$T/stub/mv" <<EOS
+#!/bin/bash
+if [ -n "\${STUB_MV_FAIL_TARGET:-}" ]; then
+  last=""
+  for a in "\$@"; do last=\$a; done
+  case "\$last" in *"\$STUB_MV_FAIL_TARGET") exit 1;; esac
+fi
+exec "$REAL_MV" "\$@"
+EOS
 chmod +x "$T/stub/"*
 export STUB_LOG="$T/calls"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -383,6 +393,33 @@ printf 'FINDING 1 [blocking]: Same missed finding text\n  in-short-scope: yes\n'
 rc=0; "$SF/bin/review-trial.sh" complete DUP16 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-dup16.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
 ok "a companion miss on an earlier scope records one hash and lists the finding once" "[ $rc = 3 ] && [ \"\$(state_field '.sameMisses|length')\" = 1 ] && [ \"\$(grep -ci 'Same missed finding text' '$SF/tmp/DUP16-short-review-miss.md')\" = 1 ]"
 
+echo "--- journaled updates replay in creation order"
+reset_state
+new_claim JORD
+jq '.reviewApproved=true | .reviewMode="short" | .reviewScopeHead="'"$CLAIM_HEAD"'" | .reviewShortBase="'"$CLAIM_BASE"'"' "$(cf JORD)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf JORD)"
+printf 'FINDING 1 [blocking]: Ordered journal finding\n  in-short-scope: yes\n' > "$T/jord-f.md"
+"$SF/bin/findings.sh" record JORD 9 CHANGES_REQUESTED "$T/jord-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
+mkdir -p "$SF/state/short-review.lock"
+printf '{"owner":"live-test","since":"%s","pid":%s}\n' "$(date -u +%FT%TZ)" "$$" > "$SF/state/short-review.lock/owner.json"
+SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" count JORD 9 "$CLAIM_HEAD" >/dev/null 2>&1
+SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" record-off-cycle JORD 9 >/dev/null 2>&1
+rm -rf "$SF/state/short-review.lock"
+JF_FIRST=$(ls "$SF/state/short-review-journal"/*.json 2>/dev/null | head -1)
+JF_SECOND=$(ls "$SF/state/short-review-journal"/*.json 2>/dev/null | tail -1)
+ok "journal entries persist their creation sequence in order" "[ -n '$JF_FIRST' ] && [ -n '$JF_SECOND' ] && [ '$JF_FIRST' != '$JF_SECOND' ] && [ \"\$(jq -r '.seq' '$JF_FIRST')\" = 1 ] && [ \"\$(jq -r '.kind' '$JF_FIRST')\" = count ] && [ \"\$(jq -r '.seq' '$JF_SECOND')\" = 2 ] && [ \"\$(jq -r '.kind' '$JF_SECOND')\" = off-cycle ]"
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "draining replays count before off-cycle so the scoped miss is recorded" "[ $drc = 0 ] && [ \"\$(state_field '.shortReviewsUsed')\" = 1 ] && [ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ]"
+
+echo "--- a failed state write on a miss journals the completion instead of losing the owner report"
+reset_state
+new_claim F19A
+"$SF/bin/review-trial.sh" hold F19A 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+: > "$STUB_LOG"
+rc=0; STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" complete F19A 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-blocking.md" "$T/qa.md" reviewer qa > "$T/f19.out" 2>&1 || rc=$?
+ok "a miss whose state write fails still journals the completion and keeps the owner report queued for later" "[ $rc = 3 ] && [ \"\$(comment_count)\" = 1 ] && grep -q 'state write failed' '$T/f19.out' && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && jq -e '(has(\"shortReviewPending\")|not)' \"\$(cf F19A)\" >/dev/null && [ ! -e '$STATE' ]"
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "draining the journaled miss records it and queues its owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && [ \"\$(state_field '.pendingReports[0].kind')\" = miss ] && [ -s '$SF/tmp/F19A-short-review-miss.md' ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ]"
+
 echo "--- a journal drain leaves another ticket claim alone while its claim lock is held"
 reset_state
 set_scope_state
@@ -401,6 +438,27 @@ ok "a journal drain does not touch a claim whose claim lock is held" "[ \"\$(jq 
 "$SF/bin/claimctl.sh" unlock DEV-15 test-holder
 drc2=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc2=$?
 ok "after the claim lock is released the drain applies the marks and keeps the scope fields" "[ $drc2 = 0 ] && [ \"\$(jq -r '.reviewMode // \"\"' \"\$(cf DEV-15)\")\" = short ] && jq -e '.reviewRounds.shortMissCounted | length == 1' \"\$(cf DEV-15)\" >/dev/null && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ]"
+
+echo "--- a journal entry locks its owning project claim even when drained from another project"
+reset_state
+cp "$SF/intake-policy.json" "$T/policy.before-multi"
+jq '.repositories["Second App"] = (.repositories["Test App"] | .github="acme/second-app" | .slug="second-app") | .linear.projects += ["Second App"]' "$SF/intake-policy.json" > "$T/policy.multi" && mv "$T/policy.multi" "$SF/intake-policy.json"
+write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/second-app","pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["b.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+mkdir -p "$SF/state/claims/second-app/SEC-2"
+jq -n --arg h "$CLAIM_HEAD" '{issue:"SEC-2",stage:"review",reviewApproved:false,reviewMode:"full",reviewRounds:{pr:9,rounds:[{round:1,verdict:"CHANGES_REQUESTED",head:$h,ids:["F1"]}],findings:[{id:"F1",blocking:true,text:"Cross project finding",status:"open",inShortScope:true}]}}' > "$SF/state/claims/second-app/SEC-2/state.json"
+mkdir -p "$SF/state/short-review.lock"
+printf '{"owner":"live-test","since":"%s","pid":%s}\n' "$(date -u +%FT%TZ)" "$$" > "$SF/state/short-review.lock/owner.json"
+rc=0; FACTORY_PROJECT="Second App" SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" record-off-cycle SEC-2 9 > "$T/xproj-j.out" 2>&1 || rc=$?
+rm -rf "$SF/state/short-review.lock"
+ok "an off-cycle miss from another project is journaled with its owning project" "[ $rc = 0 ] && grep -q 'journaled' '$T/xproj-j.out' && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && [ \"\$(jq -r '.projectSlug' \"\$(ls '$SF/state/short-review-journal'/*.json | head -1)\")\" = second-app ]"
+FACTORY_PROJECT="Second App" CLAIM_LOCK_OWNER="test-holder" "$SF/bin/claimctl.sh" lock SEC-2
+drc=0; FACTORY_PROJECT="Test App" "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "a drain in another project defers while the owning project's claim lock is held" "[ $drc = 2 ] && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ -z \"\$(jq -r '.reviewRounds.shortMissCounted // empty' '$SF/state/claims/second-app/SEC-2/state.json')\" ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ]"
+FACTORY_PROJECT="Second App" "$SF/bin/claimctl.sh" unlock SEC-2 test-holder
+drc=0; FACTORY_PROJECT="Test App" "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "after the owning claim lock is released another project's drain applies the miss" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && jq -e '.reviewRounds.shortMissCounted | length == 1' '$SF/state/claims/second-app/SEC-2/state.json' >/dev/null && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ]"
+rm -rf "$SF/state/claims/second-app"
+mv "$T/policy.before-multi" "$SF/intake-policy.json"
 
 echo "--- an undelivered owner report is queued and keeps reviews full"
 set_scope_state

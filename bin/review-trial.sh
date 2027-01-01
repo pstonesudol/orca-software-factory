@@ -698,36 +698,62 @@ journal_apply_count() { # ENTRY_FILE ENTRY_JSON
 }
 
 # A journal drain must not write another ticket's claim state without that claim's lock.
-rt_claim_lock() { # KEY
-  local key=$1
-  RT_CLAIM_OWNER=""
+RT_CLAIM_OWNER=""
+RT_CLAIM_KEY=""
+RT_CLAIM_SLUG=""
+rt_claim_lock() { # KEY SLUG
+  local key=$1 slug=$2
+  RT_CLAIM_OWNER=""; RT_CLAIM_KEY=""; RT_CLAIM_SLUG=""
   [ -n "$key" ] || return 1
   case "$key" in *[!A-Za-z0-9-]*) return 1;; esac
+  case "$slug" in ''|[!a-z0-9_]*|*[!a-z0-9_.-]*) return 1;; esac
   RT_CLAIM_OWNER="review-trial-$$-$(now_epoch)-${RANDOM:-0}"
-  if CLAIM_LOCK_OWNER="$RT_CLAIM_OWNER" "$SF/bin/claimctl.sh" lock "$key" >/dev/null 2>&1; then
+  if "$SF/bin/lock.sh" acquire "claim-$slug-$key" "$RT_CLAIM_OWNER" 90 >/dev/null 2>&1; then
+    RT_CLAIM_KEY=$key
+    RT_CLAIM_SLUG=$slug
     return 0
   fi
   RT_CLAIM_OWNER=""
   return 1
 }
-rt_claim_unlock() { # KEY
-  local key=$1
+rt_claim_unlock() {
   [ -n "${RT_CLAIM_OWNER:-}" ] || return 0
-  "$SF/bin/claimctl.sh" unlock "$key" "$RT_CLAIM_OWNER" >/dev/null 2>&1 || true
-  RT_CLAIM_OWNER=""
+  if [ -n "${RT_CLAIM_KEY:-}" ] && [ -n "${RT_CLAIM_SLUG:-}" ]; then
+    "$SF/bin/lock.sh" release "claim-$RT_CLAIM_SLUG-$RT_CLAIM_KEY" "$RT_CLAIM_OWNER" >/dev/null 2>&1 || true
+  fi
+  RT_CLAIM_OWNER=""; RT_CLAIM_KEY=""; RT_CLAIM_SLUG=""
+}
+# journal_entry_slug ENTRY_JSON: the project slug that owns the entry's claim, from the entry
+# or its claim path so a drain in one project locks another project's claim correctly.
+journal_entry_slug() { # ENTRY_JSON
+  local e=$1 slug claim_file
+  slug=$(printf '%s' "$e" | jq -r 'if (.projectSlug|type)=="string" then .projectSlug else "" end' 2>/dev/null) || slug=""
+  if [ -z "$slug" ]; then
+    claim_file=$(printf '%s' "$e" | jq -r 'if (.claimFile|type)=="string" then .claimFile else "" end' 2>/dev/null) || claim_file=""
+    case "$claim_file" in
+      "$CLAIM_ROOT"/*/*/state.json)
+        slug=${claim_file#"$CLAIM_ROOT"/}
+        slug=${slug%%/*};;
+    esac
+  fi
+  [ -n "$slug" ] || slug=${PROJECT_SLUG:-}
+  case "$slug" in ''|[!a-z0-9_]*|*[!a-z0-9_.-]*) return 1;; esac
+  printf '%s\n' "$slug"
 }
 
 journal_apply_entry() { # ENTRY_FILE ENTRY_JSON [HELD_KEY]
-  local ef=$1 e=$2 held_key=${3:-} kind key claim_file rc=0
-  RT_CLAIM_OWNER=""
+  local ef=$1 e=$2 held_key=${3:-} kind key claim_file slug rc=0
+  RT_CLAIM_OWNER=""; RT_CLAIM_KEY=""; RT_CLAIM_SLUG=""
   kind=$(printf '%s' "$e" | jq -r '.kind // ""' 2>/dev/null) || return 1
+  key=""
   case "$kind" in
     complete|off-cycle)
       key=$(printf '%s' "$e" | jq -r '.key // ""' 2>/dev/null) || return 1
       claim_file=$(printf '%s' "$e" | jq -r '.claimFile // ""' 2>/dev/null) || return 1
       if [ -n "$key" ] && [ -n "$claim_file" ] && [ -f "$claim_file" ] \
         && { [ -z "$held_key" ] || [ "$held_key" != "$key" ]; }; then
-        rt_claim_lock "$key" || return 2
+        slug=$(journal_entry_slug "$e") || return 2
+        rt_claim_lock "$key" "$slug" || return 2
       fi;;
   esac
   case "$kind" in
@@ -736,7 +762,7 @@ journal_apply_entry() { # ENTRY_FILE ENTRY_JSON [HELD_KEY]
     count) journal_apply_count "$ef" "$e" || rc=$?;;
     *) rc=1;;
   esac
-  rt_claim_unlock "$key"
+  rt_claim_unlock
   [ "$rc" = 0 ] || return "$rc"
   rm -f "$ef" "${ef%.json}.findings" 2>/dev/null || true
   return 0
@@ -746,6 +772,7 @@ drain_journal_locked() { # [HELD_KEY]
   local d f e held_key=${1:-} rc=0 r
   d=$(short_review_journal_dir)
   [ -d "$d" ] || return 0
+  # Entry names carry a zero-padded creation sequence, so glob order is creation order.
   for f in "$d"/*.json; do
     [ -f "$f" ] || continue
     e=$(cat "$f" 2>/dev/null) || { rc=1; continue; }
@@ -762,12 +789,14 @@ drain_journal_locked() { # [HELD_KEY]
 drain_journal_best_effort() {
   local held_key=${1:-} locked=0 rc=0
   short_review_journal_pending || return 0
-  if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then
-    short_review_lock || return 1
-    locked=1
+  if [ -n "$SHORT_REVIEW_LOCK_OWNER" ] || [ "${SHORT_REVIEW_LOCK_HELD:-0}" = 1 ]; then
+    drain_journal_locked "$held_key" || rc=$?
+    return "$rc"
   fi
+  short_review_lock || return 1
+  locked=1
   drain_journal_locked "$held_key" || rc=$?
-  [ "$locked" = 1 ] && short_review_unlock
+  short_review_unlock
   return "$rc"
 }
 
@@ -775,7 +804,8 @@ journal_add_count() { # KEY PR HEAD REPO BASE PATHS_JSON
   local entry
   entry=$(jq -nc --arg kind count --arg key "$1" --arg pr "$2" --arg head "$3" \
     --arg repo "$4" --arg shortBase "$5" --argjson paths "${6:-[]}" \
-    '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,shortBase:$shortBase,paths:$paths}') || return 1
+    --arg projectSlug "${PROJECT_SLUG:-}" \
+    '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,shortBase:$shortBase,paths:$paths,projectSlug:$projectSlug}') || return 1
   [ -n "$entry" ] || return 1
   short_review_journal_add "$entry" >/dev/null
 }
@@ -800,7 +830,8 @@ journal_add_off_cycle() { # KEY PR HEAD REPO CLAIM_FILE EFFECTIVE
   fi
   entry=$(jq -nc --arg kind off-cycle --arg key "$1" --arg pr "$2" --arg head "$3" \
     --arg repo "$4" --arg claimFile "$5" --arg effective "$6" --argjson texts "$texts_json" \
-    '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,claimFile:$claimFile,effective:$effective,texts:$texts}') || return 1
+    --arg projectSlug "${PROJECT_SLUG:-}" \
+    '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,claimFile:$claimFile,effective:$effective,texts:$texts,projectSlug:$projectSlug}') || return 1
   [ -n "$entry" ] || return 1
   short_review_journal_add "$entry" >/dev/null
 }
@@ -810,8 +841,10 @@ gate_cmd() {
   if [ -n "$scope" ] && [ -f "$scope" ]; then
     scope=$(sed -n -E 's/^SCOPE:[[:space:]]*(.*)$/\1/p' "$scope" 2>/dev/null | head -1)
   fi
-  drain_journal_best_effort "$key" >/dev/null 2>&1 || true
-  retry_pending_reports >/dev/null 2>&1 || true
+  if [ "${SHORT_REVIEW_LOCK_HELD:-0}" != 1 ]; then
+    drain_journal_best_effort "$key" >/dev/null 2>&1 || true
+    retry_pending_reports >/dev/null 2>&1 || true
+  fi
   if ! trial_lock; then
     printf 'discard\n'; return 0
   fi
@@ -894,6 +927,7 @@ complete_cmd() {
   local paths_json tmp_short now new miss_report miss_file stop_file miss_delivery miss_kind line
   local off_found=0 off_mark='{}' report_texts='' notify_stop=0 dup queued_miss=0 queued_stop=0
   local off_hashes=() off_texts=() direct_texts_json='[]' journal_path='' journal_entry='' keep_pending=0 sidecar=''
+  local journal_unavailable='state lock unavailable'
   f="$(claim_dir "$key")/state.json"
   if [ ! -f "$f" ]; then echo "review-trial: no claim $key" >&2; exit 2; fi
   drain_journal_best_effort "$key" >/dev/null 2>&1 || true
@@ -1064,10 +1098,12 @@ complete_cmd() {
           [ "$notify_stop" = 1 ] && queued_stop=1
         else
           echo "review-trial: could not write short review state for head $head" >&2
+          journal_unavailable='state write failed'
           state_ok=0
         fi
       fi
     else
+      journal_unavailable='state write failed'
       state_ok=0
     fi
     if [ "$state_ok" = 1 ]; then
@@ -1080,9 +1116,10 @@ complete_cmd() {
         jq 'if (.reviewRounds|type)=="object" then del(.reviewRounds.shortMissCounted) else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || true
       fi
     fi
-  else
-    # The state lock stayed busy. Journal the completion, including any direct miss, so it is
-    # applied when the lock is free and short reviews stay full until then.
+  fi
+  if [ "$state_ok" != 1 ]; then
+    # The state lock stayed busy or the state write failed. Journal the completion, including
+    # any miss, so it is applied when the state is writable and short reviews stay full until then.
     if [ "$post_mode" = short ] && [ "$effective" = APPROVED ]; then
       paths_json=$(claim_scope_paths_json "$key" "$pr" "$head" "$short_base")
     else
@@ -1091,8 +1128,8 @@ complete_cmd() {
     journal_entry=$(jq -nc --arg kind complete --arg key "$key" --arg pr "$pr" --arg head "$head" \
       --arg repo "$REPO_GH" --arg claimFile "$f" --arg effective "$effective" --arg postMode "$post_mode" \
       --arg shortBase "$short_base" --argjson paths "$paths_json" --argjson directMiss "$direct_miss" \
-      --argjson directTexts "$direct_texts_json" --arg sourceFile "$findings" \
-      '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,claimFile:$claimFile,effective:$effective,postMode:$postMode,shortBase:$shortBase,paths:$paths,directMiss:$directMiss,directTexts:$directTexts,sourceFile:$sourceFile}') || journal_entry=""
+      --argjson directTexts "$direct_texts_json" --arg sourceFile "$findings" --arg projectSlug "${PROJECT_SLUG:-}" \
+      '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,claimFile:$claimFile,effective:$effective,postMode:$postMode,shortBase:$shortBase,paths:$paths,directMiss:$directMiss,directTexts:$directTexts,sourceFile:$sourceFile,projectSlug:$projectSlug}') || journal_entry=""
     if [ -n "$journal_entry" ] && journal_path=$(short_review_journal_add "$journal_entry"); then
       if [ -n "$findings" ] && [ -f "$findings" ]; then
         sidecar="${journal_path%.json}.findings"
@@ -1100,13 +1137,13 @@ complete_cmd() {
           jq --arg sf "$sidecar" '.sourceFile=$sf' "$journal_path" > "$journal_path.tmp" && mv "$journal_path.tmp" "$journal_path" || true
         fi
       fi
-      echo "review-trial: short review state lock unavailable; completion for head $head journaled for later application" >&2
-      log "$key" review "short review completion journaled while the state lock was busy" "$(jq -nc --arg p "$post_mode" --arg e "$effective" '{event:"short_review_journal",kind:"complete",mode:$p,effective:$e}')" || true
+      echo "review-trial: short review $journal_unavailable; completion for head $head journaled for later application" >&2
+      log "$key" review "short review completion journaled ($journal_unavailable)" "$(jq -nc --arg p "$post_mode" --arg e "$effective" '{event:"short_review_journal",kind:"complete",mode:$p,effective:$e}')" || true
       if [ "$direct_miss" = 1 ]; then
         echo "MISS: short review approved head ${head:0:7} but the companion full review requested changes; missed blocking finding(s) journaled; owner report pending (journal)" >&2
       fi
     else
-      echo "review-trial: short review state lock unavailable and the update could not be journaled for head $head" >&2
+      echo "review-trial: short review $journal_unavailable and the update could not be journaled for head $head" >&2
       keep_pending=1
     fi
   fi
@@ -1135,7 +1172,9 @@ complete_cmd() {
 count_cmd() {
   local key=$1 pr=$2 head=$3 f locked=0 st base paths_json now new approved=0 use_base=""
   f="$(claim_dir "$key")/state.json"
-  drain_journal_best_effort "$key" >/dev/null 2>&1 || true
+  if [ "${SHORT_REVIEW_LOCK_HELD:-0}" != 1 ]; then
+    drain_journal_best_effort "$key" >/dev/null 2>&1 || true
+  fi
   base=""
   if [ -f "$f" ]; then base=$(jq -r '.reviewShortBase // empty' "$f" 2>/dev/null) || base=""; fi
   paths_json="[]"

@@ -694,15 +694,49 @@ short_review_journal_pending() {
   return 1
 }
 short_review_journal_add() { # JSON -> prints the entry path
-  local json=$1 d tmp
+  local json=$1 d tmp seq lockdir pid mtime i=0 entry withseq
   d=$(short_review_journal_dir)
   mkdir -p "$d" 2>/dev/null || return 1
-  tmp=$(mktemp "$d/entry.XXXXXX" 2>/dev/null) || return 1
-  if printf '%s\n' "$json" > "$tmp" && mv "$tmp" "$tmp.json"; then
-    printf '%s\n' "$tmp.json"
+  lockdir="$d/.seq.lock"
+  while ! mkdir "$lockdir" 2>/dev/null; do
+    pid=$(cat "$lockdir/pid" 2>/dev/null) || pid=""
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      rm -rf "$lockdir" 2>/dev/null || true
+      continue
+    fi
+    mtime=$(date -r "$lockdir" +%s 2>/dev/null) || mtime=""
+    if [ -n "$mtime" ] && [ $(( $(now_epoch) - mtime )) -ge 10 ]; then
+      rm -rf "$lockdir" 2>/dev/null || true
+      continue
+    fi
+    i=$((i + 1))
+    if [ "$i" -ge 100 ]; then return 1; fi
+    sleep 0.05 2>/dev/null || sleep 1
+  done
+  printf '%s\n' "$$" > "$lockdir/pid" 2>/dev/null || true
+  seq=$(cat "$d/.seq" 2>/dev/null) || seq=0
+  case "$seq" in ''|*[!0-9]*) seq=0;; esac
+  seq=$((seq + 1))
+  if ! printf '%s\n' "$seq" > "$d/.seq.tmp.$$" || ! mv -f "$d/.seq.tmp.$$" "$d/.seq"; then
+    rm -f "$d/.seq.tmp.$$" 2>/dev/null || true
+    rm -rf "$lockdir" 2>/dev/null || true
+    return 1
+  fi
+  # Persist the creation sequence on the entry and in its zero-padded name so replay is in creation order.
+  withseq=$(printf '%s' "$json" | jq -c --argjson seq "$seq" 'if type=="object" then .seq=$seq else error("entry must be an object") end' 2>/dev/null) || withseq=""
+  if [ -z "$withseq" ]; then
+    rm -rf "$lockdir" 2>/dev/null || true
+    return 1
+  fi
+  entry=$(printf '%s/entry.%020d.json' "$d" "$seq")
+  tmp=$(mktemp "$d/.entry.XXXXXX" 2>/dev/null) || { rm -rf "$lockdir" 2>/dev/null || true; return 1; }
+  if printf '%s\n' "$withseq" > "$tmp" && mv -f "$tmp" "$entry"; then
+    rm -rf "$lockdir" 2>/dev/null || true
+    printf '%s\n' "$entry"
     return 0
   fi
-  rm -f "$tmp" "$tmp.json" 2>/dev/null || true
+  rm -f "$tmp" "$entry" 2>/dev/null || true
+  rm -rf "$lockdir" 2>/dev/null || true
   return 1
 }
 short_review_stopped() {
