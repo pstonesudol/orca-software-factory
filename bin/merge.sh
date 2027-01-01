@@ -180,7 +180,7 @@ check_gate_head() { # CONTEXT MAC_DONE HEAD
 # In-flight or unreadable entries and a pass whose check row has not caught up yet (stale fail or vanished row)
 # count as pending, so that side can never be accepted as passed until the fresh row does.
 apply_test_rerun_poll() { # LINES POLL
-  local lines=$1 poll=$2 state chk cur newlines="$1"
+  local poll=$2 state chk cur newlines="$1"
   while IFS=$'\t' read -r state chk; do
     [ -n "$chk" ] || continue
     case "$state" in
@@ -216,10 +216,12 @@ wait_gates() { # [CONTEXT]
   local s="" rc lasterr="" ci_done=0 last_read_ok=0 active_reset_head=""
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
   local label st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
-  local tr_poll="" tr_state="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
+  local tr_poll="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
   local st_eff=""
   WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
+  # shellcheck disable=SC2034 # read by bin/test-rerun.sh
   TR_PRS_JSON="[$PR]"
+  # shellcheck disable=SC2034 # read by bin/test-rerun.sh
   TR_PR=$PR
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
@@ -296,6 +298,7 @@ wait_gates() { # [CONTEXT]
         if [ "$active" -ge "$active_budget" ] && [ "$total" -lt "$total_budget" ] && [ "$last_read_ok" = 1 ] && { [ -z "$head" ] || [ "$active_reset_head" != "$head" ]; }; then
           stop_out=""
           if [ -n "$head" ] && [ -n "$s" ]; then
+            # shellcheck disable=SC2034 # read by bin/test-rerun.sh
             TR_HEAD_PR=$PR
             stop_out=$(test_rerun_stop_check "$K" "$R" "$head" ci "$s" 2>/dev/null) || stop_out=""
           fi

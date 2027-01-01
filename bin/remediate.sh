@@ -1251,7 +1251,9 @@ while [ "$i" -lt "$COUNT" ]; do
   # failing required checks are the only blocker, ask the helper whether to request it, wait for it or skip while it
   # is in flight. A rerun never counts a round or starts a worker; a stale in-flight entry follows today's path.
   if [ "$STAGE" = fix ] && [ -n "$CUR_HEAD" ]; then
+    # shellcheck disable=SC2034 # read by bin/test-rerun.sh
     TR_PRS_JSON="[$PR]"
+    # shellcheck disable=SC2034 # read by bin/test-rerun.sh
     TR_PR=$PR
     [ "$DRY" = 1 ] || { test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" ci >/dev/null 2>&1 || true; }
     if [ -n "$CHECKS_FAILED_NAMES" ] && [ "${#BLOCKERS[@]}" -eq 1 ] && [ "${BLOCKERS[0]}" = "failing required checks: $CHECKS_FAILED_NAMES" ]; then

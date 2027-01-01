@@ -111,7 +111,7 @@ _tr_run_failed_jobs() { # REPO RUN_ID ALLOW_CANCELLED
 
 # _tr_collect_jobs REPO RUN_ID ALLOW_CANCELLED: prints the jobs array for the entry, reading each failed job's log.
 _tr_collect_jobs() { # REPO RUN_ID ALLOW_CANCELLED
-  local repo=$1 run_id=$2 allow=${3:-0} failed line jid jname log parsed acc="" job
+  local repo=$1 run_id=$2 allow=${3:-0} failed jid jname log parsed acc="" job
   failed=$(_tr_run_failed_jobs "$repo" "$run_id" "$allow") || return 1
   if [ "$(printf '%s' "$failed" | jq 'length' 2>/dev/null)" = "0" ] || [ -z "$failed" ]; then
     printf '[]\n'; return 0
@@ -336,7 +336,7 @@ _tr_name_lines() { printf '%s\n' "$1" | sed '/^[[:space:]]*$/d'; }
 # SIDE is ci (Linux required checks) or pm (Mac preMergeStatus context CTX).
 test_rerun_offer() { # KEYS REPO SHA SIDE FAILING_NAMES HEAD_PR [CTX]
   local keys=$1 repo=$2 sha=$3 side=$4 names=$5 head_pr=${6:-} ctx=${7:-}
-  local first st name i line
+  local first st name i
   [ "${FORGE:-github}" = github ] || { printf 'none\n'; return 0; }
   first=${keys%% *}
   st=$(_tr_state_json "$first") || { printf 'none\n'; return 0; }
@@ -371,7 +371,7 @@ test_rerun_offer() { # KEYS REPO SHA SIDE FAILING_NAMES HEAD_PR [CTX]
   done <<< "$nlist"
 
   # Find the runs to rerun: one per run id, with the check names mapped to it.
-  local run_ids="" name2 rid runs="" url
+  local run_ids="" rid runs="" url
   if [ "$side" = ci ]; then
     runs=$(_tr_runs_for_sha "$repo" "$sha") || { printf 'none\n'; return 0; }
     [ "$(printf '%s' "$runs" | jq 'length' 2>/dev/null)" != 0 ] || { printf 'none\n'; return 0; }
@@ -394,7 +394,7 @@ $rid
   [ -n "$run_ids" ] || { printf 'none\n'; return 0; }
 
   # Validate every run and collect the entries to record. Any live run means wait; any ineligible run means none.
-  local plan="" any_wait=0 detail rc attempt status conclusion head jobs failed ncount jname jcon all_test cnames
+  local plan="" any_wait=0 detail rc attempt status conclusion head jobs failed ncount jname all_test cnames
   while IFS= read -r rid; do
     [ -n "$rid" ] || continue
     detail=$(cr_run_detail "$repo" "$rid" 2>/dev/null) || { printf 'none\n'; return 0; }
@@ -407,7 +407,7 @@ $rid
     ncount=$(printf '%s' "$failed" | jq 'length' 2>/dev/null) || { printf 'none\n'; return 0; }
     [ "${ncount:-0}" -gt 0 ] || { printf 'none\n'; return 0; }
     all_test=1
-    while IFS=$'\t' read -r jname jcon; do
+    while IFS=$'\t' read -r jname _; do
       [ -n "$jname" ] || continue
       is_test_check "$jname" || { all_test=0; break; }
     done < <(printf '%s' "$failed" | jq -r '.[] | [.name, (.conclusion // "")] | @tsv')
@@ -455,7 +455,7 @@ $rid
   # Record every entry on every key before any POST.
   local at now rid attempt2 cnames2 jobs2 e entry_json
   now=$(_tr_now)
-  local to_post="" rc_post=0
+  local to_post=""
   while IFS=$'\x1f' read -r rid attempt2 cnames2 jobs2; do
     [ -n "$rid" ] || continue
     e=0
@@ -490,7 +490,6 @@ $rid
           _tr_set_entry "$keys" "$sha" "$chk" "$newentry" >/dev/null 2>&1 || true
         done
         log "$first" merge "test rerun request failed: $cnames2 on ${sha:0:12}: run $rid" '{"event":"test_rerun_request_failed"}'
-        rc_post=1
         continue
       fi
     fi

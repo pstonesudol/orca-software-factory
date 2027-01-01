@@ -850,14 +850,16 @@ wait_batch_gates() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
   local s="" rc out lasterr="" ci_done=0 last_read_ok=0 active_reset_head=""
   local gated=0 mac_done=1 ctx="${PMS_CTX:-}" wait_min=0 rounds=0 round=0 st detail url run_id
-  local bkeys="" bprs="" tr_poll="" pm_poll="" pm_state="" st_eff="" offer="" names="" stop_out="" stop_rid=""
+  local bkeys="" tr_poll="" pm_poll="" pm_state="" st_eff="" offer="" names="" stop_out="" stop_rid=""
   WAIT_CI_MSG=""; BATCH_FAIL_MSG=""; BATCH_FAIL_SIDE=""; BATCH_CANCEL_PM=0; BATCH_PM_DONE=0; BATCH_PM_RUN=""
+  # shellcheck disable=SC2034 # read by bin/test-rerun.sh
   TR_BATCH=1
   bkeys=$(batch_kept_keys)
   local _idx _prs=""
   for _idx in "${ACTIVE[@]}"; do
     [ "${C_KEPT[$_idx]:-0}" = 1 ] && _prs="${_prs}${_prs:+,}${C_PRS[$_idx]}"
   done
+  # shellcheck disable=SC2034 # read by bin/test-rerun.sh
   TR_PRS_JSON="[${_prs}]"
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30

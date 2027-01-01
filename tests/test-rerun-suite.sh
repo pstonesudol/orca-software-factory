@@ -37,6 +37,7 @@ iso_to_epoch() {
 pre_merge_status() { printf '%s\n' "${TEST_PM_CTX:-tests macOS}"; }
 checks_re_names() { printf '%s\n' "${TEST_CHECKS_NAMES:-tests}"; }
 REQUIRED_COUNT=2
+# shellcheck disable=SC2034 # read by bin/checks.sh
 CHECKS_RE='^(tests|lint|PR title|PR description)$'
 . "$D/bin/test-rerun.sh"
 
