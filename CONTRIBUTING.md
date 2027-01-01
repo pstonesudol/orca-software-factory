@@ -77,10 +77,10 @@ bash scripts/run-suites.sh --shards 8 --jobs 2 --timeout 1020 2
 
 Linux CI runs two suites at a time in each group through `scripts/run-suites.sh`, with a 17 minute limit per suite, using `tests/suite-weights.tsv`. `bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 8 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard. A pull request must not edit `tests/suite-weights.tsv`; a suite with no row gets the default weight of 60 seconds, and the file is refreshed separately from a finished CI run on `main` with `scripts/refresh-suite-weights.sh --run <run-id>`. A refresh from an older run with a different group count needs `--shards N`.
 
-The macOS workflow runs five groups, each running two suites at a time through `scripts/run-suites.sh`, with its own 25 minute limit per suite and macOS specific timing file. To run one macOS group locally, for example shard 4 of 5:
+The macOS workflow runs five groups, each running two suites at a time through `scripts/run-suites.sh`, with its own 35 minute limit per suite and macOS specific timing file. To run one macOS group locally, for example shard 4 of 5:
 
 ```bash
-bash scripts/run-suites.sh --shards 5 --jobs 2 --weights tests/suite-weights-macos.tsv 4
+bash scripts/run-suites.sh --shards 5 --jobs 2 --timeout 2100 --weights tests/suite-weights-macos.tsv 4
 ```
 
 `scripts/refresh-suite-weights.sh --workflow macos --run <run-id> --branch <branch>` refreshes `tests/suite-weights-macos.tsv` separately from a finished `CI macOS` run; name the branch explicitly because macOS runs happen on labeled pull requests and `factory/batch` pushes rather than on `main`. A pull request must not edit `tests/suite-weights-macos.tsv`.

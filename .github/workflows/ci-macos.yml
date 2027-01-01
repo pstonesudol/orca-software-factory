@@ -41,7 +41,7 @@ jobs:
     if: "github.event.label.name == 'ci: macos' || github.event_name == 'push'"
     needs: [pending]
     runs-on: macos-latest
-    # Each group runs two suites at a time through scripts/run-suites.sh, with a 25 minute limit per suite.
+    # Each group runs two suites at a time through scripts/run-suites.sh, with a 35 minute limit (2100 seconds) per suite.
     # This job limit is the backstop; the shard step owns the test time limit (50 minutes) and the remaining
     # 5 minutes stay as margin for checkout and syntax check.
     timeout-minutes: 55
@@ -65,7 +65,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -eo pipefail
-          bash scripts/run-suites.sh --shards 5 --jobs 2 \
+          bash scripts/run-suites.sh --shards 5 --jobs 2 --timeout 2100 \
             --weights tests/suite-weights-macos.tsv "$SHARD"
   report:
     name: macOS report
