@@ -33,7 +33,7 @@ case "$1 $2" in
       jq --arg k "$k" '
         . as $t | {
           result: {
-            issue: {identifier:$k, title:$t.title, description:$t.description, state:{name:$t.state}, labels:($t.labels|map({name:.}))},
+            issue: {identifier:$k, title:$t.title, description:$t.description, state:{name:$t.state}, labels:($t.labels|map({name:.})), assignee:($t.assignee // null)},
             comments: ($t.comments + []),
             meta: {partial:false, includeErrors:[], sections:{comments:{returned:($t.comments|length), cap:100, capReached:false, hasMore:false}}}
           }
@@ -45,24 +45,25 @@ case "$1 $2" in
       exit 0
     fi
     jq --arg k "$k" '
-      . as $t | {result:{issue:{identifier:$k, title:$t.title, description:$t.description, state:{name:$t.state}, labels:($t.labels|map({name:.}))}, relations:[], meta:{partial:false,includeErrors:[],sections:{relations:{returned:0,cap:100,capReached:false,hasMore:false},comments:{returned:0,cap:100,capReached:false,hasMore:false}}}}}
+      . as $t | {result:{issue:{identifier:$k, title:$t.title, description:$t.description, state:{name:$t.state}, labels:($t.labels|map({name:.})), assignee:($t.assignee // null)}, relations:[], meta:{partial:false,includeErrors:[],sections:{relations:{returned:0,cap:100,capReached:false,hasMore:false},comments:{returned:0,cap:100,capReached:false,hasMore:false}}}}}
     ' "$T/ticket-$k.json"
     exit 0;;
   "linear list-issues")
-    label=""; team=""; project=""
+    label=""; team=""; project=""; assignee=""
     shift 2
     while [ $# -gt 0 ]; do
       case "$1" in
         --label) label=$2; shift;;
         --team) team=$2; shift;;
         --project) project=$2; shift;;
+        --assignee) assignee=$2; shift;;
       esac
       shift
     done
     files=()
     for f in "$T"/ticket-*.json; do [ -f "$f" ] && files+=("$f"); done
     if [ "${#files[@]}" -eq 0 ]; then echo '{"result":{"issues":[]}}'; exit 0; fi
-    jq -s --arg l "$label" '{result:{issues:[.[] | select((.labels|index($l))!=null) | {identifier:.identifier, state:{name:.state}, labels:(.labels|map({name:.}))}]}}' "${files[@]}"
+    jq -s --arg l "$label" --arg a "$assignee" '{result:{issues:[.[] | select((.labels|index($l))!=null) | select(($a=="") or ($a=="me" and (.assignee // "")=="me")) | {identifier:.identifier, state:{name:.state}, labels:(.labels|map({name:.}))}]}}' "${files[@]}"
     exit 0;;
   "linear comment")
     if [ "$3" = add ]; then
@@ -93,6 +94,14 @@ case "$1 $2" in
     jq --arg s "$to" '.state=$s' "$T/ticket-$k.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-$k.json"
     echo "Set $k to $to"
     exit 0;;
+  "linear assignee")
+    if [ "$3" = set ]; then
+      if [ "${FAIL_ASSIGNEE:-0}" = 1 ]; then echo "stub: assignee failure" >&2; exit 1; fi
+      k=$4
+      jq '.assignee="me"' "$T/ticket-$k.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-$k.json"
+      exit 0
+    fi
+    exit 1;;
   "linear create")
     title=""; bodyfile=""; labels=" "; state=""; parent=""
     shift 2
@@ -152,7 +161,7 @@ new_ticket() { # KEY [LABEL...]
   local key=$1; shift
   local labels_json
   labels_json=$(if [ "$#" -eq 0 ]; then echo '[]'; else printf '%s\n' "$@" | jq -R . | jq -sc .; fi)
-  jq -n --arg k "$key" --argjson labels "$labels_json" '{identifier:$k,title:"Plan size check ticket",description:"This description is long enough for stage.sh to accept the test ticket.",state:"In Progress",labels:$labels,comments:[],nextId:1}' > "$T/ticket-$key.json"
+  jq -n --arg k "$key" --argjson labels "$labels_json" '{identifier:$k,title:"Plan size check ticket",description:"This description is long enough for stage.sh to accept the test ticket.",state:"In Progress",labels:$labels,assignee:"me",comments:[],nextId:1}' > "$T/ticket-$key.json"
 }
 new_claim() { # KEY [STAGE]
   local key=$1 stage=${2:-claimed}
@@ -165,7 +174,7 @@ claim_file() { printf '%s\n' "$SF/state/claims/test-app/$1/state.json"; }
 worker_count() { grep -c '^orchestration worker-start ' "$CALL_LOG" || true; }
 payload_plan() { printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n\n## Size\nEstimated changed lines: 801\nDecision: one change\nReason: The parts cannot merge safely alone, because the prompt and gate must land together.\n'; }
 split_plan_801() { printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\nbin/b.sh\n```\n\n## Size\nEstimated changed lines: 801\nDecision: split\n### Proposed split\n- [ ] Plan checker (size: S) :: bin/plan-size.sh reports the estimate\n- [ ] Split posting (size: M) :: bin/plan-split-post.sh posts the proposal\n'; }
-reset_policy() { jq '.limits.planSplitLines=800' "$P" > "$T/pol" && mv "$T/pol" "$P"; }
+reset_policy() { jq '.limits.planSplitLines=800 | .linear.assignee="me"' "$P" > "$T/pol" && mv "$T/pol" "$P"; }
 
 echo "--- path one: 801 lines with one change and a reason builds"
 reset_policy
@@ -185,7 +194,7 @@ write_plan ENG-1 "$(split_plan_801)"
 rc=0; "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/path2.out" 2>&1 || rc=$?
 ok "path two: run.sh dev exits 10 with no worker start" "[ $rc = 10 ] && [ \$(worker_count) = 0 ] && grep -q 'split proposed' '$T/path2.out'"
 ok "path two: records planSize on the claim with decision split" "jq -e '.planSize.estimate==801 and .planSize.limit==800 and .planSize.decision==\"split\"' '$(claim_file ENG-1)' >/dev/null"
-ok "path two: labels, state and claim move in the required order" "printf 'comment add\nlabel add spec-ready\nlabel remove agent-ready\nstatus Todo\n' > '$T/order.want' && grep -E '^linear (comment add|label add|label remove|status set) ENG-1 ' '$CALL_LOG' | sed -E 's/ --body-file .*//' | awk '{if(\$2==\"comment\") print \"comment add\"; else if(\$2==\"label\") print \"label \" \$3 \" \" \$6; else print \"status \" \$6}' > '$T/order.got' && diff -u '$T/order.want' '$T/order.got' >/dev/null"
+ok "path two: labels, state and claim move in the required order" "printf 'comment add\nlabel add spec-ready\nlabel remove agent-ready\nstatus Todo\nassignee set\n' > '$T/order.want' && grep -E '^linear (comment add|label add|label remove|status set|assignee set) ENG-1 ' '$CALL_LOG' | sed -E 's/ --body-file .*//' | awk '{if(\$2==\"comment\") print \"comment add\"; else if(\$2==\"label\") print \"label \" \$3 \" \" \$6; else if(\$2==\"assignee\") print \"assignee set\"; else print \"status \" \$6}' > '$T/order.got' && diff -u '$T/order.want' '$T/order.got' >/dev/null"
 ok "path two: ticket has spec-ready, Todo, and the proposal comment with marker and checklist" "jq -e '.state==\"Todo\" and .labels==[\"spec-ready\"] and (.comments|length)==1 and (.comments[0].body|startswith(\"<!-- factory-idea-split:v1 -->\")) and (.comments[0].body|contains(\"- [ ] Plan checker (size: S) :: bin/plan-size.sh reports the estimate\")) and (.comments[0].body|contains(\"approve-split\")) and (.comments[0].body|contains(\"Keep as one change: <reason>\")) and (.comments[0].body|contains(\"Authored by AI\"))' '$T/ticket-ENG-1.json' >/dev/null"
 ok "path two: the claim is released done" "jq -e '.stage==\"done\"' '$(claim_file ENG-1)' >/dev/null"
 "$SF/bin/idea-list.sh" > "$T/list-before"
@@ -199,6 +208,19 @@ ok "path two: the real idea-split creates both children" "[ $rc = 0 ] && [ \$(gr
 ok "path two: each child has plan-approval-required and never agent-ready" "[ \$(grep -c -- '--label plan-approval-required' '$CALL_LOG') = 2 ] && ! grep -q -- '--label agent-ready' '$CALL_LOG'"
 ok "path two: children are in Todo and created with the parent" "grep -q -- '--state Todo' '$CALL_LOG' && [ \$(grep -c -- '--parent ENG-1' '$CALL_LOG') = 2 ]"
 ok "path two: children have plan-approval-required and no agent-ready in their tickets" "jq -e '.labels==[\"plan-approval-required\"] and .state==\"Todo\"' '$T/ticket-ENG-101.json' >/dev/null && jq -e '.labels==[\"plan-approval-required\"] and .state==\"Todo\"' '$T/ticket-ENG-102.json' >/dev/null"
+
+echo "--- an unassigned handover assigns the ticket to the owner so the idea sweep finds it"
+reset_policy
+jq '.linear.assignee="unassigned"' "$P" > "$T/pol" && mv "$T/pol" "$P"
+setup_key ENG-1 agent-ready
+jq '.assignee=null' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+write_plan ENG-1 "$(split_plan_801)"
+rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/unassigned.out" 2>&1 || rc=$?
+ok "an unassigned handover assigns the ticket to the owner and completes" "[ $rc = 0 ] && grep -q '^linear assignee set ENG-1 --me' '$CALL_LOG' && jq -e '.assignee==\"me\"' '$T/ticket-ENG-1.json' >/dev/null && jq -e '.stage==\"done\"' '$(claim_file ENG-1)' >/dev/null"
+jq '.labels += ["approve-split"]' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+"$SF/bin/idea-list.sh" > "$T/list-unassigned"
+ok "after the handover idea-list prints SPLIT for the approved ticket" "grep -qx 'SPLIT ENG-1' '$T/list-unassigned'"
+reset_policy
 
 echo "--- limit edges and plan-size.sh decisions"
 reset_policy
@@ -338,6 +360,14 @@ FAIL_STATUS=1 "$SF/bin/plan-split-post.sh" ENG-1 > "$T/fail-status.out" 2>&1; rc
 ok "a failed status change exits 1 before release after posting once" "[ $rc = 1 ] && [ \$(marker_count ENG-1) = 1 ] && jq -e '.stage==\"claimed\"' '$(claim_file ENG-1)' >/dev/null && jq -e '.state==\"In Progress\"' '$T/ticket-ENG-1.json' >/dev/null"
 rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/fail-status-rerun.out" 2>&1 || rc=$?
 ok "rerun after a failed status change posts no second comment and finishes" "[ $rc = 0 ] && [ \$(marker_count ENG-1) = 1 ] && jq -e '.stage==\"done\"' '$(claim_file ENG-1)' >/dev/null && jq -e '.state==\"Todo\"' '$T/ticket-ENG-1.json' >/dev/null"
+
+setup_key ENG-1 agent-ready
+jq '.assignee=null' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+write_plan ENG-1 "$(split_plan_801)"
+FAIL_ASSIGNEE=1 "$SF/bin/plan-split-post.sh" ENG-1 > "$T/fail-assignee.out" 2>&1; rc=$?
+ok "a failed assignee change exits 1 before release after posting once" "[ $rc = 1 ] && [ \$(marker_count ENG-1) = 1 ] && jq -e '.stage==\"claimed\"' '$(claim_file ENG-1)' >/dev/null && jq -e '.assignee==null' '$T/ticket-ENG-1.json' >/dev/null"
+rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/fail-assignee-rerun.out" 2>&1 || rc=$?
+ok "rerun after a failed assignee change posts no second comment and finishes" "[ $rc = 0 ] && [ \$(marker_count ENG-1) = 1 ] && jq -e '.stage==\"done\"' '$(claim_file ENG-1)' >/dev/null && jq -e '.assignee==\"me\"' '$T/ticket-ENG-1.json' >/dev/null"
 
 setup_key ENG-1 agent-ready
 write_plan ENG-1 "$(split_plan_801)"

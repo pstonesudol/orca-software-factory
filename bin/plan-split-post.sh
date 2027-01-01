@@ -2,9 +2,10 @@
 # plan-split-post.sh KEY   post one split proposal for an oversized plan and hand the ticket to the owner.
 # Run by bin/run.sh on a valid split (exit 3 from bin/plan-size.sh), or safely again by hand. Takes the
 # per-ticket claim lock itself unless PLAN_SPLIT_CLAIM_LOCK_HELD=1 says the caller already holds it.
-# Posts the checklist once behind the factory-idea-split:v1 marker, phases spec-ready, agent-ready and the
-# ticket state, and releases the claim as done. Holds with needs-human and no marker when ideas.enabled is not
-# true, when idea revision or split state already exists, or when the posted comment cannot be read back.
+# Posts the checklist once behind the factory-idea-split:v1 marker, phases spec-ready, agent-ready, the
+# ticket state and the owner assignee, and releases the claim as done. Holds with needs-human and no marker when
+# ideas.enabled is not true, when idea revision or split state already exists, or when the posted comment
+# cannot be read back.
 . "$(dirname "$0")/lib.sh"
 set -o pipefail
 K=$1
@@ -178,6 +179,7 @@ if has_label agent-ready; then
   retry orca linear label remove "$K" --label agent-ready >/dev/null || { echo "$K: could not remove label agent-ready" >&2; exit 1; }
 fi
 retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null || { echo "$K: could not move ticket to $RESET_STATE" >&2; exit 1; }
+retry orca linear assignee set "$K" --me >/dev/null || { echo "$K: could not assign ticket to the owner" >&2; exit 1; }
 if [ -f "$CLAIM_F" ]; then
   "$SF/bin/claimctl.sh" release "$K" "done" || { echo "$K: could not release claim" >&2; exit 1; }
 fi
