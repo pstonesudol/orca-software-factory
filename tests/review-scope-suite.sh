@@ -113,7 +113,8 @@ M=$(git -C "$W" rev-parse HEAD)
 claim_ok C4 "$A"
 out=$(decide_out C4 "$M")
 ok "clean base merge only is short" "printf '%s\n' \"\$out\" | grep -q '^short $A$'"
-ok "base merge only has zero lines and an empty file list" "[ \"\$("$SF/bin/review-scope.sh" lines C4 "$A" "$M")\" = 0 ] && [ ! -s '$SF/tmp/C4-short-scope.tsv' ]"
+LINES_C4=$("$SF/bin/review-scope.sh" lines C4 "$A" "$M")
+ok "base merge only has zero lines and an empty file list" "[ '$LINES_C4' = 0 ] && [ ! -s '$SF/tmp/C4-short-scope.tsv' ]"
 
 # small fix then clean base merge
 setup_case C5
@@ -314,7 +315,7 @@ claim_ok C17 "$BASE" ".shortReviewPending={head:\"$H\",shortBase:\"$BASE\",verdi
 out=$(decide_out C17 "$H")
 ok "held verdict for the current head gives full companion and keeps pending" "printf '%s\n' \"\$out\" | grep -q '^full companion' && jq -e '.reviewMode==\"full\" and .shortReviewPending.head==\"'$H'\"' \"\$(claim_file C17)\" >/dev/null"
 claim_ok C17 "$BASE" ".shortReviewPending={head:\"$BASE\",shortBase:\"$BASE\",verdict:\"APPROVED\",findingsFile:\"$T/pending-findings.md\",at:\"2026-01-01T00:00:00Z\"}"
-out=$(decide_out C17 "$H")
+out=$(decide_out C17 "$H"); : "$out"
 ok "held verdict for an old head is deleted and the retry decides short" "printf '%s\n' \"\$out\" | grep -q '^short $BASE$' && jq -e 'has(\"shortReviewPending\")|not' \"\$(claim_file C17)\" >/dev/null"
 
 echo "passed: $pass, failed: $fail"

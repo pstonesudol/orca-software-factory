@@ -191,9 +191,10 @@ ok "the same finding missed twice stops short reviews" "[ \"\$(state_field '.sto
 echo "--- resume refuses malformed state and clears misses while keeping the count"
 printf 'not json' > "$STATE"; cp "$STATE" "$T/resume.before"
 rc=0; out=$("$SF/bin/review-trial.sh" resume 2>&1) || rc=$?
+: "$out"
 ok "resume refuses a malformed state file, prints the problem and leaves the file unchanged" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'refusing to resume' && cmp -s '$STATE' '$T/resume.before'"
 write_state '{"shortReviewsUsed":7,"missesTotal":2,"sameMisses":{"abc":2},"stopped":true,"stoppedReason":"same-finding-twice","stoppedAt":"2026-01-01T00:00:00Z","scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
-rc=0; out=$("$SF/bin/review-trial.sh" resume 2>&1) || rc=$?
+rc=0; "$SF/bin/review-trial.sh" resume >/dev/null 2>&1 || rc=$?
 ok "resume clears stopped, reason, misses and sameMisses while keeping count and scopes" "[ $rc = 0 ] && jq -e '.stopped==false and .stoppedReason==null and .stoppedAt==null and .missesTotal==0 and .sameMisses=={} and .shortReviewsUsed==7 and (.scopes|length)==1' '$STATE' >/dev/null"
 
 echo "--- first hold plus complete creates the state file with shortReviewsUsed 1"

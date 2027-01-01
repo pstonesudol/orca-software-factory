@@ -21,7 +21,7 @@ fail_closed_path() { # LOWERCASE_PATH
     *_migration.*) return 0;;
   esac
   case "/$p/" in
-    */migrate/*|*/migration/*|*/migrations/*|*/db/migrate/*|*/alembic/versions/*) return 0;;
+    */migrate/*|*/migration/*|*/migrations/*|*/alembic/versions/*) return 0;;
   esac
   return 1
 }
@@ -60,8 +60,8 @@ skip_path() { # LOWERCASE_PATH
 # ANALYZE_REASON, ANALYZE_LINES, ANALYZE_CODE_PATHS (newline separated) and ANALYZE_FILE_ROWS
 # (status<TAB>path per unchanged file).
 analyze_range() {
-  local w=$1 base=$2 head=$3 work raw nums records line hdr oldmode newmode oldsha newsha status p oldp newp
-  local a d lookup low lp kind total=0 code_paths="" file_rows="" fail=0 reason=""
+  local w=$1 base=$2 head=$3 work raw nums records line hdr oldmode newmode status p newp
+  local a d lookup lp kind total=0 code_paths="" file_rows="" fail=0 reason=""
   work=$(mktemp -d "$TMP/review-scope.XXXXXX") || { ANALYZE_FAIL=1; ANALYZE_REASON="unparseable range"; return 1; }
   raw="$work/raw"; nums="$work/nums"; records="$work/records"
   : > "$raw" || { rm -rf "$work"; ANALYZE_FAIL=1; ANALYZE_REASON="unparseable range"; return 1; }
@@ -76,7 +76,7 @@ analyze_range() {
       :?*) ;;
       *) fail=1; reason="unparseable range"; break;;
     esac
-    read -r oldmode newmode oldsha newsha status <<< "$hdr"
+    read -r oldmode newmode _ _ status <<< "$hdr"
     oldmode=${oldmode#:}
     case "$oldmode:$newmode" in
       [0-7][0-7][0-7][0-7][0-7][0-7]:[0-7][0-7][0-7][0-7][0-7][0-7]) ;;
@@ -85,7 +85,7 @@ analyze_range() {
     [ -n "$status" ] || { fail=1; reason="unparseable range"; break; }
     case "$status" in
       R*|C*)
-        if ! IFS= read -r -d '' oldp || ! IFS= read -r -d '' newp; then
+        if ! IFS= read -r -d '' _ || ! IFS= read -r -d '' newp; then
           fail=1; reason="unparseable range"; break
         fi
         fail=1; reason="rename $newp"; break;;
@@ -138,7 +138,7 @@ analyze_range() {
       esac
       a=${line%%$'\t'*}; line=${line#*$'\t'}; d=${line%%$'\t'*}; p=${line#*$'\t'}
       if [ -z "$p" ]; then
-        if ! IFS= read -r -d '' oldp || ! IFS= read -r -d '' newp; then
+        if ! IFS= read -r -d '' _ || ! IFS= read -r -d '' newp; then
           fail=1; reason="unparseable range"; break
         fi
         p=$newp
@@ -233,7 +233,7 @@ write_scope_fields() { # FILE HEAD MODE [BASE]
 }
 
 decide() {
-  local k=$1 pr=${2:-} head=${3:-} f w pending_kind phead pfile st approved
+  local k=$1 head=${3:-} f w pending_kind phead pfile st approved
   local rc max lines
   f="$(claim_dir "$k")/state.json"
   if [ ! -f "$f" ] || ! jq -e 'type=="object"' "$f" >/dev/null 2>&1; then

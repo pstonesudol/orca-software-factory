@@ -231,7 +231,7 @@ complete_cmd() {
   local key=$1 pr=$2 head=$3 verdict=$4 findings=$5 qa=$6 rm=${7:-unknown} qm=${8:-unknown}
   local f vfile short_verdict short_base effective merged work hashes blocked_texts h
   local locked=0 state_ok=0 st stopped=0 post_mode=full miss=0 rc=0
-  local paths_json tmp_short comp_v=$verdict now new
+  local paths_json tmp_short now new
   f="$(claim_dir "$key")/state.json"
   if [ ! -f "$f" ]; then echo "review-trial: no claim $key" >&2; exit 2; fi
   if trial_lock; then locked=1; else locked=0; fi
@@ -354,7 +354,7 @@ count_cmd() {
 }
 
 record_off_cycle_cmd() {
-  local key=$1 pr=$2 f locked=0 st scope_json latest_ids effective hashes=() texts=() h text new
+  local key=$1 pr=$2 f locked=0 st latest_ids effective hashes=() texts=() h text new
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || exit 0
   if ! trial_lock; then exit 0; fi

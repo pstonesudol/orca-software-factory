@@ -126,7 +126,7 @@ handle_verdict() { # KEY PR CH VERDICT REPLY FIND QA RM QM ROUTE -> exit/return 
       if short_review_lock; then locked=1; gate=$(SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" gate "$key" "$ch" "$CHECK_SCOPE_RAW"); else gate=discard; fi
       case "$gate" in
         alone)
-          REVIEW_MODE=short REVIEW_SHORT_BASE="$CHECK_BASE" REVIEW_SHORT_VERDICT= REVIEW_FULL_VERDICT= \
+          REVIEW_MODE=short REVIEW_SHORT_BASE="$CHECK_BASE" REVIEW_SHORT_VERDICT='' REVIEW_FULL_VERDICT='' \
             "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || { [ "$locked" = 1 ] && short_review_unlock; return 2; }
           SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" count "$key" "$pr" "$ch" >/dev/null 2>&1 || true
           [ "$locked" = 1 ] && short_review_unlock
@@ -150,7 +150,7 @@ handle_verdict() { # KEY PR CH VERDICT REPLY FIND QA RM QM ROUTE -> exit/return 
       "$SF/bin/review-trial.sh" complete "$key" "$pr" "$ch" "$verdict" "$find" "$qa" "$rm" "$qm"; rc=$?
       case "$rc" in 0|3) return "$rc";; *) return 2;; esac;;
     *)
-      REVIEW_MODE=full REVIEW_SHORT_BASE= REVIEW_SHORT_VERDICT= REVIEW_FULL_VERDICT= \
+      REVIEW_MODE=full REVIEW_SHORT_BASE='' REVIEW_SHORT_VERDICT='' REVIEW_FULL_VERDICT='' \
         "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || return 2
       "$SF/bin/review-trial.sh" record-off-cycle "$key" "$pr" >/dev/null 2>&1 || true
       [ "$verdict" = APPROVED ] && return 0 || return 3;;

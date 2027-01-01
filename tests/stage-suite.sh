@@ -571,7 +571,6 @@ mkdir -p "$HOME/orca/workspaces/test-app"
 WT50="$HOME/orca/workspaces/test-app/eng-50-wt"
 rm -rf "$WT50"; git clone -q "$T/stage-origin.git" "$WT50"
 git -C "$WT50" config user.email factory@example.com; git -C "$WT50" config user.name "Software Factory"
-BASE50=$(git -C "$WT50" rev-parse HEAD)
 printf 'approved\n' > "$WT50/approved.sh"; git -C "$WT50" add approved.sh; git -C "$WT50" commit -q -m "approved"
 APP50=$(git -C "$WT50" rev-parse HEAD)
 printf 'follow-up\n' > "$WT50/follow.sh"; git -C "$WT50" add follow.sh; git -C "$WT50" commit -q -m "follow-up"

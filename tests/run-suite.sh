@@ -1363,7 +1363,6 @@ rm -rf "$W500"; git init -q -b main "$W500"; git -C "$W500" config user.email fa
 printf 'base\n' > "$W500/base.sh"; git -C "$W500" add base.sh; git -C "$W500" commit -q -m base
 BASE500=$(git -C "$W500" rev-parse HEAD)
 printf 'fix\n' >> "$W500/base.sh"; git -C "$W500" add base.sh; git -C "$W500" commit -q -m fix
-HEAD500=$(git -C "$W500" rev-parse HEAD)
 F500="$SFT/state/claims/test-app/ENG-500/state.json"
 "$SFT/bin/claimctl.sh" set-json ENG-500 reviewRounds "$(jq -nc --arg b "$BASE500" '{pr:5,stop:false,findings:[],rounds:[{round:1,verdict:"APPROVED",head:$b}]}')"
 "$SFT/bin/claimctl.sh" set-field ENG-500 reviewMode full
@@ -1392,6 +1391,7 @@ printf 'short verdict findings\n' > "$T/pending501.md"
 "$SFT/bin/claimctl.sh" set-json ENG-501 shortReviewPending "$(jq -nc --arg h "$HEAD501" --arg b "$BASE501" --arg f "$T/pending501.md" '{head:$h,shortBase:$b,verdict:"APPROVED",findingsFile:$f,at:"2026-01-01T00:00:00Z"}')"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-501 review stub/a > "$T/run501.out" 2>&1 || rc=$?
-ok "run.sh review success: calls the scope decision and keeps shortReviewPending for the same head" "[ $rc = 0 ] && jq -e --arg h '$HEAD501' '.reviewMode==\"full\" and .reviewScopeHead==\$h and (has(\"reviewShortBase\")|not) and .shortReviewPending.head==\$h' "$F501" >/dev/null && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ]"
+WORKERS501=$(grep -c '^orca orchestration worker-start ' "$STUB_LOG")
+ok "run.sh review success: calls the scope decision and keeps shortReviewPending for the same head" "[ $rc = 0 ] && jq -e --arg h '$HEAD501' '.reviewMode==\"full\" and .reviewScopeHead==\$h and (has(\"reviewShortBase\")|not) and .shortReviewPending.head==\$h' '$F501' >/dev/null && [ '$WORKERS501' = 1 ]"
 
 
