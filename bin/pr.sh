@@ -3,10 +3,10 @@
 #   Push branch factory/KEY and open the PR. --draft opens a GitHub draft pull request after the developer
 #   finishes (only when repositories.<project>.draftDuringQa is on), sets draftOpen true and stage qa; --ready
 #   applies the final title and body, marks the draft ready and hands the claim to review after QA passes.
-# Exit 0 PR opened; exit 2 refused because the branch conflicts with the base, because --draft is off for this
-# repository or forge, because --ready differs from the draft head, or because a --draft recovery found an existing
-# pull request that is not a draft (on conflict nothing was pushed; otherwise the existing pull request or claim was
-# left unchanged); exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); exit 7 a
+# Exit 0 PR opened; exit 2 refused because the branch conflicts with the base, because --draft or --ready is used
+# with draftDuringQa off or on GitLab, because --ready differs from the draft head, or because a --draft run found an
+# existing open pull request that is not a draft (on every refusal nothing was pushed and the existing pull request and
+# claim were left unchanged); exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); exit 7 a
 # start may already be in progress for this claim (its startInProgress mark is live or could not be read against Orca),
 # so nothing is touched here either; retry on the next sweep once that start resolves. Other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
@@ -18,6 +18,11 @@ esac
 if [ "$MODE" = --draft ] && ! draft_during_qa; then
   echo "refusing to open a draft pull request for $K: repositories.<project>.draftDuringQa is off or the forge is not GitHub; nothing was pushed or opened" >&2
   log "$K" pr "refused draft open: draftDuringQa is off or the forge is not GitHub"
+  exit 2
+fi
+if [ "$MODE" = --ready ] && ! draft_during_qa; then
+  echo "refusing to mark $K ready: repositories.<project>.draftDuringQa is off or the forge is not GitHub; nothing was changed" >&2
+  log "$K" pr "refused ready: draftDuringQa is off or the forge is not GitHub"
   exit 2
 fi
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -59,6 +64,60 @@ claim_set_stage_or_fail() { # STAGE
     log "$K" pr "could not set stage $stage on claim $K"
     exit 1
   fi
+}
+# Before a --draft push, look at the open pull requests for the branch: pushing to a branch whose open
+# pull request is already ready would publish untested commits to it, so refuse before the push when the
+# single usable existing pull request is not a draft, and fail closed when the lookup or draft status
+# cannot be read. Returns 0 when there is no open pull request or the one open pull request is a draft,
+# 2 when it is not a draft, and 1 when nothing could be determined or the match is unusable.
+draft_push_gate() {
+  local list rc err reason gate num url drc
+  err="$TMP/pr-pregate-$$.err"
+  list=$(cr_list "$REPO_GH" "number,url,baseBranch,isFork" --head "factory/$K" --state open --limit 2 2>"$err"); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    reason=$(tr '\n' ' ' < "$err" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    rm -f "$err"
+    [ -n "$reason" ] || reason="cr_list failed with exit code $rc"
+    echo "refusing to push factory/$K for $K: could not look up an existing open pull request for the branch: $reason; nothing was pushed" >&2
+    log "$K" pr "refused draft push: open PR lookup failed: $reason"
+    return 1
+  fi
+  rm -f "$err"
+  gate=$(printf '%s\n' "$list" | jq -r --arg base "$BASE_BRANCH" '
+    if type != "array" then "unusable entry"
+    elif length == 0 then "none"
+    elif length > 1 then "several open pull requests match the branch"
+    else .[0] as $p |
+      if ($p | type) != "object" then "unusable entry"
+      elif ($p.baseBranch // null) != $base then "wrong base branch (\($p.baseBranch // "unknown"))"
+      elif $p.isFork == true then "a fork pull request"
+      elif $p.isFork != false then "unusable entry"
+      elif (($p.url | type) != "string") or (($p.url | length) == 0) then "unusable entry"
+      elif (($p.number | type) != "number") or (($p.number | floor) != $p.number) then "unusable entry"
+      else "ok~\($p.number)~\($p.url)"
+      end
+    end' 2>/dev/null) || gate="unusable entry"
+  case "$gate" in
+    none) return 0;;
+    ok~*~*)
+      IFS='~' read -r _ num url <<< "$gate"
+      is_draft "$REPO_GH" "$num"; drc=$?
+      case "$drc" in
+        0) return 0;;
+        1)
+          echo "refusing to reuse existing pull request $url for $K: it is not a draft; nothing was pushed and the pull request and claim were left unchanged" >&2
+          log "$K" pr "refused draft open: existing PR $url is not a draft; nothing was pushed"
+          return 2;;
+        *)
+          echo "cannot tell whether existing pull request $url is a draft for $K; nothing was pushed and the pull request and claim were left unchanged" >&2
+          log "$K" pr "could not read draft status of existing PR $num; nothing was pushed"
+          return 1;;
+      esac;;
+    *)
+      echo "refusing to push factory/$K for $K: the open pull request lookup for the branch was not usable: $gate; nothing was pushed" >&2
+      log "$K" pr "refused draft push: open PR lookup not usable: $gate"
+      return 1;;
+  esac
 }
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
 ST=$(merge_state_local "$W" "$BASE_BRANCH")
@@ -201,6 +260,14 @@ if [ "$MODE" = --ready ]; then
   echo "$URL"
   log "$K" pr "PR ready $URL: applied the final title and body, marked ready and handed the claim to review"
   exit 0
+fi
+if [ "$MODE" = --draft ]; then
+  draft_push_gate; GATE_RC=$?
+  case "$GATE_RC" in
+    0) ;;
+    2) exit 2;;
+    *) exit 1;;
+  esac
 fi
 PUSH_OUT=$(git -C "$W" push -u origin "factory/$K" 2>&1); PUSH_RC=$?
 [ -n "$PUSH_OUT" ] && printf '%s\n' "$PUSH_OUT" | tail -n 1

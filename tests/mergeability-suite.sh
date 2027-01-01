@@ -399,6 +399,10 @@ rc=0; "$B/pr.sh" ENG-20 "feat: draft off (ENG-20)" "$T/body" --draft > "$T/log/p
 ok "draft-off: pr.sh --draft refuses with exit 2" "[ $rc = 2 ]"
 ok "draft-off: message says draftDuringQa is off or the forge is not GitHub" "grep -q 'draftDuringQa is off or the forge is not GitHub' '$T/log/pr-draft-off.err'"
 ok "draft-off: nothing is pushed or opened" "! origin_has factory/ENG-20 && ! grep -q '^gh pr create ' '$STUB_LOG' && [ \"\$(state_field ENG-20 stage)\" = claimed ]"
+: > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-20 "feat: ready off (ENG-20)" "$T/body" --ready > "$T/log/pr-ready-off.out" 2> "$T/log/pr-ready-off.err" || rc=$?
+ok "ready-off: pr.sh --ready refuses with exit 2 when draftDuringQa is off" "[ $rc = 2 ] && grep -q 'draftDuringQa is off or the forge is not GitHub' '$T/log/pr-ready-off.err'"
+ok "ready-off: no forge call is made and the claim stays claimed" "! grep -q '^gh ' '$STUB_LOG' && [ \"\$(state_field ENG-20 stage)\" = claimed ]"
 
 jq '.repositories["Test App"].draftDuringQa=true' "$P" > "$T/pol" && mv "$T/pol" "$P"
 W21=$(make_wt ENG-21 main)
@@ -431,6 +435,16 @@ ok "ready: pr.sh --ready exits 0 when the local head equals the draft head" "[ $
 ok "ready: applies the final title and body through gh pr edit" "grep -q '^gh pr edit 1 -R acme/test-app --title feat: final (ENG-21) --body-file ' '$STUB_LOG' && grep -q '^Summary' '$T/log/ready-edit-body'"
 ok "ready: marks the draft ready with gh pr ready" "grep -q '^gh pr ready 1 -R acme/test-app$' '$STUB_LOG'"
 ok "ready: clears draftOpen and hands the claim to review" "jq -e '.draftOpen==false' '$SFT/state/claims/test-app/ENG-21/state.json' >/dev/null && [ \"\$(state_field ENG-21 stage)\" = review ]"
+
+echo "--- ready-then-draft-retry: a --draft retry refuses before pushing when the existing PR is already ready"
+printf 'after ready\n' > "$W21/after-ready.txt"
+git -C "$W21" add after-ready.txt && git -C "$W21" commit -q -m "feat: commit after ready"
+H21_AFTER=$(git -C "$W21" rev-parse HEAD)
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_IS_DRAFT=false "$B/pr.sh" ENG-21 "feat: retry draft (ENG-21)" "$T/body" --draft > "$T/log/pr-readyretry.out" 2>&1 || rc=$?
+ok "ready-then-draft-retry: pr.sh exits 2 refusing the ready pull request before create" "[ $rc = 2 ] && grep -q 'not a draft' '$T/log/pr-readyretry.out' && ! grep -q '^gh pr create ' '$STUB_LOG'"
+ok "ready-then-draft-retry: the new commit is not pushed and the remote head is unchanged" "[ \"\$(git --git-dir='$T/origin.git' rev-parse refs/heads/factory/ENG-21)\" = '$H21' ] && [ \"\$(git -C '$W21' rev-parse HEAD)\" = '$H21_AFTER' ]"
+ok "ready-then-draft-retry: no title/body edit and the claim stays at review with draftOpen false" "! grep -q '^gh pr edit ' '$STUB_LOG' && jq -e '.stage==\"review\" and .draftOpen==false' '$SFT/state/claims/test-app/ENG-21/state.json' >/dev/null"
 
 echo "--- draft-rework: a second --draft reuses the one open draft, keeps it a draft and pushes the new head"
 W22=$(make_wt ENG-22 main)
@@ -468,10 +482,13 @@ git -C "$W25" add ready.txt && git -C "$W25" commit -q -m "feat: ready reuse"
 : > "$STUB_LOG"
 rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_IS_DRAFT=false "$B/pr.sh" ENG-25 "feat: ready reuse (ENG-25)" "$T/body" --draft > "$T/log/pr-readyreuse.out" 2>&1 || rc=$?
 ok "draft reuse ready PR: pr.sh exits 2 and refuses the ready pull request" "[ $rc = 2 ] && grep -q 'not a draft' '$T/log/pr-readyreuse.out' && grep -q '^gh pr view 7 ' '$STUB_LOG'"
-ok "draft reuse ready PR: no title/body edit and the claim stays claimed" "! grep -q '^gh pr edit ' '$STUB_LOG' && [ \"\$(state_field ENG-25 stage)\" = claimed ] && [ -z \"\$(state_field ENG-25 draftOpen)\" ] && [ -z \"\$(state_field ENG-25 prNumber)\" ]"
+ok "draft reuse ready PR: nothing is pushed, no title/body edit and the claim stays claimed" "! origin_has factory/ENG-25 && ! grep -q '^gh pr create ' '$STUB_LOG' && ! grep -q '^gh pr edit ' '$STUB_LOG' && [ \"\$(state_field ENG-25 stage)\" = claimed ] && [ -z \"\$(state_field ENG-25 draftOpen)\" ] && [ -z \"\$(state_field ENG-25 prNumber)\" ]"
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one "$B/pr.sh" ENG-25 "feat: ready reuse (ENG-25)" "$T/body" --draft > "$T/log/pr-readyreuse-fail.out" 2>&1 || rc=$?
-ok "draft reuse unreadable draft status: pr.sh exits 1 and changes nothing" "[ $rc = 1 ] && grep -q 'cannot tell whether existing pull request' '$T/log/pr-readyreuse-fail.out' && ! grep -q '^gh pr edit ' '$STUB_LOG' && [ \"\$(state_field ENG-25 stage)\" = claimed ] && [ -z \"\$(state_field ENG-25 draftOpen)\" ]"
+ok "draft reuse unreadable draft status: pr.sh exits 1, pushes nothing and changes nothing" "[ $rc = 1 ] && grep -q 'cannot tell whether existing pull request' '$T/log/pr-readyreuse-fail.out' && ! origin_has factory/ENG-25 && ! grep -q '^gh pr create ' '$STUB_LOG' && ! grep -q '^gh pr edit ' '$STUB_LOG' && [ \"\$(state_field ENG-25 stage)\" = claimed ] && [ -z \"\$(state_field ENG-25 draftOpen)\" ]"
+: > "$STUB_LOG"
+rc=0; STUB_PR_LIST_MODE=lookupfail "$B/pr.sh" ENG-25 "feat: ready reuse (ENG-25)" "$T/body" --draft > "$T/log/pr-readyreuse-lookupfail.out" 2>&1 || rc=$?
+ok "draft lookup failure: pr.sh exits 1 before pushing and changes nothing" "[ $rc = 1 ] && grep -q 'could not look up an existing open pull request' '$T/log/pr-readyreuse-lookupfail.out' && ! origin_has factory/ENG-25 && ! grep -q '^gh pr create ' '$STUB_LOG' && [ \"\$(state_field ENG-25 stage)\" = claimed ]"
 
 echo "--- claim record failures in --draft and --ready exit nonzero instead of reporting success"
 mv "$B/claimctl.sh" "$B/claimctl.real"
@@ -515,6 +532,9 @@ git -C "$W23" add gl-draft.txt && git -C "$W23" commit -q -m "feat: gitlab draft
 : > "$STUB_LOG"
 rc=0; "$B/pr.sh" ENG-23 "feat: gitlab draft (ENG-23)" "$T/body" --draft > "$T/log/pr-gitlab-draft.out" 2> "$T/log/pr-gitlab-draft.err" || rc=$?
 ok "gitlab draft-off: pr.sh --draft refuses on GitLab without pushing or opening" "[ $rc = 2 ] && grep -q 'draftDuringQa is off or the forge is not GitHub' '$T/log/pr-gitlab-draft.err' && ! origin_has factory/ENG-23 && ! grep -q '^glab ' '$STUB_LOG' && [ \"\$(state_field ENG-23 stage)\" = claimed ]"
+: > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-23 "feat: gitlab ready (ENG-23)" "$T/body" --ready > "$T/log/pr-gitlab-ready.out" 2> "$T/log/pr-gitlab-ready.err" || rc=$?
+ok "gitlab ready-off: pr.sh --ready refuses on GitLab before changing title or body" "[ $rc = 2 ] && grep -q 'draftDuringQa is off or the forge is not GitHub' '$T/log/pr-gitlab-ready.err' && ! grep -q '^glab ' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG' && [ \"\$(state_field ENG-23 stage)\" = claimed ]"
 W19=$(make_wt ENG-19 main)
 printf 'gitlab recovery\n' > "$W19/gitlab.txt"
 git -C "$W19" add gitlab.txt && git -C "$W19" commit -q -m "feat: gitlab recovery"
