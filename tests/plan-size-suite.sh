@@ -245,6 +245,12 @@ ok "missing plan: exit 4 with a named problem" "[ $rc = 4 ] && printf '%s' '$out
 write_plan ENG-1 '# Plan\n\n```text\n## Size\nEstimated changed lines: 1\nDecision: one change\n```\n'
 out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
 ok "missing Size section outside fences: exit 4" "[ $rc = 4 ] && printf '%s' '$out' | jq -e '.problems|map(contains(\"missing Size section\"))|any' >/dev/null"
+write_plan ENG-1 '# Plan\n\n~~~text\n## Size\nEstimated changed lines: 1\nDecision: one change\n~~~\n\n## Size\nEstimated changed lines: 800\nDecision: one change\n'
+out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
+ok "a Size section quoted in a tilde fence is ignored" "[ $rc = 0 ] && printf '%s' '$out' | jq -e '.estimate==800 and .problems==[]' >/dev/null"
+write_plan ENG-1 '# Plan\n\n````text\n```\n## Size\nEstimated changed lines: 1\nDecision: one change\n```\n````\n\n## Size\nEstimated changed lines: 10\nDecision: one change\n'
+out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
+ok "a Size section inside a four-backtick block holding a triple fence is ignored" "[ $rc = 0 ] && printf '%s' '$out' | jq -e '.estimate==10 and .problems==[]' >/dev/null"
 write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 1,200\nDecision: one change\nReason: x\n'
 out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
 ok "bad estimate: exit 4 naming the estimate" "[ $rc = 4 ] && printf '%s' '$out' | jq -e '.problems|map(contains(\"not a whole number\"))|any' >/dev/null"

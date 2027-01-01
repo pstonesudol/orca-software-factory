@@ -55,17 +55,41 @@ if [ ! -f "$PLAN" ]; then
   emit_result null false "" "" 4
 fi
 
+fence_run() { # STR CHAR
+  local s=$1 c=$2 n=0
+  while [ "${s:0:1}" = "$c" ]; do
+    s=${s:1}
+    n=$((n + 1))
+  done
+  printf '%s' "$n"
+}
+
 SIZE_LINES=()
 size_count=0
 in_size=0
 in_fence=0
+fence_char=""
+fence_len=0
 while IFS= read -r line || [ -n "$line" ]; do
   line=${line%$'\r'}
   trim=${line#"${line%%[![:space:]]*}"}
+  if [ "$in_fence" = 1 ]; then
+    if [ "${trim:0:1}" = "$fence_char" ]; then
+      run=$(fence_run "$trim" "$fence_char")
+      if [ "$run" -ge "$fence_len" ]; then
+        rest=${trim:run}
+        case "$rest" in *[![:space:]]*) ;; *) in_fence=0;; esac
+      fi
+    fi
+    continue
+  fi
   case "$trim" in
-    '```'*) in_fence=$((1 - in_fence)); continue;;
+    '```'*|'~~~'*)
+      fence_char=${trim:0:1}
+      fence_len=$(fence_run "$trim" "$fence_char")
+      in_fence=1
+      continue;;
   esac
-  [ "$in_fence" = 1 ] && continue
   tline=${line%"${line##*[![:space:]]}"}
   case "$tline" in
     '## Size')
