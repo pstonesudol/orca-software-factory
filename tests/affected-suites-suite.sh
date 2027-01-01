@@ -377,9 +377,9 @@ commit_all "$R" change-lib
 run_affected "$R" main
 ( cd "$R" && printf '%s\n' tests/merge-lib-*-suite.sh | sort ) > "$T/expected"
 ok "changed lib: exit 0" '[ "$RC" = 0 ]'
-ok "changed lib: every suite that sources it is printed, all 13 over the limit" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "changed lib: every suite that sources it is printed, all 13 paths above 12" 'diff -u "$T/expected" "$OUT" >/dev/null'
 ok "changed lib: the wrapper is not printed" '! grep -q "^tests/merge-suite.sh$" "$OUT"'
-ok "changed lib: summary total leaves wrappers out" 'grep -q "^affected-suites: selected 13 of 14 suites, 1 left to the pull request checks, limit used, 0 suites naming a changed file dropped$" "$ERR"'
+ok "changed lib: parts of one wrapper count as one entry so the limit is not used" 'grep -q "^affected-suites: selected 13 of 14 suites, 1 left to the pull request checks, limit not used$" "$ERR"'
 
 echo "--- a file named only in a lib selects the suites that source the lib"
 new_repo lib-text
@@ -398,6 +398,52 @@ printf '%s\n' tests/merge-a-suite.sh tests/merge-b-suite.sh > "$T/expected"
 ok "file named only in a lib: exit 0" '[ "$RC" = 0 ]'
 ok "file named only in a lib: suites sourcing the lib are selected" 'diff -u "$T/expected" "$OUT" >/dev/null'
 ok "file named only in a lib: the wrapper is not selected by its part list" '! grep -q "^tests/merge-suite.sh$" "$OUT"'
+
+echo "--- parts of one wrapper count as one entry toward the 12 suite limit"
+new_repo wrapper-parts-under-limit
+parts=""
+for n in 01 02 03 04 05 06 07 08 09 10; do
+  printf '#!/bin/bash\n# covers bin/shared-tool.sh\n' > "$R/tests/rem-$n-suite.sh"
+  parts="$parts rem-$n-suite.sh"
+done
+printf '#!/bin/bash\n# suite-parts:%s\n' "$parts" > "$R/tests/remediate-suite.sh"
+for n in 01 02 03; do
+  printf '#!/bin/bash\n# covers bin/shared-tool.sh\n' > "$R/tests/other-$n-suite.sh"
+done
+printf '#!/bin/bash\n# plain\n' > "$R/tests/unrelated-suite.sh"
+printf '#!/bin/bash\necho one\n' > "$R/bin/shared-tool.sh"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '#!/bin/bash\necho two\n' > "$R/bin/shared-tool.sh"
+commit_all "$R" touch-shared
+run_affected "$R" main
+( cd "$R" && printf '%s\n' tests/rem-*-suite.sh tests/other-*-suite.sh | sort ) > "$T/expected"
+ok "wrapper parts under limit: exit 0" '[ "$RC" = 0 ]'
+ok "wrapper parts under limit: every matching part and other suite is printed" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "wrapper parts under limit: the wrapper is not printed" '! grep -q "^tests/remediate-suite.sh$" "$OUT"'
+ok "wrapper parts under limit: 13 paths as 4 entries keep every text match" 'grep -q "^affected-suites: selected 13 of 14 suites, 1 left to the pull request checks, limit not used$" "$ERR"'
+
+echo "--- a wrapper's parts still count as one entry when other suites exceed the limit"
+new_repo wrapper-parts-over-limit
+parts=""
+for n in 01 02; do
+  printf '#!/bin/bash\n# covers bin/shared-limit.sh\n' > "$R/tests/rem-$n-suite.sh"
+  parts="$parts rem-$n-suite.sh"
+done
+printf '#!/bin/bash\n# suite-parts:%s\n' "$parts" > "$R/tests/remediate-suite.sh"
+for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+  printf '#!/bin/bash\n# covers bin/shared-limit.sh\n' > "$R/tests/other-$n-suite.sh"
+done
+printf '#!/bin/bash\necho one\n' > "$R/bin/shared-limit.sh"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '#!/bin/bash\necho two\n' > "$R/bin/shared-limit.sh"
+commit_all "$R" touch-shared-limit
+run_affected "$R" main
+: > "$T/expected"
+ok "wrapper parts over limit: exit 0" '[ "$RC" = 0 ]'
+ok "wrapper parts over limit: no text match is printed" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "wrapper parts over limit: 13 entries from 14 paths use the limit and count dropped paths" 'grep -q "^affected-suites: selected 0 of 14 suites, 14 left to the pull request checks, limit used, 14 suites naming a changed file dropped$" "$ERR"'
 
 echo "--- a wrapper naming more than 12 parts prints every part"
 new_repo big-wrapper

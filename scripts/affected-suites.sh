@@ -6,8 +6,9 @@
 # stdout and a summary on stderr. Selects only; runs no suite. A wrapper suite (one with
 # a "# suite-parts:" line) is never printed; a changed or name-matched wrapper expands to
 # its parts. A changed tests/*-lib.sh selects every suite that sources it. When more than
-# 12 suites are selected it prints only the changed, new, wrapper-expanded, lib-sourced
-# or name-matched suites. Bash 3.2 safe (macOS /bin/bash).
+# 12 entries are selected, counting all selected parts of one wrapper as one entry, it
+# prints only the changed, new, wrapper-expanded, lib-sourced or name-matched suites.
+# Bash 3.2 safe (macOS /bin/bash).
 set -eo pipefail
 export LC_ALL=C
 
@@ -243,8 +244,30 @@ done < "$TMP/changed"
 sort -u "$TMP/rule3.raw" > "$TMP/rule3"
 sort -u "$TMP/rule12" "$TMP/rule3" > "$TMP/all"
 
+count_entries() { # FILE -> number of entries, parts of one wrapper count as one
+  awk -F '\t' '
+    FILENAME == ARGV[1] {
+      n = split($2, a, " ")
+      for (i = 1; i <= n; i++) {
+        if (a[i] != "") part_wrapper[a[i]] = $1
+      }
+      next
+    }
+    $0 == "" { next }
+    {
+      if ($0 in part_wrapper) key = "w:" part_wrapper[$0]
+      else key = "s:" $0
+      if (!(key in seen)) {
+        seen[key] = 1
+        count++
+      }
+    }
+    END { print count + 0 }
+  ' "$TMP/wrappers" "$1"
+}
+
 total="$(wc -l < "$TMP/suites" | tr -d ' ')"
-selected_count="$(wc -l < "$TMP/all" | tr -d ' ')"
+selected_count="$(count_entries "$TMP/all")"
 limit_note="limit not used"
 if [ "$selected_count" -gt "$LIMIT" ]; then
   cp "$TMP/rule12" "$TMP/selected"
