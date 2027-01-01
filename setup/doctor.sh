@@ -114,7 +114,7 @@ else
     fi
   fi
 fi
-for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/checks.sh bin/merge.sh bin/merge-verify.sh bin/merge-batch.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/checks.sh bin/merge.sh bin/merge-verify.sh bin/merge-batch.sh bin/early-batch-lib.sh bin/early-batch.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   bin/sweep.sh bin/eligible.sh bin/intake-start.sh bin/handoffs.sh bin/sweep-report.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
@@ -257,6 +257,9 @@ while IFS= read -r PROJ; do
       *" invalid") BATCH_DISP="on (maxSize ${BATCH_MAX%% *}, fallback; policy maxSize invalid and ignored)";;
       *) BATCH_DISP="on (maxSize could not be read)";;
     esac
+    if printf '%s' "$BATCH_CFG" | jq -e '.testWhileWaiting==true' >/dev/null 2>&1; then
+      BATCH_DISP="$BATCH_DISP, tests while waiting"
+    fi
   fi
   echo "      batch: $BATCH_DISP"
   TEAM=$(field '.team // $policy.linear.teams[0]')

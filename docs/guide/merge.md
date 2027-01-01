@@ -156,3 +156,14 @@ Cleanup deletes nothing when the lock is held or when the branch listing fails, 
 A dry run of `bin/cleanup.sh` takes no lock and deletes nothing.
 After the owner switches the up to date rule off, a merge by hand is no longer forced to retest, while single merges by the factory still require an up to date, tested branch and still update and retest before merging.
 GitHub's own merge queue is not available on a repository owned by a personal account, and the factory does not switch it on; it would replace this feature if the repository ever moved to an organization, at the cost of `merge_group` support, one merge method and the factory's own approval gates.
+
+## Testing ready changes while they wait for approval (`testWhileWaiting`)
+
+With `testWhileWaiting` true inside the effective batch object, `bin/early-batch.sh` tests reviewed green pull requests before the owner approves them.
+It starts only when the merge line and test machines are idle, there are at least two ready reviewed green pull requests, the base branch rule is loose and the forge is GitHub.
+It builds `factory/batch/early-<slug>-<epoch>-<pid>` with up to five ready changes and records what it tested under `state/early-batch/`.
+When approved work takes the merge-queue lock it cancels a trial in progress at once, including a trial in another repository.
+A changed member, a changed base or a changed candidate list voids the result.
+When the owner approves exactly the tested set on the same main tip, `bin/merge-batch.sh` adopts the recorded commit and still re-verifies approval, review, checks and heads before merging.
+Any other case uses the normal batch or single path.
+Turning the key off voids an existing trial on the next tick.

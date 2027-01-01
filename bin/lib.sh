@@ -2609,6 +2609,16 @@ batch_enabled() {
   [ -n "$cfg" ] && [ "$cfg" != null ] || return 1
   printf '%s' "$cfg" | jq -e 'type=="object" and .enabled==true' >/dev/null 2>&1
 }
+# True only when the effective merge.batch object has enabled and testWhileWaiting true, the forge is GitHub and
+# bots may merge. A missing or non-boolean testWhileWaiting is off.
+early_batch_enabled() {
+  local cfg
+  cfg=$(batch_config 2>/dev/null) || return 1
+  [ -n "$cfg" ] && [ "$cfg" != null ] || return 1
+  [ "${FORGE:-github}" = github ] || return 1
+  printf '%s' "$cfg" | jq -e 'type=="object" and .enabled==true and .testWhileWaiting==true' >/dev/null 2>&1 || return 1
+  allow_bot_merge
+}
 # batch_max_size CONFIG_JSON: print "<size> <status>" for a merge.batch object, the effective limit used by
 # bin/merge-batch.sh: a valid integer maxSize at least 2 is "<n> set"; a missing maxSize is "5 missing"; any
 # present but invalid value is "5 invalid". Both missing and invalid use the fallback of 5.

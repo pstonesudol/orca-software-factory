@@ -190,6 +190,22 @@ case "$*" in
     [ "${STUB_RUN_STATE_FAIL:-0}" = 1 ] && { echo "stub run state failure" >&2; exit 1; }
     printf '{"status":"%s","conclusion":%s}\n' "${STUB_RUN_STATE_STATUS:-in_progress}" "${STUB_RUN_CONCLUSION:-null}"
     exit 0;;
+  "api repos/acme/repo/actions/runs?head_sha=abc123&per_page=100 --paginate --jq "*)
+    [ "${STUB_COMMIT_RUNS_FAIL:-0}" = 1 ] && { echo "stub commit runs failure" >&2; exit 1; }
+    CRR="$STUB_COMMIT_RUNS_JSON"
+    [ -n "$CRR" ] || CRR='{"total_count":2,"workflow_runs":[{"id":11,"status":"completed"},{"id":12,"status":"in_progress"}]}'
+    printf '%s' "$CRR" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/repo/actions/runs?status="*)
+    st=${2#repos/acme/repo/actions/runs?status=}; st=${st%%&*}
+    [ "${STUB_ACTIVE_RUNS_FAIL:-0}" = 1 ] && { echo "stub active runs failure" >&2; exit 1; }
+    n=0
+    case "$st" in
+      in_progress) n=${STUB_ACTIVE_IN_PROGRESS:-0};;
+      queued) n=${STUB_ACTIVE_QUEUED:-0};;
+      requested) n=${STUB_ACTIVE_REQUESTED:-0};;
+      pending) n=${STUB_ACTIVE_PENDING:-0};;
+    esac
+    printf '{"total_count":%s}\n' "$n"; exit 0;;
   "api -X POST repos/acme/repo/actions/runs/"*"/cancel")
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     [ "${STUB_CANCEL_RUN_FAIL:-0}" = 1 ] && { echo "stub cancel failure" >&2; exit 1; }
@@ -297,6 +313,18 @@ rc=0; STUB_CANCEL_RUN_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_cancel_run acme/re
 ok "cr_cancel_run propagates a failed gh call" "[ $rc -ne 0 ]"
 rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_cancel_run acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_cancel_run is refused when read only" "[ $rc -eq 99 ] && grep -q 'blocked write' '$T/err'"
+OUT=$(run 'cr_commit_runs acme/repo abc123')
+ok "cr_commit_runs returns [{id,status}] for the workflow runs on the commit" "[ \"\$OUT\" = '[{\"id\":11,\"status\":\"completed\"},{\"id\":12,\"status\":\"in_progress\"}]' ] && grep -q 'actions/runs?head_sha=abc123&per_page=100' '$STUB_LOG'"
+OUT=$(STUB_COMMIT_RUNS_JSON='{"total_count":0,"workflow_runs":[]}' run 'cr_commit_runs acme/repo abc123')
+ok "cr_commit_runs returns an empty array when the commit has no runs" "[ \"\$OUT\" = '[]' ]"
+rc=0; STUB_COMMIT_RUNS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_runs acme/repo abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_runs propagates a failed gh call" "[ $rc -ne 0 ]"
+OUT=$(STUB_ACTIVE_IN_PROGRESS=1 STUB_ACTIVE_QUEUED=2 STUB_ACTIVE_PENDING=1 run 'cr_active_runs acme/repo')
+ok "cr_active_runs sums in_progress, queued, requested and pending runs" "[ \"\$OUT\" = 4 ] && grep -q 'actions/runs?status=in_progress&per_page=1' '$STUB_LOG' && grep -q 'actions/runs?status=queued&per_page=1' '$STUB_LOG' && grep -q 'actions/runs?status=requested&per_page=1' '$STUB_LOG' && grep -q 'actions/runs?status=pending&per_page=1' '$STUB_LOG'"
+OUT=$(run 'cr_active_runs acme/repo')
+ok "cr_active_runs returns zero when no run is active" "[ \"\$OUT\" = 0 ]"
+rc=0; STUB_ACTIVE_RUNS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_active_runs acme/repo" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_active_runs fails the whole call on any failed read" "[ $rc -ne 0 ]"
 STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS","completedAt":"2026-12-22T10:05:00Z","startedAt":"2026-12-22T10:00:00Z"},{"name":"test","conclusion":"FAILURE","completedAt":"2026-12-22T10:02:00Z","startedAt":"2026-12-22T10:01:00Z"},{"name":"unfinished","status":"IN_PROGRESS","completedAt":"0001-01-01T00:00:00Z","startedAt":"2026-12-22T10:03:00Z"},{"name":"queued","status":"QUEUED","createdAt":"2026-12-22T10:04:00Z"},{"name":"unknown","status":"QUEUED"}]'
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "cr_checks carries at from when the run started (startedAt, then createdAt), not completedAt, ignores the zero timestamp, and is null when none is present" "echo \"\$OUT\" | jq -e '.[0].at==\"2026-12-22T10:00:00Z\" and .[1].at==\"2026-12-22T10:01:00Z\" and .[2].name==\"unfinished\" and .[2].at==\"2026-12-22T10:03:00Z\" and .[3].at==\"2026-12-22T10:04:00Z\" and .[4].name==\"unknown\" and .[4].at==null' >/dev/null"

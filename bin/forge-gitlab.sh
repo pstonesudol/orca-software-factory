@@ -695,6 +695,14 @@ forge_gitlab_cancel_run() { # REPO RUN_ID -> unsupported
   echo "forge-gitlab: cancelling workflow runs is not supported on GitLab (cr_cancel_run)" >&2
   return "$FG_UNSUPPORTED"
 }
+forge_gitlab_commit_runs() { # REPO SHA -> unsupported
+  echo "forge-gitlab: reading workflow runs on a commit is not supported on GitLab (cr_commit_runs)" >&2
+  return "$FG_UNSUPPORTED"
+}
+forge_gitlab_active_runs() { # REPO -> unsupported
+  echo "forge-gitlab: counting active workflow runs is not supported on GitLab (cr_active_runs)" >&2
+  return "$FG_UNSUPPORTED"
+}
 
 forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   _gl_split "$1"

@@ -154,6 +154,18 @@ Exit codes from bin/merge-batch.sh: 0 merged, 2 needs human (tree mismatch, unre
 The switch stays off while the base branch requires branches to be up to date, and no script changes that rule or enables GitHub's merge queue.
 setup/doctor.sh --offline passes --offline to setup/validate-policy.sh and bin/validate-policy.sh, which skips the base branch rule probe and prints one WARN line that the rule was not checked because of offline mode; without --offline the probe is unchanged.
 
+## Early trial batches (testWhileWaiting)
+
+When `testWhileWaiting` is true in the effective batch object, `bin/sweep.sh approvals` runs `bin/early-batch.sh` for each covered project only when the approval gate exits 1 and no approval waits, and its output never becomes a decision.
+`bin/early-batch.sh` takes the repository merge-queue lock without waiting, throttles a full poll to five minutes through `FACTORY_EARLY_BATCH_POLL_SECONDS` and always exits 0 on a skip or API error.
+It reads local `awaiting-approval` claims with `reviewApproved` true in `awaitingSince` then PR order and runs `verify_candidate` in waiting mode, which skips only the owner approval signal and requires the current head to equal `awaitingHead`.
+It starts only when at least two candidates exist, `cr_base_strict` reports loose, no live merge-queue entry or held `merge-queue*` lock exists, no claim in any project is in `ci-wait`, `merge-queue` or `merging`, no other record is `testing` and `cr_active_runs` is zero for every GitHub repository in the policy.
+It builds `factory/batch-build/early-<slug>-<epoch>-<pid>`, merges verified heads in order leaving conflicts out, creates `factory/batch/early-<slug>-<epoch>-<pid>`, writes the `testing` record, deletes the build branch and repeats the local idle checks.
+A passing required check set and preMergeStatus marks the record `passed`; a failure or timeout cancels its runs, deletes the branch and keeps a `failed` record until the candidate list or base changes.
+A moved head, moved main, changed candidate list, malformed record or cancel marker voids the result, and `early_yield` cancels a `testing` trial from another repository or voids this repository's record when a merge takes its lock.
+`bin/merge-batch.sh` adopts only an exact passed set on the same base tip after a fresh single read of checks and preMergeStatus, skips the build and still keeps every approval, review, head, base and tree check.
+`bin/cleanup.sh` spares `testing` and `passed` trial branches with no cancel marker, and `bin/merge-queue.sh` treats an `early-batch-<pid>` lock owner as no merge line holder.
+
 ## Approval sweep script gate (DEV-816)
 The approval sweep uses `bin/sweep.sh approvals` with a 600 second precheck timeout, and it runs `bin/approvals.sh` for each covered project with the gate's own exclusions.
 It starts a session only for a decision line or a failure report, and a failure note goes to the owner in chat.

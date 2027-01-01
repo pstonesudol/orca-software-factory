@@ -146,6 +146,21 @@ case "$*" in
     echo "$rid" >> "$STUB_LOG.cancel"
     [ -f "$(cpath fail-cancel)" ] && { echo "gh: HTTP 500" >&2; exit 1; }
     echo '{}'; exit 0;;
+  "api repos/acme/test-app/actions/runs?status="*)
+    st=${2#repos/acme/test-app/actions/runs?status=}; st=${st%%&*}
+    if [ -f "$(cpath fail-active-runs)" ] || [ -f "$(cpath "fail-active-runs-$st")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
+    n=0
+    [ -f "$(cpath "active-runs-$st")" ] && n=$(cat "$(cpath "active-runs-$st")")
+    [ -f "$(cpath active-runs)" ] && n=$(cat "$(cpath active-runs)")
+    case "$n" in ''|*[!0-9]*) n=0;; esac
+    echo "{\"total_count\":$n}"
+    exit 0;;
+  "api repos/acme/test-app/actions/runs?head_sha="*)
+    sha=${2#repos/acme/test-app/actions/runs?head_sha=}; sha=${sha%%&*}
+    if [ -f "$(cpath fail-commit-runs)" ] || [ -f "$(cpath "fail-commit-runs-$sha")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
+    if [ -f "$(cpath "runs-$sha.json")" ]; then raw=$(cat "$(cpath "runs-$sha.json")"); else raw='{"total_count":0,"workflow_runs":[]}'; fi
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
+    exit 0;;
   "api repos/acme/test-app/commits/"*"/status")
     rest=${2#repos/acme/test-app/commits/}; sha=${rest%/status}
     st="${STUB_COMMIT_STATUS:-success}"
@@ -446,6 +461,7 @@ reset_all() {
   rm -f "$STUB_LOG" "$STUB_LOG.cancel" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
   rm -f "$STUB_CTRL"/single-started-* 2>/dev/null || true
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
+  rm -rf "$SF/state/early-batch"
   find "$SF/state/locks" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
   find "$SF/state/merge-queue" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
   cp "$T/policy.base" "$P"

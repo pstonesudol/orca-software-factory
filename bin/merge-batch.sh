@@ -17,6 +17,7 @@
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 . "$(dirname "$0")/merge-queue.sh" || exit 2
 . "$(dirname "$0")/merge-verify.sh" || exit 2
+. "$(dirname "$0")/early-batch-lib.sh" || exit 2
 
 B="$SF/bin"; R="$REPO_GH"
 HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0; BUILD_DELETE_REPORTED=0; TEST_DELETE_REPORTED=0
@@ -475,60 +476,6 @@ while [ "$i" -lt "$N" ]; do
 done
 [ "$KEPT_COUNT" -ge 2 ] || fail8 "batching off: fewer than two candidates remain after locks"
 
-# Verify every candidate against its latest head. Each runs in a subshell whose fail/api_error drop only that candidate.
-verify_candidate() { # KEY PR (runs in a subshell with its own fail/api_error)
-  local K=$1 PR=$2 F want want_pid want_shape want_head prc cur_head ck crc lines st st_raw unknown_reads arc
-  F="$(claim_dir "$K")/state.json"
-  [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
-  ck=$(retry cr_checks "$R" "$PR" 2>/dev/null); crc=$?
-  [ "$crc" -eq 0 ] || api_error "could not read the required checks of PR $PR"
-  lines=$(printf '%s' "$ck" | checks_by_name)
-  checks_ok "$lines" || fail "CI not green on PR $PR: $(checks_brief "$lines")"
-  unknown_reads=0
-  while :; do
-    st_raw=$(retry cr_view "$R" "$PR" mergeable 2>/dev/null) || api_error "could not read the merge state of PR $PR"
-    st=$(printf '%s\n' "$st_raw" | jq -r '.mergeable // empty' 2>/dev/null)
-    [ -n "$st" ] || api_error "could not read the merge state of PR $PR"
-    case "$st" in
-      clean|behind) break;;
-      unknown)
-        unknown_reads=$((unknown_reads + 1))
-        if [ "$unknown_reads" -ge 6 ]; then fail "merge state is not clean: $st"; fi
-        [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 15
-        ;;
-      *) fail "merge state is not clean: $st";;
-    esac
-  done
-  verify_common
-  "$B/approval.sh" "$K" "$PR" >/dev/null
-  arc=$?
-  case "$arc" in
-    0) ;;
-    1) fail "no owner approval signal for PR $PR";;
-    *) api_error "could not read the owner approval signal for PR $PR";;
-  esac
-  diff_sha_checked || api_error "could not read the diff of PR $PR"
-  want=$(jq -r '.awaitingDiffSha // empty' "$F" 2>/dev/null)
-  want_pid=$(jq -r '.awaitingPatchId // empty' "$F" 2>/dev/null)
-  want_shape=$(jq -r '.awaitingPatchShape // empty' "$F" 2>/dev/null)
-  want_head=$(jq -r '.awaitingHead // empty' "$F" 2>/dev/null)
-  if [ -n "$want" ] && [ "$DIFF_SHA" != "$want" ]; then
-    cur_head="$VERIFIED_HEAD"
-    if [ -n "$want_head" ]; then
-      base_only_carry_ok "$want_head" "$cur_head"; prc=$?
-    else
-      prc=1
-    fi
-    [ "$prc" -eq 3 ] && api_error "could not compare the approved head of PR $PR"
-    if [ "$prc" -eq 0 ] && { [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] || { [ -n "$want_pid" ] && [ -n "$want_shape" ] && [ "$PATCH_ID" = "$want_pid" ] && [ "$PATCH_SHAPE" = "$want_shape" ]; }; }; then
-      :
-    else
-      fail "approval diff fingerprints no longer match the head of PR $PR"
-    fi
-  fi
-  printf '%s\n' "$VERIFIED_HEAD"
-}
-
 i=0
 while [ "$i" -lt "$N" ]; do
   if [ "${C_KEPT[$i]:-0}" = 1 ]; then
@@ -733,66 +680,93 @@ mq_status_merging "$LEAD_KEY" "$LEAD_PR" 2>/dev/null || true
 
 BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH"
 [[ "$BASE_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH"
-EPOCH=$(now_epoch)
-BUILD_BRANCH="factory/batch-build/$PROJECT_SLUG-$EPOCH-$$"
-TEST_BRANCH="factory/batch/$PROJECT_SLUG-$EPOCH-$$"
-# Set each branch flag before its create call and never clear it after a failed create: teardown then tries the
-# delete, and a branch that does not exist counts as clean. The branch names carry this process id so a delete can
-# never hit another run's branch.
-CREATED_BUILD=1
-retry cr_create_branch "$R" "$BUILD_BRANCH" "$BASE_TIP" >/dev/null 2>&1 || api_error "could not create $BUILD_BRANCH"
-MERGE_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-build-merge.XXXXXX") || api_error "could not create a temporary file"
-# merge_into_build_branch BRANCH HEAD KEY PR: merge one candidate into the temporary build branch with the same
-# four-attempt retry as bin/lib.sh retry (no wait on exit 3, a wait between attempts). Capture standard output only,
-# keep only the last attempt's result in BUILD_MERGE_OUT, and keep the last attempt's error text in BUILD_MERGE_ERR
-# so a temporary failure followed by success cannot contaminate the result that is compared below.
-merge_into_build_branch() {
-  local branch=$1 head=$2 k=$3 pr=$4 n=0 rc
-  BUILD_MERGE_OUT=""; BUILD_MERGE_ERR=""
-  while :; do
-    : > "$MERGE_ERR_FILE"
-    BUILD_MERGE_OUT=$(cr_merge_into "$R" "$branch" "$head" "Batch build: merge PR $pr ($k)" 2>"$MERGE_ERR_FILE"); rc=$?
-    if [ "$rc" -eq 0 ]; then BUILD_MERGE_ERR=""; return 0; fi
-    BUILD_MERGE_ERR=$(cat "$MERGE_ERR_FILE" 2>/dev/null)
-    [ "$rc" -eq 3 ] && return 3
-    n=$((n+1)); [ "$n" -ge 4 ] && return 1
-    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5
-  done
-}
-
+EARLY_ITEMS=()
 for idx in "${ACTIVE[@]}"; do
-  [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
-  k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}; head=${C_HEADS[$idx]}
-  if ! merge_into_build_branch "$BUILD_BRANCH" "$head" "$k" "$pr"; then
-    merr=$BUILD_MERGE_OUT
-    [ -n "$BUILD_MERGE_ERR" ] && merr="${merr:+$merr; }$BUILD_MERGE_ERR"
-    api_error "could not merge PR $pr into $BUILD_BRANCH: $merr"
+  EARLY_ITEMS+=("${C_KEYS[$idx]}:${C_PRS[$idx]}:${C_HEADS[$idx]}")
+done
+if [ "${#EARLY_ITEMS[@]}" -gt 0 ] && early_take "$BASE_TIP" "${EARLY_ITEMS[@]}"; then
+  BATCH_SHA=$EARLY_TAKE_SHA
+  TEST_BRANCH=$EARLY_TAKE_BRANCH
+  CREATED_TEST=1
+  NEW_ACTIVE=()
+  while IFS=$'\t' read -r ek epr ehead; do
+    [ -n "$ek" ] || continue
+    for idx in "${ACTIVE[@]}"; do
+      if [ "${C_KEYS[$idx]}" = "$ek" ] && [ "${C_PRS[$idx]}" = "$epr" ] && [ "${C_HEADS[$idx]}" = "$ehead" ]; then
+        NEW_ACTIVE+=("$idx")
+      fi
+    done
+  done <<< "$EARLY_TAKE_ORDER"
+  if [ "${#NEW_ACTIVE[@]}" -eq "${#ACTIVE[@]}" ]; then
+    ACTIVE=("${NEW_ACTIVE[@]}")
+  else
+    ACTIVE=("${ACTIVE[@]}")
   fi
-  mout=$BUILD_MERGE_OUT
-  case "$mout" in
-    merged|uptodate) ;;
-    conflict)
-      echo "batch: PR $pr conflicts, left out"
-      log "$k" merge "batch: PR $pr conflicts, left out"
-      C_KEPT[$idx]=0
-      C_DROPPED[$idx]=1
-      release_candidate "$idx"
-      ;;
-    *) api_error "unexpected cr_merge_into result for PR $pr: $mout";;
-  esac
-done
-REMAIN=0
-for idx in "${ACTIVE[@]}"; do
-  [ "${C_KEPT[$idx]:-0}" = 1 ] && REMAIN=$((REMAIN+1))
-done
-[ "$REMAIN" -ge 2 ] || fail8 "batching off: fewer than two candidates remain after conflicts"
+  echo "using the early test result"
+  log "" merge-batch "using the early test result"
+else
+  early_yield || true
+  EPOCH=$(now_epoch)
+  BUILD_BRANCH="factory/batch-build/$PROJECT_SLUG-$EPOCH-$$"
+  TEST_BRANCH="factory/batch/$PROJECT_SLUG-$EPOCH-$$"
+  # Set each branch flag before its create call and never clear it after a failed create: teardown then tries the
+  # delete, and a branch that does not exist counts as clean. The branch names carry this process id so a delete can
+  # never hit another run's branch.
+  CREATED_BUILD=1
+  retry cr_create_branch "$R" "$BUILD_BRANCH" "$BASE_TIP" >/dev/null 2>&1 || api_error "could not create $BUILD_BRANCH"
+  MERGE_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-build-merge.XXXXXX") || api_error "could not create a temporary file"
+  # merge_into_build_branch BRANCH HEAD KEY PR: merge one candidate into the temporary build branch with the same
+  # four-attempt retry as bin/lib.sh retry (no wait on exit 3, a wait between attempts). Capture standard output only,
+  # keep only the last attempt's result in BUILD_MERGE_OUT, and keep the last attempt's error text in BUILD_MERGE_ERR
+  # so a temporary failure followed by success cannot contaminate the result that is compared below.
+  merge_into_build_branch() {
+    local branch=$1 head=$2 k=$3 pr=$4 n=0 rc
+    BUILD_MERGE_OUT=""; BUILD_MERGE_ERR=""
+    while :; do
+      : > "$MERGE_ERR_FILE"
+      BUILD_MERGE_OUT=$(cr_merge_into "$R" "$branch" "$head" "Batch build: merge PR $pr ($k)" 2>"$MERGE_ERR_FILE"); rc=$?
+      if [ "$rc" -eq 0 ]; then BUILD_MERGE_ERR=""; return 0; fi
+      BUILD_MERGE_ERR=$(cat "$MERGE_ERR_FILE" 2>/dev/null)
+      [ "$rc" -eq 3 ] && return 3
+      n=$((n+1)); [ "$n" -ge 4 ] && return 1
+      [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5
+    done
+  }
 
-BUILD_TIP=$(retry cr_branch_tip "$R" "$BUILD_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BUILD_BRANCH"
-[[ "$BUILD_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BUILD_BRANCH"
-CREATED_TEST=1
-retry cr_create_branch "$R" "$TEST_BRANCH" "$BUILD_TIP" >/dev/null 2>&1 || api_error "could not create $TEST_BRANCH"
+  for idx in "${ACTIVE[@]}"; do
+    [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
+    k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}; head=${C_HEADS[$idx]}
+    if ! merge_into_build_branch "$BUILD_BRANCH" "$head" "$k" "$pr"; then
+      merr=$BUILD_MERGE_OUT
+      [ -n "$BUILD_MERGE_ERR" ] && merr="${merr:+$merr; }$BUILD_MERGE_ERR"
+      api_error "could not merge PR $pr into $BUILD_BRANCH: $merr"
+    fi
+    mout=$BUILD_MERGE_OUT
+    case "$mout" in
+      merged|uptodate) ;;
+      conflict)
+        echo "batch: PR $pr conflicts, left out"
+        log "$k" merge "batch: PR $pr conflicts, left out"
+        C_KEPT[$idx]=0
+        C_DROPPED[$idx]=1
+        release_candidate "$idx"
+        ;;
+      *) api_error "unexpected cr_merge_into result for PR $pr: $mout";;
+    esac
+  done
+  REMAIN=0
+  for idx in "${ACTIVE[@]}"; do
+    [ "${C_KEPT[$idx]:-0}" = 1 ] && REMAIN=$((REMAIN+1))
+  done
+  [ "$REMAIN" -ge 2 ] || fail8 "batching off: fewer than two candidates remain after conflicts"
 
-BATCH_SHA=$BUILD_TIP
+  BUILD_TIP=$(retry cr_branch_tip "$R" "$BUILD_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BUILD_BRANCH"
+  [[ "$BUILD_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BUILD_BRANCH"
+  CREATED_TEST=1
+  retry cr_create_branch "$R" "$TEST_BRANCH" "$BUILD_TIP" >/dev/null 2>&1 || api_error "could not create $TEST_BRANCH"
+
+  BATCH_SHA=$BUILD_TIP
+fi
 
 # Save the normal repository check values before the batch override replaces them: the complete re-verification of
 # each pull request's own head after the wait must still use these normal values.

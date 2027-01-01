@@ -486,6 +486,10 @@ rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_run_state $REPO 4242"
 ok "cr_run_state exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
 rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_cancel_run $REPO 4242" 2>"$T/err") || rc=$?
 ok "cr_cancel_run exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_commit_runs $REPO abc123" 2>"$T/err") || rc=$?
+ok "cr_commit_runs exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_active_runs $REPO" 2>"$T/err") || rc=$?
+ok "cr_active_runs exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
 
 echo "--- cr_label_list, cr_repo_info (permission from access_level), cr_auth_check, cr_whoami (per host)"
 OUT=$(run "cr_label_list $REPO")

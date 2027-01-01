@@ -172,6 +172,26 @@ forge_github_run_state() { # REPO RUN_ID -> cancelled|completed|live
   printf '%s\n' "$out"
 }
 
+forge_github_commit_runs() { # REPO SHA -> [{id,status}] for every workflow run on that exact commit
+  local out rc
+  out=$(gh api "repos/$1/actions/runs?head_sha=$2&per_page=100" --paginate --jq '.workflow_runs[] | {id, status}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  if [ -z "$out" ]; then printf '[]\n'; return 0; fi
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_active_runs() { # REPO -> count of in_progress, queued, requested and pending workflow runs
+  local st out rc total=0
+  for st in in_progress queued requested pending; do
+    out=$(gh api "repos/$1/actions/runs?status=$st&per_page=1" --jq '.total_count'); rc=$?
+    [ $rc -eq 0 ] || return $rc
+    [[ "$out" =~ ^[0-9]+$ ]] || return 1
+    total=$((total + out))
+  done
+  printf '%s\n' "$total"
+}
+
 forge_github_compare_diff() { # REPO BASE HEAD -> raw unified diff of BASE...HEAD, merge-base relative (three-dot compare)
   # PR 19 discussion r4941172543 asked whether this has the same permanent-vs-transient ambiguity as
   # forge_gitlab_compare_diff (bin/forge-gitlab.sh). It does not: this endpoint, requested with the diff media type,
