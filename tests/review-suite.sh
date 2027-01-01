@@ -1148,6 +1148,16 @@ ok "incomplete FILE list on a short review exits 7 and leaves the short scope in
 : > "$STUB_LOG"
 rc=0; out=$(STUB_PR_HEAD="$H94" "$SFT/bin/review-stage.sh" worker-finish ENG-94 12 "$T/reply94" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
 ok "retry after the incomplete short reply is still a short review" "[ $rc = 0 ] && grep -q 'mode=short -->' '$SFT/tmp/review-comment-ENG-94-12.md' && jq -e '.reviewRounds.rounds[-1].mode==\"short\"' '$SFT/state/claims/test-app/ENG-94/state.json' >/dev/null"
+
+echo "--- DEV-866: a full reply with no SCOPE line is accepted on a claim with no scope fields"
+rm -f "$STATE"
+fresh_claim ENG-95
+W95=$(prep_bot_repo ENG-95); H95=$(git -C "$W95" rev-parse HEAD)
+jq 'del(.reviewMode, .reviewScopeHead, .reviewShortBase)' "$SFT/state/claims/test-app/ENG-95/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SFT/state/claims/test-app/ENG-95/state.json"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H95" > "$T/reply95"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H95" "$SFT/bin/review-stage.sh" worker-finish ENG-95 12 "$T/reply95" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "a full reply with no SCOPE line on a claim with no scope fields is accepted as full" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && grep -q 'mode=full -->' '$SFT/tmp/review-comment-ENG-95-12.md'"
 echo "--- review-stage.sh start refuses a draft pull request only when draftDuringQa is on"
 fresh_claim ENG-64
 : > "$STUB_LOG"

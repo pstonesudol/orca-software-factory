@@ -22,6 +22,7 @@ fail_closed_path() { # LOWERCASE_PATH
   case "/$p/" in
     */.env*/*|*/*secret*/*|*/*credential*/*|*/id_rsa*/*|*/id_ed25519*/*|*/*.pem/*|*/*.key/*) return 0;;
     */migrate/*|*/migration/*|*/migrations/*|*/alembic/versions/*) return 0;;
+    */.claude/*|*/.codex/*|*/.cursor/*|*/.gemini/*|*/.opencode/*) return 0;;
   esac
   return 1
 }
@@ -275,7 +276,7 @@ decide() {
   fi
   # Apply any journaled short review updates first; while any remain, stay full.
   if short_review_journal_pending; then
-    "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || true
+    "$SF/bin/review-trial.sh" drain "$k" >/dev/null 2>&1 || true
   fi
   if ! short_review_enabled; then
     write_scope_fields "$f" "$head" full || true
