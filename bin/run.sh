@@ -448,7 +448,8 @@ for CAND in "${CANDIDATES[@]}"; do
     if [ "$RP_CLEARED" = 1 ]; then
       jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
     fi
-    review_restore_scope
+    # An uncertain start may already have a reviewer running with the newly requested scope,
+    # so keep that scope instead of restoring the previous one; a reply for the new head must match it.
     exit 7
   fi
   log "$K" "$START_STAGE" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
