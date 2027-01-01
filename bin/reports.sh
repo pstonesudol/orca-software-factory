@@ -110,11 +110,25 @@ WORKER_MAX_MS=6500
 SCORE_MAX_MS=4000
 START_SECS=$(date +%s 2>/dev/null)
 case "${START_SECS:-}" in ''|*[!0-9]*) START_SECS=0;; esac
+START_MS=0
+now_ms() {
+  local ms="" sec=""
+  if command -v perl >/dev/null 2>&1; then
+    ms=$(perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000' 2>/dev/null)
+  fi
+  case "${ms:-}" in
+    ''|*[!0-9]*)
+      sec=$(date +%s 2>/dev/null)
+      case "${sec:-}" in ''|*[!0-9]*) ms=0;; *) ms=$(( sec * 1000 ));; esac;;
+  esac
+  printf '%s' "$ms"
+}
 left_ms() {
   local now r
-  now=$(date +%s 2>/dev/null)
-  case "${now:-}" in ''|*[!0-9]*) now="$START_SECS";; esac
-  r=$(( TOTAL_MS - (now - START_SECS) * 1000 ))
+  now=$(now_ms)
+  case "${now:-}" in ''|*[!0-9]*) now="$START_MS";; esac
+  [ "$now" -ge "$START_MS" ] || now="$START_MS"
+  r=$(( TOTAL_MS - (now - START_MS) ))
   [ "$r" -ge 0 ] || r=0
   printf '%s' "$r"
 }
