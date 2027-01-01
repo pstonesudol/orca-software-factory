@@ -7,7 +7,7 @@
 # already published and the rest could not be made, with links to every published picture printed on stdout.
 . "$(dirname "$0")/lib.sh"
 K=${1:-}; M=${2:-}; MODE=${3:-}
-[ -n "$K" ] && [ -n "$M" ] || { echo "usage: pr-shots.sh ISSUE MANIFEST" >&2; exit 2; }
+[ -n "$K" ] && [ -n "$M" ] || { echo "usage: pr-shots.sh ISSUE MANIFEST [--reuse]" >&2; exit 2; }
 case "$MODE" in
   ""|--reuse) ;;
   *) echo "usage: pr-shots.sh ISSUE MANIFEST [--reuse]" >&2; exit 2;;
