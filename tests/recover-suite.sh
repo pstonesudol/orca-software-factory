@@ -1839,6 +1839,24 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 review
 F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" --arg f "$T/held-findings.md" '.reviewRoute="bot" | .botSentAt=$n | .reviewApproved=false | .shortReviewPending={head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"APPROVED",findingsFile:$f,at:$n} | .reviewMode="full" | .reviewScopeHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .attempts=0 | del(.dispatchId, .botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-bot-wait" 2>&1; rc=$?
+ok "held short review with a fresh bot companion request waits and starts no worker" "[ $rc = 0 ] && grep -q 'skip ENG-1: bot review running' '$T/log/recover-short-bot-wait' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.attempts==0 and .reviewRoute==\"bot\" and .shortReviewPending.head==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg f "$T/held-findings.md" '.reviewRoute="bot" | .botSentAt="2020-01-01T00:00:00Z" | .reviewApproved=false | .shortReviewPending={head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"APPROVED",findingsFile:$f,at:"2020-01-01T00:00:00Z"} | .reviewMode="full" | .reviewScopeHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .attempts=0 | del(.dispatchId, .botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-bot-timeout" 2>&1; rc=$?
+ok "held short review past the bot reply window falls back to the worker route once" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$T/log/recover-short-bot-timeout' && grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.attempts==1 and .reviewRoute==\"worker-fallback\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
 jq --arg n "$NOW_S" '.reviewNeedsFullHead="cccccccccccccccccccccccccccccccccccccccc" | .reviewMode="full" | .reviewScopeHead="cccccccccccccccccccccccccccccccccccccccc" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-short-discarded" 2>&1; rc=$?
