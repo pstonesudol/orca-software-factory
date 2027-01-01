@@ -45,6 +45,7 @@ case "$*" in
     [ -n "$STUB_ALLOW_MAINTAINER" ] && EXTRA="$EXTRA,\"allow_maintainer_to_push\":$STUB_ALLOW_MAINTAINER"
     [ -n "$STUB_DRAFT" ] && EXTRA="$EXTRA,\"draft\":$STUB_DRAFT"
     [ -n "$STUB_WIP" ] && EXTRA="$EXTRA,\"work_in_progress\":$STUB_WIP"
+    [ -n "$STUB_CHANGES_COUNT" ] && EXTRA="$EXTRA,\"changes_count\":\"$STUB_CHANGES_COUNT\""
     echo '{"iid":5,"state":"'"${STUB_MRSTATE:-opened}"'","title":"t","description":"b","created_at":"2026-01-01T00:00:00Z","source_branch":"factory/ENG-1","target_branch":"main","web_url":"https://gitlab.example.com/acme/storefront/-/merge_requests/5","labels":'"${STUB_LABELS_JSON:-[]}"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"'"${STUB_HEADSHA:-abc123}"'","head_pipeline":'"$HP"',"diff_refs":{"base_sha":"'"$BASESHA"'"}'"$EXTRA"'}'
     exit 0;;
   "api projects/acme%2Fstorefront/merge_requests/5?include_rebase_in_progress=true --hostname gitlab.example.com")
@@ -94,6 +95,7 @@ case "$*" in
     RAW="$STUB_NOTES_JSON"; [ -n "$RAW" ] || RAW='[{"id":1,"body":"routine update. Authored by AI","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"factory-bot"}},{"id":2,"body":"added 1 commit","created_at":"2026-01-01T00:01:00Z","system":true,"author":{"username":"owner"}},{"id":3,"body":"looks fine. Authored by AI","created_at":"2026-01-02T00:00:00Z","system":false,"author":{"username":"owner"}}]'
     echo "$RAW" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fstorefront/merge_requests/5/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    [ "$STUB_DIFFS_FAIL" = 1 ] && { echo "stub diffs failure" >&2; exit 1; }
     echo "${STUB_DIFFS_JSON:-[]}" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fstorefront/merge_requests/5/raw_diffs --hostname gitlab.example.com")
     [ "$STUB_RAWDIFF_404" = 1 ] && { echo "404 Not Found" >&2; exit 1; }
@@ -247,6 +249,32 @@ OUT=$(STUB_DIFFS_JSON='[{"new_path":"bin/renamed.sh","old_path":"bin/merge.sh","
 ok "files preserves the previousPath of a renamed file as well as the new path" "echo \"\$OUT\" | jq -e '.files[0].path==\"bin/renamed.sh\" and .files[0].previousPath==\"bin/merge.sh\"' >/dev/null"
 OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]' run "cr_view $REPO 5 files")
 ok "files previousPath is null when the path did not change" "echo \"\$OUT\" | jq -e '.files[0].previousPath==null' >/dev/null"
+
+echo "--- cr_view with additions and deletions: totals summed across files"
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n line\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"@@ -1,2 +1 @@\n-x\n-y\n+z\n"}]' run "cr_view $REPO 5 additions,deletions")
+ok "cr_view totals add up the per-file additions and deletions" "echo \"\$OUT\" | jq -e '.additions==3 and .deletions==2 and (has(\"files\")|not)' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=1 STUB_DIFFS_JSON='[{"new_path":"schema.sql","old_path":"schema.sql","diff":"@@ -1,2 +1 @@\n--- old comment\n----\n+++counter;\n"}]' run "cr_view $REPO 5 additions,deletions")
+ok "every + and - diff line is counted, including lines whose content starts with ++ or --" "echo \"\$OUT\" | jq -e '.additions==1 and .deletions==2' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"","collapsed":true,"too_large":false}]' run "cr_view $REPO 5 additions,deletions")
+ok "one collapsed file makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":"","collapsed":false,"too_large":true}]' run "cr_view $REPO 5 additions,deletions")
+ok "one too_large file makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=2 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"},{"new_path":"b.txt","old_path":"b.txt","diff":""}]' run "cr_view $REPO 5 additions,deletions")
+ok "an empty diff on an older GitLab with no collapsed or too_large fields makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=1 STUB_DIFFS_JSON='[{"new_path":"new.txt","old_path":"old.txt","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]' run "cr_view $REPO 5 additions,deletions")
+ok "a pure rename with an empty diff still counts as zero additions and deletions" "echo \"\$OUT\" | jq -e '.additions==0 and .deletions==0' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT='1000+' STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"}]' run "cr_view $REPO 5 additions,deletions")
+ok "a changes_count ending in + makes both totals null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=0 STUB_DIFFS_JSON='[]' run "cr_view $REPO 5 additions,deletions")
+ok "an empty readable diff list with a known changes_count gives zero additions and deletions" "echo \"\$OUT\" | jq -e '.additions==0 and .deletions==0' >/dev/null"
+OUT=$(STUB_DIFFS_JSON='[]' run "cr_view $REPO 5 additions,deletions")
+ok "a missing changes_count makes both totals null even with an empty diff list" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
+OUT=$(STUB_CHANGES_COUNT=1 STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1,2 @@\n+one\n+two\n"}]' run "cr_view $REPO 5 files,additions,deletions")
+ok "requesting files and line counts together reads the diffs once" "echo \"\$OUT\" | jq -e '.files[0].path==\"a.txt\" and .additions==2 and .deletions==0' >/dev/null && [ \"\$(grep -c 'merge_requests/5/diffs' '$STUB_LOG')\" = 1 ]"
+rc=0; STUB_DIFFS_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_view $REPO 5 additions,deletions" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed diffs read fails the view when line counts are requested" "[ $rc -ne 0 ]"
+OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened","changes_count":"1000+","additions":10,"deletions":10}]' run "cr_list $REPO number,additions,deletions --state open --limit 2")
+ok "cr_list returns null line counts on GitLab without a diffs call" "echo \"\$OUT\" | jq -e '.[0].additions==null and .[0].deletions==null' >/dev/null && ! grep -q 'merge_requests/5/diffs' '$STUB_LOG'"
 
 echo "--- item 10: cr_list respects --limit (one sized page, not every page truncated afterwards)"
 OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened","title":"t"},{"iid":6,"state":"opened","title":"u"}]' run "cr_list $REPO number,state,title --state open --limit 2")

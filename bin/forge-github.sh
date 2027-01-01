@@ -11,6 +11,7 @@ _fg_gh_names() { case "$1" in
   headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
   labels) echo labels;; mergedAt) echo mergedAt;; createdAt) echo createdAt;; mergeCommitSha) echo mergeCommit;;
   files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
+  additions) echo additions;; deletions) echo deletions;;
   isFork) echo isCrossRepository;; canPush) echo maintainerCanModify;; isDraft) echo isDraft;;
   *) echo "";;
 esac; }
@@ -22,6 +23,7 @@ _fg_gh_jq() { case "$1" in
   # {...} object this expression sits in produces no output at all, not a null field. Use "// null" so the field is always
   # present, just null when there is no merge commit yet.
   mergeCommitSha) echo "(.mergeCommit.oid // null)";; files) echo "[.files[]? | {path,additions,deletions}]";;
+  additions) echo ".additions";; deletions) echo ".deletions";;
   # mergeStateStatus/mergeable: every documented GraphQL MergeStateStatus value gets its own normalised bucket so that only
   # a genuine UNKNOWN (GitHub still computing mergeability) is reported as "unknown" (the only value merge.sh retries on).
   # The else branch is the raw value lowercased, never a generic "unknown", so an unanticipated future value still shows

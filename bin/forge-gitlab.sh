@@ -160,29 +160,54 @@ _gl_build() { # FIELDS -> sets FG_JQOBJ (object-construction expression) for a c
 
 forge_gitlab_view() { # REPO NUM FIELDS
   _gl_split "$1"; _gl_build "$3"
-  local raw rc out files
+  local raw rc out files need_files=0 need_counts=0 changes_count
   raw=$(_gl_get "projects/$GL_ENC/merge_requests/$2"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read merge request $2: $raw" >&2; return 1; }
   out=$(printf '%s' "$raw" | jq -c "$FG_JQOBJ"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not map merge request $2's fields" >&2; return 1; }
-  case ",$3," in *",files,"*)
+  case ",$3," in *",files,"*) need_files=1;; esac
+  case ",$3," in *",additions,"*|*",deletions,"*) need_counts=1;; esac
+  if [ "$need_files" = 1 ] || [ "$need_counts" = 1 ]; then
     files=$(_gl_files "$2"); rc=$?
     [ $rc -eq 0 ] || return 1   # _gl_files already printed its own reason
-    out=$(printf '%s' "$out" | jq -c --argjson f "$files" '.files=$f'); rc=$?
-    [ $rc -eq 0 ] || { echo "forge-gitlab: could not attach the file list to merge request $2" >&2; return 1; }
-    ;;
-  esac
+    if [ "$need_counts" = 1 ]; then
+      # A missing changes_count or one ending in "+" means GitLab has not reported a complete diff list, so the totals
+      # are unknown rather than a partial sum. Any per-file null count makes both totals null for the same reason: a
+      # partial sum looks like a real but too small number.
+      changes_count=$(printf '%s' "$raw" | jq -r 'if (.changes_count | type) == "string" then .changes_count else "" end'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse merge request $2's change count" >&2; return 1; }
+      out=$(printf '%s' "$out" | jq -c --argjson f "$files" --arg cc "$changes_count" '
+        def known_count: (type == "number") and . == floor and . >= 0;
+        ([ $f[].additions ]) as $a
+        | ([ $f[].deletions ]) as $d
+        | (($cc == "") or ($cc | endswith("+")) or any($a[]; known_count | not) or any($d[]; known_count | not)) as $unknown
+        | (if $unknown then null else ($a | add // 0) end) as $add
+        | (if $unknown then null else ($d | add // 0) end) as $del
+        | (if has("additions") then .additions = $add else . end)
+        | (if has("deletions") then .deletions = $del else . end)
+      '); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not attach the line counts to merge request $2" >&2; return 1; }
+    fi
+    if [ "$need_files" = 1 ]; then
+      out=$(printf '%s' "$out" | jq -c --argjson f "$files" '.files=$f'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not attach the file list to merge request $2" >&2; return 1; }
+    fi
+  fi
   printf '%s\n' "$out"
 }
 # _gl_files NUM -> [{path, previousPath, additions, deletions}]. The MR object has no file list (unlike GitHub's PR object), so this
-# reads the per-file diffs and counts added/removed lines itself (excluding the "+++"/"---" header lines of each hunk).
+# reads the per-file diffs and counts added/removed lines itself. GitLab's diffs endpoint returns only each file's hunk lines,
+# with no "+++"/"---" file headers, so every line starting with "+" or "-" is a content line, including an addition whose own
+# text starts with "++" and a removal whose own text starts with "--".
 # previousPath carries the source path of a rename (old_path != new_path), so callers that match paths, such as the
 # overlap gate, can compare a plan against both the old and the new name; it is null when the path did not change.
 # GitLab leaves "diff" empty (or short) for a file it marks collapsed or too_large, which would otherwise undercount
 # or report 0 additions/deletions for a file that was, in fact, changed a great deal; additions/deletions is null for
 # such a file instead, so a caller can tell "nothing changed" (0) apart from "GitLab would not say how much changed"
-# (null). score-pr.sh (the only caller that reads these fields) prints "size not available" for null rather than a
-# false "+0 -0".
+# (null). Collapsed/too_large exist only since GitLab 18.4, so on an older instance an empty diff that is not a pure
+# rename is treated as incomplete too, the same way _gl_diffs_unsafe already does for diff reconstruction; otherwise
+# a truncated file would be counted as 0. score-pr.sh (the only caller that reads these fields) prints
+# "size not available" for null rather than a false "+0 -0".
 _gl_files() {
   local raw rc out
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$1/diffs?per_page=100"); rc=$?
@@ -190,9 +215,11 @@ _gl_files() {
   out=$(printf '%s' "$raw" | jq -c \
     '[.[] | {path: (.new_path // .old_path),
              previousPath: (if (.old_path // null) != null and .old_path != (.new_path // .old_path) then .old_path else null end),
-             diff, collapsed: (.collapsed // false), too_large: (.too_large // false)}] |
-     [.[] | if (.collapsed or .too_large) then {path, previousPath, additions: null, deletions: null}
-       else {path, previousPath, additions: ([(.diff // "")|splits("\n")|select(test("^\\+(?!\\+\\+)"))]|length), deletions: ([(.diff // "")|splits("\n")|select(test("^-(?!--)"))]|length)} end]'); rc=$?
+             diff, collapsed: (.collapsed // false), too_large: (.too_large // false),
+             unsafe: ((.collapsed // false) or (.too_large // false) or ((((.diff // "") == "") and ((.old_path // "x") == (.new_path // "y")))))}] |
+     [.[] | if .unsafe
+       then {path, previousPath, additions: null, deletions: null}
+       else {path, previousPath, additions: ([(.diff // "")|splits("\n")|select(startswith("+"))]|length), deletions: ([(.diff // "")|splits("\n")|select(startswith("-"))]|length)} end]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the diffs of merge request $1" >&2; return 1; }
   printf '%s\n' "$out"
 }

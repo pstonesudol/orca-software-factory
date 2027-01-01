@@ -29,6 +29,8 @@ case "$*" in
     [ -n "$STUB_IS_CROSS" ] && EXTRA="$EXTRA,\"isCrossRepository\":$STUB_IS_CROSS"
     [ -n "$STUB_MAINTAINER_CAN_MODIFY" ] && EXTRA="$EXTRA,\"maintainerCanModify\":$STUB_MAINTAINER_CAN_MODIFY"
     [ -n "$STUB_IS_DRAFT" ] && EXTRA="$EXTRA,\"isDraft\":$STUB_IS_DRAFT"
+    [ -n "$STUB_ADDITIONS" ] && EXTRA="$EXTRA,\"additions\":$STUB_ADDITIONS"
+    [ -n "$STUB_DELETIONS" ] && EXTRA="$EXTRA,\"deletions\":$STUB_DELETIONS"
     RAW='{"number":5,"state":"'"$PRST"'","title":"t","body":"b","headRefName":"factory/ENG-1","headRefOid":"abc123","baseRefName":"main","labels":[{"name":"needs-human"}],"mergeStateStatus":"'"$MSS"'","mergeable":"'"$MRG"'","mergedAt":null,"createdAt":"2026-01-01T00:00:00Z","mergeCommit":'"$MCOBJ"',"files":[],"statusCheckRollup":'"$CHK"'}'
     if [ -n "$EXTRA" ]; then RAW="${RAW%\}}$EXTRA}"; fi
     if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
@@ -233,6 +235,13 @@ OUT=$(STUB_PULL_FILES_JSON='[{"filename":"a.txt","previous_filename":"a.txt","ad
 ok "cr_view previousPath is null when the path did not change" "echo \"\$OUT\" | jq -e '.files[0].path==\"a.txt\" and .files[0].previousPath==null' >/dev/null"
 rc=0; STUB_PULL_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_view acme/repo 5 files" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed REST file list fetch propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(STUB_ADDITIONS=12 STUB_DELETIONS=3 run 'cr_view acme/repo 5 additions,deletions')
+ok "cr_view returns the pull request's own additions and deletions totals" "echo \"\$OUT\" | jq -e '.additions==12 and .deletions==3' >/dev/null && grep -q -- '--json additions,deletions' '$STUB_LOG'"
+ok "cr_view line counts do not call the pull files REST endpoint" "! grep -q 'api repos/acme/repo/pulls/5/files' '$STUB_LOG'"
+OUT=$(STUB_ADDITIONS=0 STUB_DELETIONS=0 run 'cr_view acme/repo 5 additions,deletions')
+ok "cr_view keeps a real 0 line count as 0" "echo \"\$OUT\" | jq -e '.additions==0 and .deletions==0' >/dev/null"
+OUT=$(run 'cr_view acme/repo 5 additions,deletions')
+ok "cr_view reports missing line counts as null" "echo \"\$OUT\" | jq -e '.additions==null and .deletions==null' >/dev/null"
 OUT=$(STUB_PULL_FILES_JSON='[{"filename":"bin/renamed.sh","previous_filename":"bin/merge.sh","additions":2,"deletions":1}]' run 'cr_list acme/repo number,state,files --state open')
 ok "cr_list populates files from the REST endpoint for each pull request with previousPath" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\" and .[0].files[0].path==\"bin/renamed.sh\" and .[0].files[0].previousPath==\"bin/merge.sh\"' >/dev/null"
 OUT=$(STUB_PULL_FILES_JSON='[{"filename":"a.txt","previous_filename":null,"additions":1,"deletions":1}]' run 'cr_list acme/repo state,files --state open')
