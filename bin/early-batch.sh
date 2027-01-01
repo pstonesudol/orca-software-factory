@@ -14,7 +14,7 @@ B="$SF/bin"; R="$REPO_GH"
 LOCK_OWNER="early-batch-$$"
 LOCK_HELD=0
 SIGNALED=0
-BUILD_BRANCH=""; TEST_BRANCH=""
+BUILD_BRANCH=""; TEST_BRANCH=""; BUILD_TIP=""
 BUILD_CREATED=0; TEST_CREATED=0
 RECORD_WRITTEN_SHA=""; TRIAL_BRANCH=""
 CANCEL_LEFT=0
@@ -28,7 +28,11 @@ early_cleanup() {
       rm -f "$(early_record_file)" 2>/dev/null || true
     fi
     if [ "$TEST_CREATED" = 1 ] && [ -n "$TEST_BRANCH" ]; then
-      cr_delete_branch "$R" "$TEST_BRANCH" >/dev/null 2>&1 || true
+      if [ -n "$BUILD_TIP" ]; then
+        early_void "$BUILD_TIP" "$TEST_BRANCH" "$R" >/dev/null 2>&1 || true
+      else
+        cr_delete_branch "$R" "$TEST_BRANCH" >/dev/null 2>&1 || true
+      fi
     fi
     if [ "$BUILD_CREATED" = 1 ] && [ -n "$BUILD_BRANCH" ]; then
       cr_delete_branch "$R" "$BUILD_BRANCH" >/dev/null 2>&1 || true
@@ -141,7 +145,7 @@ early_active_runs_zero() {
 # ordered by awaitingSince then PR. Sets CAND_KEYS, CAND_PRS, CAND_N.
 CAND_KEYS=(); CAND_PRS=(); CAND_N=0
 build_candidates() {
-  local f key rec line since pr head tmp sorted
+  local f key rec line since pr tmp sorted
   CAND_KEYS=(); CAND_PRS=(); CAND_N=0
   tmp=$(mktemp "$TMP/early-cand.XXXXXX" 2>/dev/null) || return 1
   for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
@@ -155,7 +159,7 @@ build_candidates() {
       | [((.awaitingSince // "9999-12-31T23:59:59Z")|tostring), (.prNumber|tostring), ((.awaitingHead // "")|tostring)] | @tsv
     ' 2>/dev/null) || continue
     [ -n "$line" ] || continue
-    IFS=$'\t' read -r since pr head <<< "$line"
+    IFS=$'\t' read -r since pr _ <<< "$line"
     [ -n "$since" ] || since="9999-12-31T23:59:59Z"
     printf '%s\t%s\t%s\n' "$since" "$pr" "$key" >> "$tmp"
   done
@@ -174,7 +178,11 @@ entries_json() { # stdin KEY<TAB>PR<TAB>HEAD lines -> JSON array of {key,pr,head
 
 early_abort_unrecorded() {
   if [ "$TEST_CREATED" = 1 ] && [ -n "$TEST_BRANCH" ]; then
-    retry cr_delete_branch "$R" "$TEST_BRANCH" >/dev/null 2>&1 || true
+    if [ -n "$BUILD_TIP" ]; then
+      early_void "$BUILD_TIP" "$TEST_BRANCH" "$R" >/dev/null 2>&1 || true
+    else
+      retry cr_delete_branch "$R" "$TEST_BRANCH" >/dev/null 2>&1 || true
+    fi
     TEST_CREATED=0
   fi
   if [ "$BUILD_CREATED" = 1 ] && [ -n "$BUILD_BRANCH" ]; then
@@ -243,7 +251,7 @@ if [ -d "$cdir" ]; then
     if [ -z "$crepo" ] || [ -z "$csha" ]; then
       NOW=$(now_epoch)
       cm=$(date -r "$cf" +%s 2>/dev/null) || cm=""
-      if [[ "$cm" =~ ^[0-9]+$/ ]] && [ $(( NOW - cm )) -ge 600 ]; then rm -f "$cf" 2>/dev/null || true; else CANCEL_LEFT=1; fi
+      if [[ "$cm" =~ ^[0-9]+$ ]] && [ $(( NOW - cm )) -ge 600 ]; then rm -f "$cf" 2>/dev/null || true; else CANCEL_LEFT=1; fi
       continue
     fi
     if [ "$crepo" != "$R" ]; then
@@ -253,7 +261,8 @@ if [ -d "$cdir" ]; then
     rf=$(early_record_file)
     if [ -f "$rf" ]; then
       rsha=$(jq -r 'if type=="object" and (.sha|type)=="string" then .sha else empty end' "$rf" 2>/dev/null) || rsha=""
-      if [ -n "$rsha" ] && [ "$rsha" = "$csha" ]; then rm -f "$rf" 2>/dev/null || true; fi
+      rstate=$(jq -r 'if type=="object" and (.state|type)=="string" then .state else empty end' "$rf" 2>/dev/null) || rstate=""
+      if [ -n "$rsha" ] && [ "$rsha" = "$csha" ] && { [ "$rstate" = testing ] || [ "$rstate" = passed ]; }; then rm -f "$rf" 2>/dev/null || true; fi
     fi
     early_cancel_tick "$crepo" "$csha" "$cbranch"
     tick_rc=$?
@@ -365,10 +374,20 @@ if [ -f "$rf" ]; then
           fi
         fi
       fi
+      if [ "$KEEP_RECORD" = 0 ] && [ -z "$INVALID_REASON" ] && [ "$rstate" = skipped ]; then
+        skip_epoch=$(iso_to_epoch "$(printf '%s' "$rec" | jq -r '.startedAt' 2>/dev/null)" 2>/dev/null) || skip_epoch=""
+        if [ -z "$skip_epoch" ] || [ $(( $(now_epoch) - skip_epoch )) -ge 1800 ]; then
+          INVALID_REASON="skipped record expired"
+        fi
+      fi
       if [ "$KEEP_RECORD" = 0 ] && [ -n "$INVALID_REASON" ]; then
         early_void "$rsha" "$rbranch" "$repo" >/dev/null 2>&1 || true
         rm -f "$rf" 2>/dev/null || true
-        early_log_change "voided trial ${rsha:0:12}: $INVALID_REASON"
+        if [ "$rstate" = skipped ]; then
+          early_log_change "voided skipped trial: $INVALID_REASON"
+        else
+          early_log_change "voided trial ${rsha:0:12}: $INVALID_REASON"
+        fi
       fi
       if [ "$KEEP_RECORD" = 1 ] || { [ -z "$INVALID_REASON" ] && [ -f "$rf" ]; }; then
         RECORD_PRESENT=1
@@ -380,7 +399,8 @@ if [ -f "$rf" ]; then
           case "$judged" in *:*) jrest=${judged#*:};; esac
           start_epoch=$(iso_to_epoch "$(printf '%s' "$rec" | jq -r '.startedAt' 2>/dev/null)" 2>/dev/null) || start_epoch=""
           if [ -z "$start_epoch" ]; then
-            # Unreadable start time: treat as malformed and remove without cancelling anything already finished.
+            # Unreadable start time: void the trial, then remove the record.
+            early_void "$rsha" "$rbranch" "$repo" >/dev/null 2>&1 || true
             rm -f "$rf" 2>/dev/null || true
             early_log_change "removed trial record with unreadable start time for ${rsha:0:12}"
             RECORD_PRESENT=0
@@ -388,16 +408,16 @@ if [ -f "$rf" ]; then
             limit_min=$(( $(ci_total_wait_minutes) + $(pre_merge_status_wait_minutes) ))
             age=$(( $(now_epoch) - start_epoch ))
             if [ "$age" -ge $(( limit_min * 60 )) ]; then
-              early_abort_run "$R" "$rsha" "$rbranch"
               updated=$(printf '%s' "$rec" | jq -c --arg st failed '.state=$st')
               if early_write_record "$updated"; then
+                early_void "$rsha" "$rbranch" "$R" >/dev/null 2>&1 || true
                 early_log_change "trial ${rsha:0:12} timed out after $limit_min minutes"
               fi
             fi
           elif [ "$jkind" = fail ]; then
-            early_abort_run "$R" "$rsha" "$rbranch"
             updated=$(printf '%s' "$rec" | jq -c --arg st failed '.state=$st')
             if early_write_record "$updated"; then
+              early_void "$rsha" "$rbranch" "$R" >/dev/null 2>&1 || true
               early_log_change "trial ${rsha:0:12} failed: $jrest"
             fi
           elif [ "$jkind" = pass ]; then

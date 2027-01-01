@@ -143,6 +143,7 @@ verify_candidate() { # KEY PR [waiting]
   printf '%s\n' "$VERIFIED_HEAD"
 }
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
+# shellcheck disable=SC2120 # bin/merge.sh passes ready; this file's own call passes no argument
 verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global and repository), for the first pass that parks the PR as green and reviewed
   local un="" base revs me blocked lj labels
   gh_try cr_view "$R" "$PR" baseBranch || api_error "could not read PR base"

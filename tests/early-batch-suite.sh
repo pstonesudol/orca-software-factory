@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2034
+# shellcheck disable=SC2034,SC2154 # pass/fail come from tests/merge-batch-lib.sh
 # tests/early-batch-suite.sh [REPO_DIR]
 # Stubbed suite for bin/early-batch.sh, bin/early-batch-lib.sh and their merge-batch adoption route:
 # the switch, start conditions, idle guards, tick transitions, adoption and every voiding path.
@@ -20,6 +20,7 @@ run_eb() {
   env GH_TRY_FAST=1 FACTORY_EARLY_BATCH_POLL_SECONDS="${EB_POLL:-0}" "$@" "$SF/bin/early-batch.sh" > "$T/eb.out" 2>&1 || rc=$?
   echo "$rc"
 }
+# shellcheck disable=SC2120 # optional leading env assignments stay supported like run_mb_signal
 run_eb_signal() {
   local rc=0
   env GH_TRY_FAST=1 FACTORY_EARLY_BATCH_POLL_SECONDS=0 FACTORY_BATCH_NO_FALLBACK=1 "$@" bash -c 'STUB_BATCH_PID=$$; export STUB_BATCH_PID; exec "$1/bin/early-batch.sh"' _ "$SF" > "$T/eb.out" 2>&1 || rc=$?
@@ -388,5 +389,103 @@ EOF
 rc=$(run_eb)
 rm -f "$SF/state/merge-queue/test-app-99.json"
 ok "merge registers before final idle checks: the trial is voided and its branch deleted" "[ $rc = 0 ] && [ ! -f '$REC' ] && [ \"\$(branch_files_left)\" = 0 ] && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ] && grep -q 'voided trial' '$SF/logs/factory.jsonl' && locks_free"
+
+echo "--- F1: broken cancel files expire after ten minutes"
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+mkdir -p "$CANCEL_DIR"
+printf '{}\n' > "$CANCEL_DIR/broken.json"
+rc=$(run_eb)
+ok "F1: a fresh broken cancel file stays and blocks the trial" "[ $rc = 0 ] && [ -f '$CANCEL_DIR/broken.json' ] && [ ! -f '$REC' ] && ! grep -q '^create factory/batch/early-' '$STUB_LOG.refs' 2>/dev/null"
+touch -t 202001010000 "$CANCEL_DIR/broken.json"
+rc=$(run_eb)
+ok "F1: an old broken cancel file is removed" "[ $rc = 0 ] && [ ! -f '$CANCEL_DIR/broken.json' ]"
+rc=$(run_eb)
+ok "F1: the next tick starts the trial after the broken file is gone" "[ $rc = 0 ] && jq -e '.state==\"testing\"' '$REC' >/dev/null"
+
+echo "--- F2: a failed or timed out trial keeps its failed record and retries a failed cancel"
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb)
+printf '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+printf '{"total_count":1,"workflow_runs":[{"id":301,"status":"in_progress"}]}' > "$STUB_CTRL/runs-$BUILD_TIP.json"
+: > "$STUB_CTRL/fail-cancel"
+: > "$STUB_LOG.cancel"
+rc=$(run_eb)
+ok "F2 failure: failed record and cancel file stay after a failed cancel" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ] && grep -qx 301 '$STUB_LOG.cancel'"
+: > "$STUB_LOG.cancel"
+rc=$(run_eb)
+ok "F2 failure: next tick retries the cancel and keeps the failed record" "[ $rc = 0 ] && grep -qx 301 '$STUB_LOG.cancel' && jq -e '.state==\"failed\"' '$REC' >/dev/null && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ]"
+ok "F2 failure: no second trial starts while the failed record remains" "[ \$(grep -c '^create factory/batch/early-' '$STUB_LOG.refs') = 1 ]"
+
+reset_all; enable_flag
+jq '.merge.ciTotalWaitMaxMinutes=1 | .repositories["Test App"].preMergeStatusWaitMinutes=1' "$P" > "$T/p" && mv "$T/p" "$P"
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb)
+printf '{"total_count":2,"check_runs":[{"name":"build","status":"in_progress","conclusion":"","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"in_progress","conclusion":"","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+jq --arg t "$(old_iso 10)" '.startedAt=$t' "$REC" > "$T/r" && mv "$T/r" "$REC"
+printf '{"total_count":1,"workflow_runs":[{"id":302,"status":"in_progress"}]}' > "$STUB_CTRL/runs-$BUILD_TIP.json"
+: > "$STUB_CTRL/fail-cancel"
+: > "$STUB_LOG.cancel"
+rc=$(run_eb)
+ok "F2 timeout: failed record and cancel file stay after a failed cancel" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ] && grep -qx 302 '$STUB_LOG.cancel'"
+: > "$STUB_LOG.cancel"
+rc=$(run_eb)
+ok "F2 timeout: next tick retries the cancel and keeps the failed record" "[ $rc = 0 ] && grep -qx 302 '$STUB_LOG.cancel' && jq -e '.state==\"failed\"' '$REC' >/dev/null && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ]"
+ok "F2 timeout: no second trial starts while the failed record remains" "[ \$(grep -c '^create factory/batch/early-' '$STUB_LOG.refs') = 1 ]"
+
+echo "--- F3: an interrupted or failed test branch create leaves a cancel marker for the build tip"
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+: > "$STUB_CTRL/hook-term-test-create"
+rc=$(run_eb_signal)
+ok "F3 signal: TERM during test branch create writes a cancel file for the build tip and cleans branches" "[ $rc = 143 ] && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ] && [ ! -f '$REC' ] && [ \"\$(branch_files_left)\" = 0 ] && locks_free"
+printf '{"total_count":1,"workflow_runs":[{"id":401,"status":"in_progress"}]}' > "$STUB_CTRL/runs-$BUILD_TIP.json"
+: > "$STUB_LOG.cancel"
+rc=$(run_eb)
+ok "F3 signal: next tick cancels a run listed on the build tip" "[ $rc = 0 ] && grep -qx 401 '$STUB_LOG.cancel'"
+
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+: > "$STUB_CTRL/hook-lost-create-test-reply"
+rc=$(run_eb)
+ok "F3 error: a lost test branch create reply writes a cancel file for the build tip and cleans branches" "[ $rc = 0 ] && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ] && [ ! -f '$REC' ] && [ \"\$(branch_files_left)\" = 0 ] && locks_free"
+printf '{"total_count":1,"workflow_runs":[{"id":402,"status":"in_progress"}]}' > "$STUB_CTRL/runs-$BUILD_TIP.json"
+: > "$STUB_LOG.cancel"
+rc=$(run_eb)
+ok "F3 error: next tick cancels a run listed on the build tip" "[ $rc = 0 ] && grep -qx 402 '$STUB_LOG.cancel'"
+
+echo "--- F4: an unreadable startedAt voids the trial and cancels its runs"
+start_two_ready
+rc=$(run_eb)
+jq '.startedAt="not-a-time"' "$REC" > "$T/r" && mv "$T/r" "$REC"
+printf '{"total_count":1,"workflow_runs":[{"id":501,"status":"in_progress"}]}' > "$STUB_CTRL/runs-$BUILD_TIP.json"
+: > "$STUB_LOG.cancel"
+rc=$(run_eb)
+ok "F4: unreadable start time cancels the listed run and deletes the branch" "[ $rc = 0 ] && grep -qx 501 '$STUB_LOG.cancel' && [ \"\$(branch_files_left)\" = 0 ] && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ]"
+ok "F4: the record is removed" "[ ! -f '$REC' ]"
+
+echo "--- F5: a skipped record stays under 30 minutes and expires after 30 minutes or an unreadable start time"
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+printf '[{"name":"build","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"}]' > "$STUB_CTRL/pr-6.checks"
+rc=$(run_eb)
+ok "F5 prep: an unready pair writes a skipped record" "[ $rc = 0 ] && jq -e '.state==\"skipped\"' '$REC' >/dev/null"
+rm -f "$STUB_CTRL/pr-6.checks"
+: > "$STUB_LOG.refs"
+rc=$(run_eb)
+ok "F5: a skipped record under 30 minutes stays and starts no trial" "[ $rc = 0 ] && jq -e '.state==\"skipped\"' '$REC' >/dev/null && ! grep -q '^create factory/batch/early-' '$STUB_LOG.refs'"
+jq --arg t "$(old_iso 31)" '.startedAt=$t' "$REC" > "$T/r" && mv "$T/r" "$REC"
+rc=$(run_eb)
+ok "F5: an older skipped record is replaced and the now-ready pair starts" "[ $rc = 0 ] && jq -e '.state==\"testing\" and (.members|length)==2' '$REC' >/dev/null && grep -q '^create factory/batch/early-' '$STUB_LOG.refs'"
+
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+printf '[{"name":"build","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"}]' > "$STUB_CTRL/pr-6.checks"
+rc=$(run_eb)
+rm -f "$STUB_CTRL/pr-6.checks"
+jq '.startedAt="not-a-time"' "$REC" > "$T/r" && mv "$T/r" "$REC"
+rc=$(run_eb)
+ok "F5: a skipped record with an unreadable start time is replaced and the now-ready pair starts" "[ $rc = 0 ] && jq -e '.state==\"testing\" and (.members|length)==2' '$REC' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]

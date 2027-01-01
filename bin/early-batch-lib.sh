@@ -109,14 +109,6 @@ early_void() {
   return 0
 }
 
-# early_abort_run REPO SHA BRANCH: cancel unfinished runs and delete BRANCH once without a cancel marker, for a
-# trial that failed or timed out and keeps its failed record for the same set and main.
-early_abort_run() {
-  local repo=$1 sha=$2 branch=$3
-  early_cancel_tick "$repo" "$sha" "$branch" >/dev/null 2>&1 || true
-  return 0
-}
-
 # early_yield: called under the repository's merge-queue lock right after a merge takes it and before wait_ci.
 # Returns at once with no forge call when state/early-batch is absent or the forge is not GitHub. For this repository
 # it voids and removes the record whatever its state; for another GitHub repository it voids only a testing record.
@@ -171,8 +163,10 @@ early_judge_sha() {
     local cfg ov_re ov_count out rc lines ctx st
     cfg=$(batch_config 2>/dev/null) || cfg=""
     ov_re=$(printf '%s' "$cfg" | jq -r 'if (.checksRe|type)=="string" and (.checksRe|length)>0 then .checksRe else empty end' 2>/dev/null)
+    # shellcheck disable=SC2034 # read by checks_by_name from bin/lib.sh
     if [ -n "$ov_re" ]; then CHECKS_RE="$ov_re"; fi
     ov_count=$(printf '%s' "$cfg" | jq -r 'if (.requiredCheckCount|type)=="number" and .requiredCheckCount>=1 and .requiredCheckCount==(.requiredCheckCount|floor) then (.requiredCheckCount|floor|tostring) else empty end' 2>/dev/null)
+    # shellcheck disable=SC2034 # read by checks_ok from bin/lib.sh
     if [ -n "$ov_count" ]; then REQUIRED_COUNT="$ov_count"; fi
     if [ "$mode" = retry ]; then
       out=$(retry cr_commit_checks "$R" "$sha" 2>/dev/null); rc=$?
@@ -290,8 +284,11 @@ early_take() {
     return 1
   fi
   rm -f "$f" 2>/dev/null || true
+  # shellcheck disable=SC2034 # read by bin/merge-batch.sh after early_take returns
   EARLY_TAKE_SHA=$sha
+  # shellcheck disable=SC2034 # read by bin/merge-batch.sh after early_take returns
   EARLY_TAKE_BRANCH=$branch
+  # shellcheck disable=SC2034 # read by bin/merge-batch.sh after early_take returns
   EARLY_TAKE_ORDER=$(printf '%s' "$rec" | jq -r '.members[] | [.key, (.pr|tostring), .head] | @tsv' 2>/dev/null)
   return 0
 }
