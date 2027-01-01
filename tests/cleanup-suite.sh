@@ -3080,7 +3080,7 @@ run_cleanup_659
 ok "cleanup treats dispatchStage root-cause with stage fix as at its stage and stops nothing" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -q 'stopped worker disp-820' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchStage==\"root-cause\" and .dispatchId==\"disp-820\" and (has(\"stoppedDispatchId\")|not)' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null"
 
 echo "--- DEV-858: a finished ticket with a draft PR is released without bin/finish.sh"
-jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+jq '.repositories["Test App"].draftDuringQa=true' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
 for pair in "DEV-870:Done" "DEV-871:Canceled"; do
   key=${pair%%:*}; st=${pair##*:}
   reset_fixtures
@@ -3103,6 +3103,6 @@ set_pr_view 872 open
 : > "$STUB_CTRL/view/872.fail"
 run_cleanup_659
 ok "unreadable draft status: cleanup keeps the claim instead of releasing or finishing it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q 'kept claim DEV-872: cannot read whether pull request #872 is a draft' && jq -e '.stage==\"qa\"' '$SF/state/claims/test-app/DEV-872/state.json' >/dev/null && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
-jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+jq 'del(.repositories["Test App"].draftDuringQa)' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
