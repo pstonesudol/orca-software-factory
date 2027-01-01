@@ -122,6 +122,14 @@ case "$*" in
         echo "simulated non-fast-forward push failure" >&2
         exit 1
       fi
+    fi
+    if printf '%s\n' "$*" | grep -q ' fetch ' && [ -n "${STUB_FAIL_FETCH_FILE:-}" ] && [ -f "$STUB_FAIL_FETCH_FILE" ]; then
+      n=$(cat "$STUB_FAIL_FETCH_FILE")
+      if [ "${n:-0}" -gt 0 ] 2>/dev/null; then
+        echo $((n - 1)) > "$STUB_FAIL_FETCH_FILE"
+        echo "simulated assets fetch failure" >&2
+        exit 1
+      fi
     fi;;
 esac
 exec /usr/bin/git "$@"
@@ -483,6 +491,18 @@ ok "part published with failed capture: the note names the capture reason" "grep
 ok "part published with failed capture: the body has no whole-failure line" "! grep -q '^Screenshots could not be made' \"\$STUB_PR_BODY\""
 ok "part published with failed capture: the reason is in the factory log" "grep -q 'screenshots failed: pr-shots: screenshot failed for failed-light: stub browser failed' '$SFT/logs/factory.jsonl'"
 
+echo "--- reuse: part published with a skip note and failed capture keeps the skip note"
+cat > "$MANIFEST" <<EOF
+{"targets":[
+  {"name":"reuse","target":"docs/assets/solo.light.svg","variant":"light"},
+  {"name":"escaped","target":"file://$HOME/outside-secret.txt","variant":"light"},
+  {"name":"failed2","target":"docs/assets/solo.light.svg","variant":"light"}
+]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; STUB_ORCA_FAIL=1 PR_SHOTS_RETRY_DELAY=0 "$B/pr.sh" ENG-1 "feat: skip and fail (ENG-1)" "$T/body-fail2" > "$T/log/pr-skip-fail.out" 2>&1 || rc=$?
+ok "skip note survives a later capture failure" "[ $rc = 0 ] && grep -q '^Screenshot skipped for escaped: target resolves outside the worktree\\.\$' \"\$STUB_PR_BODY\" && grep -qF 'https://github.com/acme/test-app/blob/$C_PART/ENG-1/$HEAD7/reuse-light.png?raw=true' \"\$STUB_PR_BODY\" && grep -q '^Some screenshots could not be made (pr-shots: screenshot failed for failed2-light: stub browser failed)\\.\$' \"\$STUB_PR_BODY\""
+
 echo "--- reuse: a renamed manifest target with failed capture still links published pictures"
 cat > "$MANIFEST" <<'EOF'
 {"targets":[
@@ -520,6 +540,18 @@ ok "the other ticket publishes its picture at the same head" "asset_files | grep
 rc=0; "$B/pr.sh" ENG-1 "feat: other ticket (ENG-1)" "$T/body" > "$T/log/pr-other-ticket.out" 2>&1 || rc=$?
 C_SHARED=$(asset_commit)
 ok "another ticket's picture is not linked and ENG-1 captures its own" "[ $rc = 0 ] && grep -qF 'https://github.com/acme/test-app/blob/$C_SHARED/ENG-1/$HEAD7/shared-light.png?raw=true' \"\$STUB_PR_BODY\" && ! grep -qF 'ENG-2/' \"\$STUB_PR_BODY\" && [ \$(grep -c 'orca full-screenshot' '$STUB_LOG') = 1 ]"
+
+echo "--- reuse: a failed published screenshot lookup is named when capture then fails"
+new_head
+cat > "$MANIFEST" <<'EOF'
+{"targets":[{"name":"fetchfail","target":"docs/assets/solo.light.svg","variant":"light"}]}
+EOF
+export STUB_FAIL_FETCH_FILE="$T/log/fail-fetch"
+echo 1 > "$STUB_FAIL_FETCH_FILE"
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; STUB_ORCA_FAIL=1 PR_SHOTS_RETRY_DELAY=0 "$B/pr.sh" ENG-1 "feat: lookup fail (ENG-1)" "$T/body-fail2" > "$T/log/pr-lookup-fail.out" 2>&1 || rc=$?
+ok "lookup failure is named in the capture failure reason" "[ $rc = 0 ] && grep -q '^Screenshots could not be made (pr-shots: screenshot failed for fetchfail-light: stub browser failed (published screenshot lookup failed))\\.\$' \"\$STUB_PR_BODY\""
+rm -f "$STUB_FAIL_FETCH_FILE"
 
 echo "--- reuse: none published, JSON error on stdout is reported"
 new_head
@@ -567,6 +599,21 @@ EOF
 rc=0; STUB_ORCA_FAIL=1 STUB_ORCA_FAIL_MODE=custom STUB_ORCA_FAIL_TEXT='failed on /private/secret/page.html for @alice with `tag`' PR_SHOTS_RETRY_DELAY=0 "$B/pr.sh" ENG-1 "feat: clean reason (ENG-1)" "$T/body-fail2" > "$T/log/pr-clean-reason.out" 2>&1 || rc=$?
 ok "the body cleans path, @name and backquote from the reason" "[ $rc = 0 ] && grep -q '^Screenshots could not be made (pr-shots: screenshot failed for clean-light: failed on a local path for alice with tag)\\.\$' \"\$STUB_PR_BODY\""
 ok "the cleaned reason leaks no private path, @name or backquote" "! grep -qF '/private/secret' \"\$STUB_PR_BODY\" && ! grep -qF '@alice' \"\$STUB_PR_BODY\" && ! grep -qF '\`' \"\$STUB_PR_BODY\""
+
+echo "--- reuse: the PR body cleans a backquoted path and bracket or comma path boundaries"
+new_head
+cat > "$MANIFEST" <<'EOF'
+{"targets":[{"name":"quoted","target":"docs/assets/solo.light.svg","variant":"light"}]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; STUB_ORCA_FAIL=1 STUB_ORCA_FAIL_MODE=custom STUB_ORCA_FAIL_TEXT='cannot write `/private/secret/shot.png`' PR_SHOTS_RETRY_DELAY=0 "$B/pr.sh" ENG-1 "feat: quoted path (ENG-1)" "$T/body-fail2" > "$T/log/pr-quoted-path.out" 2>&1 || rc=$?
+ok "the body cleans a backquoted path" "[ $rc = 0 ] && grep -q '^Screenshots could not be made (pr-shots: screenshot failed for quoted-light: cannot write a local path)\\.\$' \"\$STUB_PR_BODY\" && ! grep -qF '/private/secret' \"\$STUB_PR_BODY\" && ! grep -qF '\`' \"\$STUB_PR_BODY\""
+cat > "$MANIFEST" <<'EOF'
+{"targets":[{"name":"bounds","target":"docs/assets/solo.light.svg","variant":"light"}]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; STUB_ORCA_FAIL=1 STUB_ORCA_FAIL_MODE=custom STUB_ORCA_FAIL_TEXT='[/private/secret/a.png] </private/secret/b.png> ,/private/secret/c.png' PR_SHOTS_RETRY_DELAY=0 "$B/pr.sh" ENG-1 "feat: path bounds (ENG-1)" "$T/body-fail2" > "$T/log/pr-path-bounds.out" 2>&1 || rc=$?
+ok "the body cleans paths bounded by brackets, angle brackets and a comma" "[ $rc = 0 ] && grep -q '^Screenshots could not be made (pr-shots: screenshot failed for bounds-light: a local path a local path ,a local path)\\.\$' \"\$STUB_PR_BODY\" && ! grep -qF '/private/secret' \"\$STUB_PR_BODY\""
 
 echo "--- policy validation and doctor"
 V="$D/setup/validate-policy.sh"

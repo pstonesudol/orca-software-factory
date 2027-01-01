@@ -66,6 +66,8 @@ WT_ADDED=0
 TMPBR=""
 PUBLISHED=""
 PUBLISHED_LIST=()
+ENTRIES=()
+LOOKUP_FAILED=0
 cleanup() {
   if [ "$TAB_OPEN" = 1 ]; then
     if [ -n "$CUR_PAGE" ]; then
@@ -93,15 +95,22 @@ print_link() { # FILE ASSETS_COMMIT
   printf '![%s](https://github.com/%s/blob/%s/%s/%s/%s?raw=true)\n' "${1%.png}" "$REPO_GH" "$2" "$K" "$SHA7" "$1"
 }
 fail() {
+  local msg="$*" e
   if [ "$REUSE" = 1 ] && [ -n "$PUBLISHED" ] && [ "${#PUBLISHED_LIST[@]}" -gt 0 ]; then
     local f
     for f in "${PUBLISHED_LIST[@]}"; do
       print_link "$f" "$PUBLISHED"
     done
-    echo "pr-shots: $*" >&2
+    for e in "${ENTRIES[@]}"; do
+      case "$e" in skip:*) printf '%s\n' "${e#skip:}";; esac
+    done
+    echo "pr-shots: $msg" >&2
     exit 3
   fi
-  echo "pr-shots: $*" >&2
+  if [ "$LOOKUP_FAILED" = 1 ]; then
+    msg="$msg (published screenshot lookup failed)"
+  fi
+  echo "pr-shots: $msg" >&2
   exit 1
 }
 clean_reason() { # RAW
@@ -139,14 +148,25 @@ if [ "$REUSE" = 1 ]; then
   if git -C "$W" fetch -q origin "$ASSET_BRANCH" >/dev/null 2>&1; then
     PUBLISHED=$(git -C "$W" rev-parse FETCH_HEAD 2>/dev/null) || PUBLISHED=""
     if [ -n "$PUBLISHED" ]; then
-      while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        f=${line#"$K/$SHA7/"}
-        case "$f" in *.png) ;; *) continue;; esac
-        case "$f" in ''|*[!A-Za-z0-9._-]*) continue;; esac
-        PUBLISHED_LIST+=("$f")
-      done < <(git -C "$W" ls-tree --name-only "$PUBLISHED" "$K/$SHA7/" 2>/dev/null)
+      LS_OUT=""
+      LS_RC=0
+      LS_OUT=$(git -C "$W" ls-tree --name-only "$PUBLISHED" "$K/$SHA7/" 2>/dev/null) || LS_RC=$?
+      if [ "$LS_RC" != 0 ]; then
+        LOOKUP_FAILED=1
+      else
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          f=${line#"$K/$SHA7/"}
+          case "$f" in *.png) ;; *) continue;; esac
+          case "$f" in ''|*[!A-Za-z0-9._-]*) continue;; esac
+          PUBLISHED_LIST+=("$f")
+        done <<< "$LS_OUT"
+      fi
+    else
+      LOOKUP_FAILED=1
     fi
+  else
+    LOOKUP_FAILED=1
   fi
 fi
 jq -e '.targets | type=="array"' "$M" >/dev/null 2>&1 || fail "invalid manifest: $M"
@@ -155,7 +175,6 @@ THEME=$(jq -r 'if (.theme|type)=="string" then .theme else "" end' "$M" 2>/dev/n
 # A persistent theme rule (localStorage, a cookie, etc.) survives the reload on its own; running it
 # again afterwards would toggle it back. Only a DOM-only rule needs the second, post-reload run.
 THEME_PERSISTS=$(jq -r 'if .themePersists==true then "1" else "0" end' "$M" 2>/dev/null) || THEME_PERSISTS="0"
-ENTRIES=()
 
 while IFS= read -r entry; do
   [ -n "$entry" ] || continue
