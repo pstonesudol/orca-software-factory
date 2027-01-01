@@ -336,13 +336,12 @@ apply_short_miss_marks() { # FILE MARK_JSON
 # (scope keys to mark as counted on the claim).
 off_cycle_scan() {
   local key=$1 pr=$2 st=$3 f scopes_json scope_count idx scope_json scope_head scope_base scope_key prior_json sh_json
-  local latest_ids latest_head dup h hh text
+  local latest_ids dup h hh text
   local scope_hashes=() mark_json='{}'
   OFF_FOUND=0; OFF_HASHES=(); OFF_TEXTS=(); OFF_MARK_JSON='{}'
   f="$(claim_dir "$key")/state.json"
   jq -e '.reviewRounds | type=="object" and (.rounds|type)=="array" and (.rounds|length)>0 and (.findings|type)=="array"' "$f" >/dev/null 2>&1 || return 0
   latest_ids=$(jq -c '.reviewRounds.rounds[-1].ids // []' "$f" 2>/dev/null) || latest_ids='[]'
-  latest_head=$(jq -r '.reviewRounds.rounds[-1].head // "unknown"' "$f" 2>/dev/null) || latest_head=unknown
   scopes_json=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" '[(.scopes // [])[] | select(((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))]' 2>/dev/null) || return 0
   scope_count=$(printf '%s' "$scopes_json" | jq 'length' 2>/dev/null) || scope_count=0
   [ "$scope_count" -gt 0 ] || return 0

@@ -1851,7 +1851,7 @@ F="$SFT/state/claims/test-app/ENG-1/state.json"
 jq --arg f "$T/held-findings.md" '.reviewRoute="bot" | .botSentAt="2020-01-01T00:00:00Z" | .reviewApproved=false | .shortReviewPending={head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"APPROVED",findingsFile:$f,at:"2020-01-01T00:00:00Z"} | .reviewMode="full" | .reviewScopeHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .attempts=0 | del(.dispatchId, .botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-short-bot-timeout" 2>&1; rc=$?
-ok "held short review past the bot reply window falls back to the worker route once" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$T/log/recover-short-bot-timeout' && grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.attempts==1 and .reviewRoute==\"worker-fallback\"' '$F' >/dev/null"
+ok "held short review past the bot reply window falls back to the worker route once" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.attempts==1 and .reviewRoute==\"worker-fallback\"' '$F' >/dev/null"
 
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
