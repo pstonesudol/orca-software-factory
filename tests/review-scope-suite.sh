@@ -185,7 +185,7 @@ ok "missing approved object is full" "printf '%s\n' \"\$out\" | grep -q '^full '
 echo "--- fail closed patterns"
 setup_case C10
 claim_ok C10 "$BASE"
-for p in db/migration/x.sh src/migration/x.sh migrations/x.sh migrate/x.sh x_migration.sql docs/migration/notes.md .github/workflows/ci.yml notes.txt.secret key.pem secrets/prod.json config/secrets/db.yml credentials/token.sh .claude/settings.json .claude/settings.local.json opencode.json nested/opencode.jsonc .claude.json .mcp.json .cursorrules .windsurfrules; do
+for p in db/migration/x.sh src/migration/x.sh migrations/x.sh migrate/x.sh x_migration.sql docs/migration/notes.md .github/workflows/ci.yml .gitlab-ci.yml .gitlab/ci/deploy.yml nested/.gitlab-ci.yml notes.txt.secret key.pem secrets/prod.json config/secrets/db.yml credentials/token.sh .claude/settings.json .claude/settings.local.json opencode.json nested/opencode.jsonc .claude.json .mcp.json .cursorrules .windsurfrules; do
   git -C "$W" reset -q --hard "$BASE"; git -C "$W" clean -fdq
   mkdir -p "$W/$(dirname "$p")"; printf 'x\n' > "$W/$p"
   H=$(commit_all "$W" "add $p")

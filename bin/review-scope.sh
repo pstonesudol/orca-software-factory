@@ -12,9 +12,10 @@ fail_closed_path() { # LOWERCASE_PATH
   local p=$1 b=${1##*/}
   case "$p" in
     .github/*|.github) return 0;;
-    .gitlab-ci.yml) return 0;;
+    .gitlab/*|.gitlab) return 0;;
   esac
   case "$b" in
+    .gitlab-ci.yml) return 0;;
     dockerfile*|containerfile*) return 0;;
     sudoers*|*.service|*.plist|authorized_keys|known_hosts|codeowners) return 0;;
     opencode.json|opencode.jsonc|.claude.json|.mcp.json|.cursorrules|.windsurfrules) return 0;;
