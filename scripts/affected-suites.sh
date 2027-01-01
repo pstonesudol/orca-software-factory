@@ -6,8 +6,9 @@
 # stdout and a summary on stderr. Selects only; runs no suite. A wrapper suite (one with
 # a "# suite-parts:" line) is never printed; a changed or name-matched wrapper expands to
 # its parts. A changed tests/*-lib.sh selects every suite that sources it. When more than
-# 12 entries are selected, counting all selected parts of one wrapper as one entry, it
-# prints only the changed, new, wrapper-expanded, lib-sourced or name-matched suites.
+# 12 entries are selected, counting all selected parts of one wrapper as one entry and all
+# suites pulled in through one shared lib as one entry, it prints only the changed, new,
+# wrapper-expanded, lib-sourced or name-matched suites.
 # Bash 3.2 safe (macOS /bin/bash).
 set -eo pipefail
 export LC_ALL=C
@@ -173,6 +174,7 @@ append_parts() { # WRAPPER_REL OUTFILE
 #  - all parts of a changed wrapper or wrapper matched by name,
 #  - all suites that source a changed tests/*-lib.sh.
 : > "$TMP/rule12.raw"
+: > "$TMP/libgroup.raw"
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case "$f" in
@@ -203,7 +205,11 @@ while IFS= read -r f; do
   [ -n "$f" ] || continue
   case "$f" in
     tests/*-lib.sh)
-      lib_sources "${f##*/}" >> "$TMP/rule12.raw"
+      while IFS= read -r s; do
+        [ -n "$s" ] || continue
+        printf '%s\n' "$s" >> "$TMP/rule12.raw"
+        printf '%s\tlib:%s\n' "$s" "${f##*/}" >> "$TMP/libgroup.raw"
+      done < <(lib_sources "${f##*/}")
       ;;
   esac
 done < "$TMP/changed"
@@ -229,7 +235,11 @@ while IFS= read -r f; do
     if grep -Fq -e "$base" "$ROOT/$lib"; then
       hits="$(lib_sources "${lib##*/}")"
       if [ -n "$hits" ]; then
-        printf '%s\n' "$hits" >> "$TMP/rule3.raw"
+        while IFS= read -r s; do
+          [ -n "$s" ] || continue
+          printf '%s\n' "$s" >> "$TMP/rule3.raw"
+          printf '%s\tlib:%s\n' "$s" "${lib##*/}" >> "$TMP/libgroup.raw"
+        done < <(printf '%s\n' "$hits")
         found=1
       fi
     fi
@@ -242,9 +252,10 @@ while IFS= read -r f; do
   fi
 done < "$TMP/changed"
 sort -u "$TMP/rule3.raw" > "$TMP/rule3"
+sort -u "$TMP/libgroup.raw" > "$TMP/libgroup"
 sort -u "$TMP/rule12" "$TMP/rule3" > "$TMP/all"
 
-count_entries() { # FILE -> number of entries, parts of one wrapper count as one
+count_entries() { # FILE -> number of entries, one wrapper or one shared lib counts as one
   awk -F '\t' '
     FILENAME == ARGV[1] {
       n = split($2, a, " ")
@@ -253,9 +264,14 @@ count_entries() { # FILE -> number of entries, parts of one wrapper count as one
       }
       next
     }
+    FILENAME == ARGV[2] {
+      if ($1 != "" && !($1 in lib_of)) lib_of[$1] = $2
+      next
+    }
     $0 == "" { next }
     {
       if ($0 in part_wrapper) key = "w:" part_wrapper[$0]
+      else if ($0 in lib_of) key = lib_of[$0]
       else key = "s:" $0
       if (!(key in seen)) {
         seen[key] = 1
@@ -263,7 +279,7 @@ count_entries() { # FILE -> number of entries, parts of one wrapper count as one
       }
     }
     END { print count + 0 }
-  ' "$TMP/wrappers" "$1"
+  ' "$TMP/wrappers" "$TMP/libgroup" "$1"
 }
 
 total="$(wc -l < "$TMP/suites" | tr -d ' ')"

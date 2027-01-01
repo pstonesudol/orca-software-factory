@@ -3,8 +3,9 @@
 # tests/affected-suites-suite.sh [REPO_DIR]
 # Tests scripts/affected-suites.sh in temporary git repositories: changed scripts,
 # new and deleted suites, renamed scripts, uncommitted and untracked files, docs-only
-# changes, merge-base selection across commits, the 12 suite limit, unreadable bases,
-# the stderr summary and unmatched files, and that no suite is ever executed.
+# changes, merge-base selection across commits, the 12 suite limit with wrapper and
+# shared-lib grouping, unreadable bases, the stderr summary and unmatched files, and that
+# no suite is ever executed.
 set -eo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-affected-suites.XXXXXX")
@@ -398,6 +399,27 @@ printf '%s\n' tests/merge-a-suite.sh tests/merge-b-suite.sh > "$T/expected"
 ok "file named only in a lib: exit 0" '[ "$RC" = 0 ]'
 ok "file named only in a lib: suites sourcing the lib are selected" 'diff -u "$T/expected" "$OUT" >/dev/null'
 ok "file named only in a lib: the wrapper is not selected by its part list" '! grep -q "^tests/merge-suite.sh$" "$OUT"'
+
+echo "--- suites pulled in through one shared lib count as one entry toward the 12 suite limit"
+new_repo unwrapped-lib-group
+printf '#!/bin/bash\n# shared lib for bin/lib-tool.sh\n' > "$R/tests/tool-lib.sh"
+for n in 01 02 03 04 05 06 07 08 09 10; do
+  printf '#!/bin/bash\n. "$(dirname "$0")/tool-lib.sh"\n' > "$R/tests/tool-$n-suite.sh"
+done
+for n in 01 02; do
+  printf '#!/bin/bash\n# covers bin/lib-tool.sh\n' > "$R/tests/direct-$n-suite.sh"
+done
+printf '#!/bin/bash\n# plain\n' > "$R/tests/unrelated-suite.sh"
+printf '#!/bin/bash\necho one\n' > "$R/bin/lib-tool.sh"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '#!/bin/bash\necho two\n' > "$R/bin/lib-tool.sh"
+commit_all "$R" touch-lib-tool
+run_affected "$R" main
+( cd "$R" && printf '%s\n' tests/tool-*-suite.sh tests/direct-*-suite.sh | sort ) > "$T/expected"
+ok "unwrapped lib group: exit 0" '[ "$RC" = 0 ]'
+ok "unwrapped lib group: every suite pulled in through the shared lib and every direct match is printed" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "unwrapped lib group: 12 paths as 3 entries keep every text match" 'grep -q "^affected-suites: selected 12 of 13 suites, 1 left to the pull request checks, limit not used$" "$ERR"'
 
 echo "--- parts of one wrapper count as one entry toward the 12 suite limit"
 new_repo wrapper-parts-under-limit
