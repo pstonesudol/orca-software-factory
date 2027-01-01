@@ -12,8 +12,10 @@ MODE=${REVIEW_MODE:-full}
 SHORT_BASE=${REVIEW_SHORT_BASE:-}
 SHORT_VERDICT=${REVIEW_SHORT_VERDICT:-}
 FULL_VERDICT=${REVIEW_FULL_VERDICT:-}
+SHORT_MISS=${REVIEW_SHORT_MISS:-0}
 case "$SHORT_VERDICT" in ""|APPROVED|CHANGES_REQUESTED) ;; *) SHORT_VERDICT="";; esac
 case "$FULL_VERDICT" in ""|APPROVED|CHANGES_REQUESTED) ;; *) FULL_VERDICT="";; esac
+case "$SHORT_MISS" in 1|true|yes) SHORT_MISS=1;; *) SHORT_MISS=0;; esac
 if [ "$MODE" = short ]; then
   SCOPE_LINE="Review scope: Short (difference since ${SHORT_BASE:0:7} plus touched code)"
 else
@@ -33,6 +35,9 @@ BODY="$TMP/review-comment-$K-$PR.md"
   echo "Verdict: **$V**"; echo "$SCOPE_LINE"; echo "Reviewed head: \`${HEAD:0:12}\`. Code reviewer model: \`$RM\`. QA validator model: \`$QM\`."; echo
   if [ -n "$SHORT_VERDICT" ] && [ -n "$FULL_VERDICT" ]; then
     echo "Short review verdict: $SHORT_VERDICT. Full review verdict: $FULL_VERDICT."; echo
+  fi
+  if [ "$SHORT_MISS" = 1 ]; then
+    echo "Short review miss: the short review approved, but the full review requested changes over a blocking finding."; echo
   fi
   echo "### Code review findings"; echo; clean "$RF"; echo
   echo "### QA evidence"; echo; clean "$QF"; echo

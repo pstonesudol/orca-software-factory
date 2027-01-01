@@ -153,7 +153,7 @@ handle_verdict() { # KEY PR CH VERDICT REPLY FIND QA RM QM ROUTE -> exit/return 
     *)
       REVIEW_MODE=full REVIEW_SHORT_BASE='' REVIEW_SHORT_VERDICT='' REVIEW_FULL_VERDICT='' \
         "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || return 2
-      "$SF/bin/review-trial.sh" record-off-cycle "$key" "$pr" >/dev/null 2>&1 || true
+      "$SF/bin/review-trial.sh" record-off-cycle "$key" "$pr" || true
       [ "$verdict" = APPROVED ] && return 0 || return 3;;
   esac
 }

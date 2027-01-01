@@ -600,7 +600,10 @@ short_review_state_read() {
     and ((.missesTotal|type)=="number") and .missesTotal==(.missesTotal|floor) and .missesTotal>=0
     and ((.sameMisses|type)=="object")
     and ((.stopped|type)=="boolean")
-    and ((.scopes|type)=="array")' "$file" >/dev/null 2>&1; then
+    and ((.scopes|type)=="array")
+    and ((has("pendingReports")|not) or ((.pendingReports|type)=="array"
+      and all(.pendingReports[]; (type=="object")
+        and ((.key|type)=="string") and ((.kind|type)=="string") and ((.file|type)=="string"))))' "$file" >/dev/null 2>&1; then
     SHORT_REVIEW_STATE_ERROR="state file malformed"
     return 1
   fi
@@ -702,6 +705,10 @@ short_review_prune_scopes() {
   local pr=$1 st new rc locked=0
   [ -n "$pr" ] || return 0
   if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then short_review_lock || return 1; locked=1; fi
+  if [ ! -e "$SF/state/short-review.json" ]; then
+    [ "$locked" = 1 ] && short_review_unlock
+    return 0
+  fi
   if ! st=$(short_review_state_read); then [ "$locked" = 1 ] && short_review_unlock; return 1; fi
   new=$(printf '%s' "$st" | jq -c --arg pr "$pr" '
     .scopes = [ (.scopes // [])[] | select(((.pr // "")|tostring) != $pr) ]')

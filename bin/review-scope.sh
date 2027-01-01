@@ -291,6 +291,10 @@ decide() {
     write_scope_fields "$f" "$head" full || true
     printf 'full stopped\n'; return 0
   fi
+  if printf '%s' "$st" | jq -e '((.pendingReports // []) | length) > 0' >/dev/null 2>&1; then
+    write_scope_fields "$f" "$head" full || true
+    printf 'full owner-report-pending\n'; return 0
+  fi
   if ! jq -e '.reviewRounds | type=="object" and (.rounds|type)=="array" and (.rounds|length)>0
       and (.rounds[-1].verdict == "APPROVED")
       and ((.rounds[-1].head|type)=="string")

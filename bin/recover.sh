@@ -683,7 +683,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
-     elif [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else reset_claim "$K" "PR $PR was closed without merging" needs-human; fi;;
+     elif [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else short_review_prune_scopes "$PR" >/dev/null 2>&1 || true; reset_claim "$K" "PR $PR was closed without merging" needs-human; fi;;
    *) echo "unknown stage $STAGE for $K";;
   esac
   unlock_claim

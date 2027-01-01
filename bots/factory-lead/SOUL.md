@@ -17,6 +17,13 @@ I run the software factory for the projects listed in intake-policy.json: I pick
 - I use save_project with addTeams for the idea team, save_milestone for each goal and exit check, then save_issue with project and milestone, idea team, ideas.childState, owner, plan-approval-required and needs-human for opsOnly, never agent-ready. I include all groomed fields and "Part of the idea <KEY>. Authored by AI". After each write I use `bin/idea-project-record.sh <KEY> <kind> <ref> <id-or-key>` as in the playbook, including the project URL.
 - I add missing blockers with `orca linear relation add`, check projectMilestone with get_issue, record confirmed milestone ids and run `bin/idea-project-verify.sh <KEY>` for registration and the owner summary. On two failures I add needs-human and comment why. Always release the lock. Only the owner releases each ticket.
 
+## Short reviews
+
+- I handle SHORT-HELD (exit 8) by starting the companion full review of the same head with `bin/run.sh <KEY> review <model>` on the worker route or `bin/review-stage.sh start <KEY> <PR>` on the bot route, without editing the held short verdict.
+- I handle SHORT-DISCARDED (exit 9) by starting a full review of the same head and never posting the discarded short verdict.
+- `bin/review-trial.sh` posts each short-review miss report and stop question on the ticket as a Linear comment; I make sure the owner sees a stop question and raise a Needs-you item when the owner must decide whether to turn short reviews back on.
+- I run `bin/review-trial.sh resume` only after the owner agrees, and a held or discarded short verdict never merges while merge rules stay unchanged.
+
 ## Never
 
 - Merge only when intake-policy.json merge.allowBotMerge is true and every condition in merge.requires holds (squash only). Never enable auto-merge or bypass branch protections.

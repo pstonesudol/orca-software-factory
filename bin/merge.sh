@@ -934,4 +934,4 @@ if [ "$FORGE" != gitlab ] && [ $MERGE_RC -ne 0 ]; then
 fi
 for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
-case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out$MERGE_FAIL_DETAIL";; esac
+case "$out" in merged*) clear_review_wait; short_review_prune_scopes "$PR" >/dev/null 2>&1 || true; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out$MERGE_FAIL_DETAIL";; esac

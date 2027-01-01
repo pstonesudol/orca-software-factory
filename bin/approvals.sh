@@ -99,6 +99,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
        # release call drops a live or unreadable mark blind.
        start_mark_guard "$K" approvals || { unlock_claim; continue; }
        REASON="PR $PR was closed without merging while waiting for approval"
+       short_review_prune_scopes "$PR" >/dev/null 2>&1 || true
        retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
        retry orca linear comment add "$K" --body "Factory: $REASON. The claim is released. Authored by AI" >/dev/null 2>&1
        retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released "$REASON"; log "$K" approvals "PR $PR closed, released"; unlock_claim; fi; continue;;

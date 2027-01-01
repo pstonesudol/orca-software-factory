@@ -149,5 +149,9 @@ Open minor findings do not stop a short review and are listed in the short revie
 Workflows, permission changes, secrets, migrations, unclassified or unreadable files, rewritten history, a mixed fix and base merge range, or the state file being stopped or unreadable fall back to a full review.
 Both review routes carry the scope line, and a reply whose SCOPE line does not match the requested scope is rejected.
 The first `review.shortReview.trialCount` short reviews factory wide are held until a companion full review completes, then one comment and one round carry the effective verdict and both verdicts.
-A blocking finding missed by a short approval is reported to the owner, and two misses total or the same finding missed twice stop short reviews factory wide until the owner agrees and the Factory Lead runs `bin/review-trial.sh resume`.
+A short reply that returns SHORT-HELD (exit 8) means the Factory Lead starts the companion full review of the same head with `bin/run.sh <ISSUE> review <model>` on the worker route or `bin/review-stage.sh start <ISSUE> <PR>` on the bot route.
+A short reply that returns SHORT-DISCARDED (exit 9) means the Factory Lead starts a full review of the same head and never posts the discarded verdict.
+A blocking finding missed by a short approval is reported to the owner as a Linear comment on the ticket by `bin/review-trial.sh`, naming the miss in the PR comment and command output, and an undelivered report is retried and keeps short reviews full until it reaches the owner so short reviews are never used alone before the misses are reported.
+Two misses total or the same finding missed twice stop short reviews factory wide, and `bin/review-trial.sh` posts the stop question on the ticket as a Linear comment for the Factory Lead to raise with the owner.
+The Factory Lead asks the owner before running `bin/review-trial.sh resume`, which clears the stop.
 A merge still requires an APPROVED `factory-review:v1` comment for the current head and owner approval is unchanged.

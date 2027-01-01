@@ -66,4 +66,6 @@ Both routes call `bin/review-scope.sh decide <ISSUE> <PR> <HEAD>` before buildin
 A short review request reviews `git diff <approved-head>..<HEAD>` and the code it touches, and a base merge only range says it holds only a clean merge with no own changed lines and asks the reviewer to check the touched code against the new base.
 Every reviewer reply carries a `SCOPE:` line naming SHORT with the approved base, FULL, or NEEDS-FULL, and a reply whose SCOPE line is missing or mismatched is rejected.
 A short verdict in the trial is held with no comment and no round until the companion full review arrives, and one combined comment with both verdicts is posted when it does.
-A short verdict after the trial posts one comment with mode short, while a short verdict while stopped is discarded and a full review of the same head is required.
+Both review routes return SHORT-HELD (exit 8) and the Factory Lead starts the companion full review of the same head.
+A short verdict after the trial posts one comment with mode short, while a short verdict while stopped or reported NEEDS-FULL is discarded with SHORT-DISCARDED (exit 9), posts nothing and requires a full review of the same head.
+When a short review misses a blocking finding the PR comment and command output name the miss, `bin/review-trial.sh` posts the owner report on the ticket as a Linear comment, and a stop posts the owner question there for the Factory Lead to ask the owner before `bin/review-trial.sh resume`.

@@ -291,6 +291,12 @@ done
 printf '%s' '{"shortReviewsUsed":0,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}' > "$STATE"
 out=$(decide_out C16 "$H")
 ok "stopped state is full" "printf '%s\n' \"\$out\" | grep -q '^full stopped'"
+printf '%s' '{"shortReviewsUsed":0,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[],"pendingReports":[{"key":"C16","kind":"miss","file":"/tmp/report.md","pr":"5","head":"abc"}]}' > "$STATE"
+out=$(decide_out C16 "$H")
+ok "pending owner report forces a full review" "printf '%s\n' \"\$out\" | grep -q '^full owner-report-pending'"
+printf '%s' '{"shortReviewsUsed":0,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[],"pendingReports":"bad"}' > "$STATE"
+out=$(decide_out C16 "$H")
+ok "malformed pending owner reports are full stopped" "printf '%s\n' \"\$out\" | grep -q '^full stopped'"
 if [ "$(id -u)" != 0 ]; then
   printf '%s' '{"shortReviewsUsed":0,"missesTotal":0,"sameMisses":{},"stopped":false,"scopes":[]}' > "$STATE"; chmod 000 "$STATE"; cp "$STATE" "$T/state.before" 2>/dev/null || true
   out=$(decide_out C16 "$H")

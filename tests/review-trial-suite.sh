@@ -21,6 +21,7 @@ EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
+[ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
 exit 0
 EOS
 chmod +x "$T/stub/"*
@@ -98,6 +99,7 @@ pair_case() { # NAME SHORT_VERDICT SHORT_FINDINGS COMPANION_VERDICT COMPANION_FI
   : > "$STUB_LOG"
   rc=0; "$SF/bin/review-trial.sh" hold "$key" 9 "$CLAIM_HEAD" "$sv" "$sf" >/dev/null 2>&1 || rc=$?
   rc=0; out=$("$SF/bin/review-trial.sh" complete "$key" 9 "$CLAIM_HEAD" "$cv" "$cf" "$T/qa.md" reviewer qa 2>&1) || rc=$?
+  printf '%s\n' "$out" > "$T/complete-$1.out"
   local want_rc=0; [ "$exp" = APPROVED ] && want_rc=0 || want_rc=3
   ok "complete $name: effective $exp exits $want_rc" "[ $rc = $want_rc ]"
   ok "complete $name: posts exactly one comment with mode $mode" "[ \"\$(comment_count)\" = 1 ] && grep -q 'mode=$mode' '$SF/tmp/review-comment-$key-9.md'"
@@ -107,7 +109,9 @@ pair_case() { # NAME SHORT_VERDICT SHORT_FINDINGS COMPANION_VERDICT COMPANION_FI
 }
 pair_case ok1 APPROVED "$T/f-short-ok.md" APPROVED "$T/f-short-ok.md" APPROVED short
 pair_case apcr APPROVED "$T/f-short-ok.md" CHANGES_REQUESTED "$T/f-blocking.md" CHANGES_REQUESTED short
-ok "short APPROVED plus companion CHANGES_REQUESTED records a miss and writes the owner report" "[ \"\$(state_field '.missesTotal')\" = 1 ] && [ -s '$SF/tmp/P-apcr-short-review-miss.md' ] && grep -q 'companion blocking finding' '$SF/tmp/P-apcr-short-review-miss.md'"
+ok "short APPROVED plus companion CHANGES_REQUESTED records a miss and writes the owner report" "[ \"\$(state_field '.missesTotal')\" = 1 ] && [ -s '$SF/tmp/P-apcr-short-review-miss.md' ] && grep -q 'companion blocking finding' '$SF/tmp/P-apcr-short-review-miss.md' && grep -q '^Authored by AI$' '$SF/tmp/P-apcr-short-review-miss.md'"
+ok "the companion miss report is delivered to the owner as a Linear comment" "grep -q '^orca linear comment add P-apcr --body-file ' '$STUB_LOG'"
+ok "the companion miss is named in the PR comment and command output" "grep -q '^Short review miss: the short review approved' '$SF/tmp/review-comment-P-apcr-9.md' && grep -q '^MISS: short review approved' '$T/complete-apcr.out' && grep -q 'owner report delivered' '$T/complete-apcr.out'"
 pair_case crap CHANGES_REQUESTED "$T/f-short-cr.md" APPROVED "$T/f-short-ok.md" CHANGES_REQUESTED short
 ok "short CHANGES_REQUESTED plus companion APPROVED records one CHANGES_REQUESTED round" "jq -e '[.reviewRounds.rounds[]|select(.verdict==\"CHANGES_REQUESTED\")]|length==1' \"\$(cf P-crap)\" >/dev/null"
 pair_case crcr CHANGES_REQUESTED "$T/f-short-cr.md" CHANGES_REQUESTED "$T/f-blocking.md" CHANGES_REQUESTED short
@@ -179,14 +183,49 @@ ok "a full approval prunes the state scope" "[ \"\$(state_field '.scopes|length'
 set_scope_state
 write_state '{"shortReviewsUsed":1,"missesTotal":1,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
 mk_full_round OFF5 yes CHANGES_REQUESTED
-"$SF/bin/review-trial.sh" record-off-cycle OFF5 9 >/dev/null 2>&1
-ok "the second miss total stops short reviews and writes the owner stop report" "[ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.stoppedReason')\" = two-misses ] && [ -s '$SF/tmp/OFF5-short-review-stop.md' ]"
+: > "$STUB_LOG"
+out=$("$SF/bin/review-trial.sh" record-off-cycle OFF5 9 2>&1)
+ok "the second miss total stops short reviews and writes the owner stop report" "[ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.stoppedReason')\" = two-misses ] && [ -s '$SF/tmp/OFF5-short-review-stop.md' ] && grep -q '^Authored by AI$' '$SF/tmp/OFF5-short-review-stop.md'"
+ok "the stop question is delivered to the owner on the ticket and named in the output" "grep -q '^orca linear comment add OFF5 --body-file ' '$STUB_LOG' && printf '%s\\n' \"\$out\" | grep -q '^STOP: short reviews stopped factory wide (two-misses); owner question delivered' && printf '%s\\n' \"\$out\" | grep -q '^MISS: later full review'"
 set_scope_state
 mk_full_round OFF6 yes CHANGES_REQUESTED
 "$SF/bin/review-trial.sh" record-off-cycle OFF6 9 >/dev/null 2>&1
 mk_full_round OFF7 yes CHANGES_REQUESTED
 "$SF/bin/review-trial.sh" record-off-cycle OFF7 9 >/dev/null 2>&1
 ok "the same finding missed twice stops short reviews" "[ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.stoppedReason')\" = same-finding-twice ]"
+
+echo "--- a repeated still open finding in a later full review counts one miss"
+set_scope_state
+new_claim REP1 '.reviewMode="full" | del(.reviewShortBase)'
+printf 'FINDING 1 [blocking]: Repeated missed finding\n  in-short-scope: yes\n' > "$T/rep-f.md"
+"$SF/bin/findings.sh" record REP1 9 CHANGES_REQUESTED "$T/rep-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" record-off-cycle REP1 9 >/dev/null 2>&1
+"$SF/bin/findings.sh" record REP1 9 CHANGES_REQUESTED "$T/rep-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
+"$SF/bin/review-trial.sh" record-off-cycle REP1 9 >/dev/null 2>&1
+ok "the same still open finding in two full reviews of one scope counts one miss and does not stop" "[ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.stopped')\" = false ] && [ \"\$(grep -c 'orca linear comment add REP1 ' '$STUB_LOG')\" = 1 ]"
+
+echo "--- an undelivered owner report is queued and keeps reviews full"
+set_scope_state
+new_claim FAIL1 '.reviewMode="full" | del(.reviewShortBase)'
+printf 'FINDING 1 [blocking]: Undelivered finding\n' > "$T/fail-f.md"
+"$SF/bin/findings.sh" record FAIL1 9 CHANGES_REQUESTED "$T/fail-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
+: > "$STUB_LOG"
+STUB_LINEAR_FAIL=1 GH_TRY_FAST=1 "$SF/bin/review-trial.sh" record-off-cycle FAIL1 9 > "$T/fail1.out" 2>&1
+ok "a failed owner report delivery is queued and named pending in the output" "grep -q 'owner report pending' '$T/fail1.out' && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && [ \"\$(state_field '.missesTotal')\" = 1 ]"
+jq '.shortReviewsUsed=10' "$STATE" > "$T/st.tmp" && mv "$T/st.tmp" "$STATE"
+out=$(STUB_LINEAR_FAIL=1 GH_TRY_FAST=1 "$SF/bin/review-trial.sh" gate FAIL1 "$CLAIM_HEAD" 2>&1)
+ok "gate discards short reviews while an owner report is pending" "[ \"\$out\" = discard ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ]"
+out=$("$SF/bin/review-trial.sh" gate FAIL1 "$CLAIM_HEAD" 2>&1)
+ok "gate retries and delivers the pending owner report before allowing short reviews" "[ \"\$out\" = alone ] && [ \"\$(state_field '.pendingReports // [] | length')\" = 0 ] && grep -q 'orca linear comment add FAIL1 --body-file ' '$STUB_LOG'"
+
+echo "--- prune scopes removes merged or closed pull request scopes"
+write_state '{"shortReviewsUsed":3,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":9,"head":"c","approvedBase":"d","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"},{"pr":10,"head":"e","approvedBase":"f","paths":["b.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+FACTORY_SF="$SF" HOME="$HOME" bash -c '. "$1/bin/lib.sh"; short_review_prune_scopes 9' _ "$SF" >/dev/null 2>&1
+ok "prune scopes removes only the given pull request" "[ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].pr')\" = 10 ]"
+rm -f "$STATE"
+FACTORY_SF="$SF" HOME="$HOME" bash -c '. "$1/bin/lib.sh"; short_review_prune_scopes 9' _ "$SF" >/dev/null 2>&1
+ok "prune scopes does not create a missing state file" "[ ! -e '$STATE' ]"
 
 echo "--- resume refuses malformed state and clears misses while keeping the count"
 printf 'not json' > "$STATE"; cp "$STATE" "$T/resume.before"
