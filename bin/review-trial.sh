@@ -583,18 +583,23 @@ record_off_cycle_cmd() {
 }
 
 resume_cmd() {
-  local locked=0 exists=0 st new
+  local locked=0 exists=0 st new err tmp="$TMP/review-trial-resume-$$.json"
   if ! trial_lock; then
     echo "review-trial: could not take the short review state lock" >&2
     exit 1
   fi
   if [ "${SHORT_REVIEW_LOCK_HELD:-0}" != 1 ]; then locked=1; fi
   [ -e "$SF/state/short-review.json" ] && exists=1
-  if ! st=$(short_review_state_read); then
+  # Read in this shell, not through a command substitution, so SHORT_REVIEW_STATE_ERROR survives.
+  if ! short_review_state_read > "$tmp"; then
+    err=$SHORT_REVIEW_STATE_ERROR
+    rm -f "$tmp"
     [ "$locked" = 1 ] && short_review_unlock
-    echo "review-trial: refusing to resume: $SHORT_REVIEW_STATE_ERROR ($SF/state/short-review.json); fix or remove the file by hand" >&2
+    echo "review-trial: refusing to resume: $err ($SF/state/short-review.json); fix or remove the file by hand" >&2
     exit 1
   fi
+  st=$(cat "$tmp" 2>/dev/null) || st=""
+  rm -f "$tmp"
   retry_pending_reports >/dev/null 2>&1 || true
   if st=$(short_review_state_read) && printf '%s' "$st" | jq -e '((.pendingReports // []) | length) > 0' >/dev/null 2>&1; then
     [ "$locked" = 1 ] && short_review_unlock
