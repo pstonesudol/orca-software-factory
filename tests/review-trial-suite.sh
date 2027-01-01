@@ -14,7 +14,16 @@ echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "pr view "*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
-  "pr comment"*) exit 0;;
+  "pr comment"*)
+    if [ -n "${STUB_COMMENT_LOCK_LOG:-}" ]; then
+      if [ -d "$HOME/.orca/software-factory/state/short-review.lock" ]; then
+        echo held >> "$STUB_COMMENT_LOCK_LOG"
+      else
+        echo free >> "$STUB_COMMENT_LOCK_LOG"
+      fi
+    fi
+    if [ -n "${STUB_COMMENT_SLEEP:-}" ]; then sleep "$STUB_COMMENT_SLEEP"; fi
+    exit 0;;
 esac
 exit 0
 EOS
@@ -141,6 +150,29 @@ DUP_M2=$(grep -c 'Duplicate finding text' "$BODY_M2" || true)
 ok "complete deduplicates the same finding with a different number and severity prefix" "[ $rc = 0 ] && [ '$DUP_M2' = 1 ] && grep -qxF 'FINDING 1 [blocking]: Duplicate finding text' '$BODY_M2'"
 ok "complete adds a short-only finding to the companion findings" "grep -qxF 'FINDING 3 [blocking]: Short only finding' '$BODY_M2'"
 
+
+echo "--- complete releases the state lock while posting and records concurrent misses"
+reset_state
+new_claim LOCKC1
+: > "$STUB_LOG"; : > "$T/comment-lock.log"
+rc=0; STUB_COMMENT_LOCK_LOG="$T/comment-lock.log" "$SF/bin/review-trial.sh" complete LOCKC1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+ok "complete does not hold the short review state lock while posting the PR comment" "[ $rc = 0 ] && [ \"\$(cat '$T/comment-lock.log')\" = free ]"
+
+reset_state
+new_claim CONC1
+new_claim CONC2
+"$SF/bin/review-trial.sh" hold CONC1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+"$SF/bin/review-trial.sh" hold CONC2 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+printf 'FINDING 1 [blocking]: Concurrent miss one\n' > "$T/f-conc1.md"
+printf 'FINDING 1 [blocking]: Concurrent miss two\n' > "$T/f-conc2.md"
+: > "$STUB_LOG"
+( STUB_COMMENT_SLEEP=1.5 "$SF/bin/review-trial.sh" complete CONC1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-conc1.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || true ) &
+BG_CONC=$!
+sleep 0.3
+rc=0; "$SF/bin/review-trial.sh" complete CONC2 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-conc2.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+wait "$BG_CONC" 2>/dev/null || true
+ok "a miss from a second complete during a slow post is recorded and stops short reviews" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 2 ] && [ \"\$(state_field '.stopped')\" = true ]"
+
 echo "--- complete while stopped posts full, does not count and records no scope"
 reset_state
 write_state '{"shortReviewsUsed":5,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}'
@@ -218,6 +250,17 @@ mk_full_round OFF6 yes CHANGES_REQUESTED
 mk_full_round OFF7 yes CHANGES_REQUESTED
 "$SF/bin/review-trial.sh" record-off-cycle OFF7 9 >/dev/null 2>&1
 ok "the same finding missed twice stops short reviews" "[ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.stoppedReason')\" = same-finding-twice ]"
+
+echo "--- complete runs the earlier-scope miss check on a companion full review"
+reset_state
+write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["old.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+new_claim EARLY1
+"$SF/bin/review-trial.sh" hold EARLY1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-short-cr.md" >/dev/null 2>&1 || true
+printf 'FINDING 1 [blocking]: Earlier short scope blocker\n  in-short-scope: yes\n' > "$T/f-earlier.md"
+: > "$STUB_LOG"
+rc=0; "$SF/bin/review-trial.sh" complete EARLY1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-earlier.md" "$T/qa.md" reviewer qa > "$T/complete-early.out" 2>&1 || rc=$?
+ok "a companion full review finding a blocker in an earlier short scope records one miss" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.stopped')\" = false ] && grep -qi 'Earlier short scope blocker' '$SF/tmp/EARLY1-short-review-miss.md'"
+ok "the earlier-scope companion miss is reported to the owner and named in the output" "grep -q '^orca linear comment add EARLY1 --body-file ' '$STUB_LOG' && grep -q '^MISS: later full review' '$T/complete-early.out' && grep -q '^MISS:' '$T/complete-early.out'"
 
 echo "--- a repeated still open finding in a later full review counts one miss"
 set_scope_state
