@@ -156,10 +156,10 @@ case $S in
     R_PR=$(claim_pr_number "$R_CF" 2>/dev/null || true)
     R_HAS_SCOPE=0
     if [ -n "$R_PR" ]; then
-      if [ -f "$R_CF" ] && jq -e --arg pr "$R_PR" '(.reviewRounds.shortScopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' "$R_CF" >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+      if [ -f "$R_CF" ] && jq -e --arg repo "$REPO_GH" --arg pr "$R_PR" '(.reviewRounds.shortScopes // []) | any(.[]; ((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))' "$R_CF" >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
       if [ "$R_HAS_SCOPE" = 0 ]; then
         R_ST=$(short_review_state_read 2>/dev/null || true)
-        if [ -n "$R_ST" ] && printf '%s' "$R_ST" | jq -e --arg pr "$R_PR" '(.scopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+        if [ -n "$R_ST" ] && printf '%s' "$R_ST" | jq -e --arg repo "$REPO_GH" --arg pr "$R_PR" '(.scopes // []) | any(.[]; ((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))' >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
       fi
     fi
     if [ "$R_HAS_SCOPE" = 1 ]; then

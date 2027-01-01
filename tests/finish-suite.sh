@@ -729,7 +729,7 @@ run_finish STUB_FACTS_RAW='{"url":"https://github.com/acme/test-app/pull/5","mer
 ok "one invalid count makes both counts null while keeping usable url and mergedAt" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -se 'map(select(.event==\"merged\")) | length==1 and .[0].url==\"https://github.com/acme/test-app/pull/5\" and .[0].mergedAt==\"2026-01-01T00:10:00Z\" and .[0].additions==null and .[0].deletions==null' '$SF/logs/factory.jsonl' >/dev/null"
 
 echo "--- DEV-866: finish prunes short review scopes for the merged pull request"
-printf '%s\n' '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":5,"head":"a","approvedBase":"b","paths":["a.sh"],"at":"x"},{"pr":6,"head":"c","approvedBase":"d","paths":["b.sh"],"at":"x"}]}' > "$SF/state/short-review.json"
+printf '%s\n' '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":5,"head":"a","approvedBase":"b","paths":["a.sh"],"at":"x"},{"repo":"acme/test-app","pr":6,"head":"c","approvedBase":"d","paths":["b.sh"],"at":"x"}]}' > "$SF/state/short-review.json"
 run_finish STUB_FACTS_FAIL=1; rc=$?
 ok "finish prunes the merged pull request scope and keeps other scopes" "[ $rc = 0 ] && [ \"\$(jq -r '.scopes|length' '$SF/state/short-review.json')\" = 1 ] && [ \"\$(jq -r '.scopes[0].pr' '$SF/state/short-review.json')\" = 6 ]"
 rm -f "$SF/state/short-review.json"

@@ -1007,7 +1007,7 @@ printf 'FINDING 1 [blocking]: Scope finding\n  in-short-scope: yes\n' > "$T/r60.
 rc=0; out=$(REVIEW_MODE=short REVIEW_SHORT_BASE="$BASE60" REVIEW_SHORT_VERDICT=APPROVED REVIEW_FULL_VERDICT=APPROVED "$SF/bin/findings.sh" record ENG-60 160 APPROVED "$T/r60.md" "$HEAD60" 2>&1) || rc=$?
 ok "record scope metadata: exits 0 and stores mode, approvedBase, shortVerdict and fullVerdict" "[ $rc = 0 ] && jq -e --arg b '$BASE60' '.reviewRounds.rounds[-1] | .mode==\"short\" and .approvedBase==\$b and .shortVerdict==\"APPROVED\" and .fullVerdict==\"APPROVED\"' '$SF/state/claims/test-app/ENG-60/state.json' >/dev/null"
 ok "record scope metadata: stores inShortScope true from the reply line" "jq -e '.reviewRounds.findings[0].inShortScope==true and (.reviewRounds.findings[0].text|test(\"in-short-scope\")|not)' '$SF/state/claims/test-app/ENG-60/state.json' >/dev/null"
-ok "shortScopes captures the approved range and its code paths" "jq -e --arg h '$HEAD60' --arg b '$BASE60' '.reviewRounds.shortScopes[-1] | .head==\$h and .approvedBase==\$b and .paths==[\"a.sh\"]' '$SF/state/claims/test-app/ENG-60/state.json' >/dev/null"
+ok "shortScopes captures the approved range, repository and its code paths" "jq -e --arg h '$HEAD60' --arg b '$BASE60' '.reviewRounds.shortScopes[-1] | .repo==\"acme/test-app\" and .head==\$h and .approvedBase==\$b and .paths==[\"a.sh\"]' '$SF/state/claims/test-app/ENG-60/state.json' >/dev/null"
 claim ENG-61 review
 printf 'FINDING 1 [blocking]: Out of scope finding\n  in-short-scope: no\n' > "$T/r61.md"
 "$SF/bin/findings.sh" record ENG-61 161 CHANGES_REQUESTED "$T/r61.md" aaaa161 >/dev/null 2>&1

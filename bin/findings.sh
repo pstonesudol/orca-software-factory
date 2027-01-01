@@ -278,7 +278,7 @@ case "$CMD" in
       log "$K" review "WARNING: CHANGES_REQUESTED recorded 0 findings"
     fi
   fi
-  jq --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
+  jq --arg repo "$REPO_GH" --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
      --arg mode "$MODE" --arg approvedBase "$APPROVED_BASE" \
      --arg shortVerdict "$SHORT_VERDICT" --arg fullVerdict "$FULL_VERDICT" \
      --argjson scopePaths "$SCOPE_PATHS_JSON" \
@@ -370,11 +370,11 @@ case "$CMD" in
             findings: $res.findings, rounds: $rounds,
             shortScopes: (
               if $mode == "short" and $verdict == "APPROVED" and $approvedBase != "" and $head != "" then
-                ((($rr.shortScopes // []) | map(select((((.pr // "")|tostring) != $pr) or (.head // "") != $head or (.approvedBase // "") != $approvedBase)))
-                 + [{pr: ($pr | if test("^[0-9]+$") then tonumber else . end), head: $head,
+                ((($rr.shortScopes // []) | map(select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr) or (.head // "") != $head or (.approvedBase // "") != $approvedBase)))
+                 + [{repo: $repo, pr: ($pr | if test("^[0-9]+$") then tonumber else . end), head: $head,
                      approvedBase: $approvedBase, paths: $scopePaths, at: $now}])
               elif $mode == "full" and $verdict == "APPROVED" then
-                [ ($rr.shortScopes // [])[] | select(((.pr // "")|tostring) != $pr) ]
+                [ ($rr.shortScopes // [])[] | select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr)) ]
               else ($rr.shortScopes // [])
               end)}) |
     if $verdict == "CHANGES_REQUESTED" and .ownerQuestionAt == null then

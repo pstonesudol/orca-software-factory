@@ -144,10 +144,10 @@ reset_state
 new_claim CNT1
 "$SF/bin/review-trial.sh" count CNT1 9 "$CLAIM_HEAD" >/dev/null 2>&1
 new_claim CNT2
-jq '.reviewApproved=true | .reviewRounds.shortScopes=[{pr:9,head:$h,approvedBase:$b,paths:["a.sh"],at:"2026-01-01T00:00:00Z"}]' --arg h "$CLAIM_HEAD" --arg b "$CLAIM_BASE" "$(cf CNT2)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf CNT2)"
+jq '.reviewApproved=true | .reviewRounds.shortScopes=[{repo:"acme/test-app",pr:9,head:$h,approvedBase:$b,paths:["a.sh"],at:"2026-01-01T00:00:00Z"}]' --arg h "$CLAIM_HEAD" --arg b "$CLAIM_BASE" "$(cf CNT2)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf CNT2)"
 "$SF/bin/review-trial.sh" count CNT2 9 "$CLAIM_HEAD" >/dev/null 2>&1
 ok "count increments across two claims and keeps one global count" "[ \"\$(state_field '.shortReviewsUsed')\" = 2 ]"
-ok "count records the approved scope in the state file" "[ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].paths|join(\",\")')\" = 'a.sh' ]"
+ok "count records the approved scope in the state file" "[ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].paths|join(\",\")')\" = 'a.sh' ] && [ \"\$(state_field '.scopes[0].repo')\" = 'acme/test-app' ]"
 
 echo "--- record-off-cycle counts misses from later full reviews and prunes on approval"
 mk_full_round() { # KEY IN_SCOPE_LINE|NONE VERDICT
@@ -160,7 +160,7 @@ mk_full_round() { # KEY IN_SCOPE_LINE|NONE VERDICT
   fi
   "$SF/bin/findings.sh" record "$key" 9 "$verdict" "$f" "$CLAIM_HEAD" >/dev/null 2>&1
 }
-set_scope_state() { write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'; }
+set_scope_state() { write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'; }
 set_scope_state
 mk_full_round OFF1 yes CHANGES_REQUESTED
 "$SF/bin/review-trial.sh" record-off-cycle OFF1 9 >/dev/null 2>&1
@@ -181,7 +181,7 @@ printf 'No findings.\n' > "$T/off-OK.md"
 ok "a full approval prunes the state scope" "[ \"\$(state_field '.scopes|length')\" = 0 ]"
 
 set_scope_state
-write_state '{"shortReviewsUsed":1,"missesTotal":1,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+write_state '{"shortReviewsUsed":1,"missesTotal":1,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
 mk_full_round OFF5 yes CHANGES_REQUESTED
 : > "$STUB_LOG"
 out=$("$SF/bin/review-trial.sh" record-off-cycle OFF5 9 2>&1)
@@ -220,9 +220,15 @@ out=$("$SF/bin/review-trial.sh" gate FAIL1 "$CLAIM_HEAD" 2>&1)
 ok "gate retries and delivers the pending owner report before allowing short reviews" "[ \"\$out\" = alone ] && [ \"\$(state_field '.pendingReports // [] | length')\" = 0 ] && grep -q 'orca linear comment add FAIL1 --body-file ' '$STUB_LOG'"
 
 echo "--- prune scopes removes merged or closed pull request scopes"
-write_state '{"shortReviewsUsed":3,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":9,"head":"c","approvedBase":"d","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"},{"pr":10,"head":"e","approvedBase":"f","paths":["b.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+write_state '{"shortReviewsUsed":3,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"c","approvedBase":"d","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"},{"repo":"acme/test-app","pr":10,"head":"e","approvedBase":"f","paths":["b.sh"],"at":"2026-01-01T00:00:00Z"}]}'
 FACTORY_SF="$SF" HOME="$HOME" bash -c '. "$1/bin/lib.sh"; short_review_prune_scopes 9' _ "$SF" >/dev/null 2>&1
 ok "prune scopes removes only the given pull request" "[ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].pr')\" = 10 ]"
+write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"a","approvedBase":"b","paths":["a.sh"],"at":"x"},{"repo":"acme/other","pr":9,"head":"c","approvedBase":"d","paths":["b.sh"],"at":"x"}]}'
+FACTORY_SF="$SF" HOME="$HOME" bash -c '. "$1/bin/lib.sh"; short_review_prune_scopes 9' _ "$SF" >/dev/null 2>&1
+ok "prune scopes leaves the same pull request number in another repository" "[ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].repo')\" = 'acme/other' ]"
+write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"a","approvedBase":"b","paths":["a.sh"],"at":"x"},{"repo":"acme/other","pr":9,"head":"c","approvedBase":"d","paths":["b.sh"],"at":"x"}]}'
+FACTORY_SF="$SF" HOME="$HOME" FACTORY_REPO_GH=acme/test-app bash -c '. "$1/bin/lib.sh"; short_review_prune_scopes 9' _ "$SF" >/dev/null 2>&1
+ok "prune scopes removes only the matching repository and pull request" "[ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].repo')\" = 'acme/other' ]"
 rm -f "$STATE"
 FACTORY_SF="$SF" HOME="$HOME" bash -c '. "$1/bin/lib.sh"; short_review_prune_scopes 9' _ "$SF" >/dev/null 2>&1
 ok "prune scopes does not create a missing state file" "[ ! -e '$STATE' ]"
@@ -232,7 +238,7 @@ printf 'not json' > "$STATE"; cp "$STATE" "$T/resume.before"
 rc=0; out=$("$SF/bin/review-trial.sh" resume 2>&1) || rc=$?
 : "$out"
 ok "resume refuses a malformed state file, prints the problem and leaves the file unchanged" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'refusing to resume' && cmp -s '$STATE' '$T/resume.before'"
-write_state '{"shortReviewsUsed":7,"missesTotal":2,"sameMisses":{"abc":2},"stopped":true,"stoppedReason":"same-finding-twice","stoppedAt":"2026-01-01T00:00:00Z","scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+write_state '{"shortReviewsUsed":7,"missesTotal":2,"sameMisses":{"abc":2},"stopped":true,"stoppedReason":"same-finding-twice","stoppedAt":"2026-01-01T00:00:00Z","scopes":[{"repo":"acme/test-app","pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
 rc=0; "$SF/bin/review-trial.sh" resume >/dev/null 2>&1 || rc=$?
 ok "resume clears stopped, reason, misses and sameMisses while keeping count and scopes" "[ $rc = 0 ] && jq -e '.stopped==false and .stoppedReason==null and .stoppedAt==null and .missesTotal==0 and .sameMisses=={} and .shortReviewsUsed==7 and (.scopes|length)==1' '$STATE' >/dev/null"
 

@@ -261,10 +261,10 @@ case $CMD in
     R_DIFF_LINE="Review the diff against origin/$BASE_BRANCH for this head only ($DIFFCMD, or git diff origin/$BASE_BRANCH...$HEAD)."
     R_EXTRA=""
     R_HAS_SCOPE=0
-    if jq -e --arg pr "$PR" '(.reviewRounds.shortScopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' "$F" >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+    if jq -e --arg repo "$REPO_GH" --arg pr "$PR" '(.reviewRounds.shortScopes // []) | any(.[]; ((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))' "$F" >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
     if [ "$R_HAS_SCOPE" = 0 ]; then
       R_ST=$(short_review_state_read 2>/dev/null || true)
-      if [ -n "$R_ST" ] && printf '%s' "$R_ST" | jq -e --arg pr "$PR" '(.scopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+      if [ -n "$R_ST" ] && printf '%s' "$R_ST" | jq -e --arg repo "$REPO_GH" --arg pr "$PR" '(.scopes // []) | any(.[]; ((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))' >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
     fi
     if [ "$R_HAS_SCOPE" = 1 ]; then
       R_EXTRA="This pull request has an earlier short review scope that approved a change. Under each blocking finding, add a continuation line indented by two spaces in exactly this shape: in-short-scope: yes|no, saying whether the finding is in the code that short review scope approved."

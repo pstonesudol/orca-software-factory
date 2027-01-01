@@ -684,25 +684,26 @@ short_review_stopped() {
   if ! st=$(short_review_state_read 2>/dev/null); then return 0; fi
   printf '%s' "$st" | jq -e '.stopped == true' >/dev/null 2>&1
 }
-# short_review_record_scope PR HEAD APPROVED_BASE PATHS_JSON: append a scope the short review
-# approved to the state file (the caller holds the lock when it already has one).
+# short_review_record_scope PR HEAD APPROVED_BASE PATHS_JSON [REPO]: append a scope the short review
+# approved to the state file (the caller holds the lock when it already has one). A scope is keyed
+# by repository and pull request so the same pull request number in another repository never collides.
 short_review_record_scope() {
-  local pr=$1 head=$2 base=$3 paths_json=${4:-[]} st new entry rc locked=0 now
+  local pr=$1 head=$2 base=$3 paths_json=${4:-[]} repo=${5:-${REPO_GH:-}} st new entry rc locked=0 now
   [ -n "$pr" ] && [ -n "$head" ] && [ -n "$base" ] || return 1
   if ! printf '%s' "$paths_json" | jq -e 'type=="array"' >/dev/null 2>&1; then paths_json='[]'; fi
   if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then short_review_lock || return 1; locked=1; fi
   if ! st=$(short_review_state_read); then [ "$locked" = 1 ] && short_review_unlock; return 1; fi
   now=$(date -u +%FT%TZ)
-  entry=$(jq -nc --arg pr "$pr" --arg head "$head" --arg base "$base" --argjson paths "$paths_json" --arg at "$now" \
-    '{pr:($pr|tonumber? // $pr),head:$head,approvedBase:$base,paths:$paths,at:$at}')
-  new=$(printf '%s' "$st" | jq -c --argjson e "$entry" --arg pr "$pr" '
-    .scopes = (((.scopes // []) | map(select((((.pr // "")|tostring) != $pr) or (.head // "") != $e.head or (.approvedBase // "") != $e.approvedBase))) + [$e])')
+  entry=$(jq -nc --arg repo "$repo" --arg pr "$pr" --arg head "$head" --arg base "$base" --argjson paths "$paths_json" --arg at "$now" \
+    '{repo:$repo,pr:($pr|tonumber? // $pr),head:$head,approvedBase:$base,paths:$paths,at:$at}')
+  new=$(printf '%s' "$st" | jq -c --argjson e "$entry" --arg repo "$repo" --arg pr "$pr" '
+    .scopes = (((.scopes // []) | map(select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr) or (.head // "") != $e.head or (.approvedBase // "") != $e.approvedBase))) + [$e])')
   if short_review_state_write "$new"; then rc=0; else rc=1; fi
   [ "$locked" = 1 ] && short_review_unlock
   return "$rc"
 }
-short_review_prune_scopes() {
-  local pr=$1 st new rc locked=0
+short_review_prune_scopes() { # PR [REPO]
+  local pr=$1 repo=${2:-${REPO_GH:-}} st new rc locked=0
   [ -n "$pr" ] || return 0
   if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then short_review_lock || return 1; locked=1; fi
   if [ ! -e "$SF/state/short-review.json" ]; then
@@ -710,8 +711,8 @@ short_review_prune_scopes() {
     return 0
   fi
   if ! st=$(short_review_state_read); then [ "$locked" = 1 ] && short_review_unlock; return 1; fi
-  new=$(printf '%s' "$st" | jq -c --arg pr "$pr" '
-    .scopes = [ (.scopes // [])[] | select(((.pr // "")|tostring) != $pr) ]')
+  new=$(printf '%s' "$st" | jq -c --arg repo "$repo" --arg pr "$pr" '
+    .scopes = [ (.scopes // [])[] | select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr)) ]')
   if short_review_state_write "$new"; then rc=0; else rc=1; fi
   [ "$locked" = 1 ] && short_review_unlock
   return "$rc"

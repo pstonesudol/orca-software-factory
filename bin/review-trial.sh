@@ -128,7 +128,7 @@ write_stop_report() { # KEY
     echo "Same-finding miss counts:"
     printf '%s' "$st" | jq -r '(.sameMisses // {}) | to_entries[] | "- \(.key): \(.value)"'
     echo "Unpruned short-review scopes:"
-    printf '%s' "$st" | jq -r '(.scopes // [])[] | "- PR #\(.pr) head \(.head // "unknown") approved base \(.approvedBase // "unknown") paths \(.paths // [] | join(", "))"'
+    printf '%s' "$st" | jq -r '(.scopes // [])[] | "- \(.repo // "unknown repo") PR #\(.pr) head \(.head // "unknown") approved base \(.approvedBase // "unknown") paths \(.paths // [] | join(", "))"'
     echo
     echo "Only full reviews run until the owner agrees to turn short reviews back on with bin/review-trial.sh resume $key."
     echo "Authored by AI"
@@ -205,8 +205,8 @@ claim_scope_paths_json() { # KEY PR HEAD BASE
   f="$(claim_dir "$key")/state.json"
   paths=""
   if [ -f "$f" ]; then
-    paths=$(jq -c --arg pr "$pr" --arg head "$head" --arg base "$base" '
-      [ (.reviewRounds.shortScopes // [])[] | select(((.pr // "")|tostring) == $pr and (.head // "") == $head and (.approvedBase // "") == $base) ] | last | .paths // []' "$f" 2>/dev/null) || paths=""
+    paths=$(jq -c --arg repo "$REPO_GH" --arg pr "$pr" --arg head "$head" --arg base "$base" '
+      [ (.reviewRounds.shortScopes // [])[] | select((.repo // "") == $repo and ((.pr // "")|tostring) == $pr and (.head // "") == $head and (.approvedBase // "") == $base) ] | last | .paths // []' "$f" 2>/dev/null) || paths=""
   fi
   if [ -z "$paths" ] || ! printf '%s' "$paths" | jq -e 'type=="array"' >/dev/null 2>&1; then
     paths="[]"
@@ -390,11 +390,11 @@ complete_cmd() {
     if st=$(short_review_state_read); then
       now=$(date -u +%FT%TZ)
       paths_json=$(claim_scope_paths_json "$key" "$pr" "$head" "$short_base")
-      new=$(printf '%s' "$st" | jq -c --arg eff "$effective" --arg pr "$pr" --arg head "$head" --arg base "$short_base" --arg now "$now" --argjson paths "$paths_json" '
+      new=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg eff "$effective" --arg pr "$pr" --arg head "$head" --arg base "$short_base" --arg now "$now" --argjson paths "$paths_json" '
         .shortReviewsUsed = ((.shortReviewsUsed // 0) + 1)
         | (if $eff == "APPROVED" then
-             .scopes = (((.scopes // []) | map(select((((.pr // "")|tostring) != $pr) or (.head // "") != $head or (.approvedBase // "") != $base)))
-               + [{pr:($pr|tonumber? // $pr), head:$head, approvedBase:$base, paths:$paths, at:$now}])
+             .scopes = (((.scopes // []) | map(select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr) or (.head // "") != $head or (.approvedBase // "") != $base)))
+               + [{repo:$repo, pr:($pr|tonumber? // $pr), head:$head, approvedBase:$base, paths:$paths, at:$now}])
            else . end)') || new=""
       if [ -n "$new" ]; then short_review_state_write "$new" || true; fi
       if [ "$was_stopped" = 0 ] && printf '%s' "$new" | jq -e '.stopped == true' >/dev/null 2>&1; then
@@ -429,11 +429,11 @@ count_cmd() {
   if [ -n "$base" ] && [ -f "$f" ] && jq -e '.reviewApproved == true' "$f" >/dev/null 2>&1; then
     paths_json=$(claim_scope_paths_json "$key" "$pr" "$head" "$base")
   fi
-  new=$(printf '%s' "$st" | jq -c --arg pr "$pr" --arg head "$head" --arg base "$base" --arg now "$now" --argjson paths "$paths_json" --argjson approved "$([ -f "$f" ] && jq -r 'if .reviewApproved == true then 1 else 0 end' "$f" 2>/dev/null || echo 0)" '
+  new=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" --arg head "$head" --arg base "$base" --arg now "$now" --argjson paths "$paths_json" --argjson approved "$([ -f "$f" ] && jq -r 'if .reviewApproved == true then 1 else 0 end' "$f" 2>/dev/null || echo 0)" '
     .shortReviewsUsed = ((.shortReviewsUsed // 0) + 1)
     | (if ($approved == 1) and $base != "" and $head != "" then
-         .scopes = (((.scopes // []) | map(select((((.pr // "")|tostring) != $pr) or (.head // "") != $head or (.approvedBase // "") != $base)))
-           + [{pr:($pr|tonumber? // $pr), head:$head, approvedBase:$base, paths:$paths, at:$now}])
+         .scopes = (((.scopes // []) | map(select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr) or (.head // "") != $head or (.approvedBase // "") != $base)))
+           + [{repo:$repo, pr:($pr|tonumber? // $pr), head:$head, approvedBase:$base, paths:$paths, at:$now}])
        else . end)') || new=""
   if [ -z "$new" ] || ! short_review_state_write "$new"; then
     [ "$locked" = 1 ] && short_review_unlock
@@ -458,7 +458,7 @@ record_off_cycle_cmd() {
     [ "$locked" = 1 ] && short_review_unlock
     exit 0
   fi
-  scope_json=$(printf '%s' "$st" | jq -c --arg pr "$pr" '[(.scopes // [])[] | select(((.pr // "")|tostring) == $pr)] | last // empty' 2>/dev/null) || scope_json=""
+  scope_json=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" '[(.scopes // [])[] | select(((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))] | last // empty' 2>/dev/null) || scope_json=""
   if [ -z "$scope_json" ] || [ "$scope_json" = "null" ]; then
     [ "$locked" = 1 ] && short_review_unlock
     exit 0
@@ -473,7 +473,7 @@ record_off_cycle_cmd() {
   latest_head=$(jq -r '.reviewRounds.rounds[-1].head // "unknown"' "$f" 2>/dev/null) || latest_head=unknown
   scope_head=$(printf '%s' "$scope_json" | jq -r '.head // ""' 2>/dev/null) || scope_head=""
   scope_base=$(printf '%s' "$scope_json" | jq -r '.approvedBase // ""' 2>/dev/null) || scope_base=""
-  scope_key="${scope_head}|${scope_base}"
+  scope_key="${REPO_GH}|${scope_head}|${scope_base}"
   prior_json=$(jq -c --arg sk "$scope_key" '(.reviewRounds.shortMissCounted // {})[$sk] // []' "$f" 2>/dev/null) || prior_json='[]'
   while IFS= read -r text; do
     [ -n "$text" ] || continue
@@ -514,8 +514,8 @@ record_off_cycle_cmd() {
       notify_stop_report "$key" "$pr" "$latest_head"
     fi
   elif [ "$effective" = APPROVED ]; then
-    new=$(printf '%s' "$st" | jq -c --arg pr "$pr" '
-      .scopes = [ (.scopes // [])[] | select(((.pr // "")|tostring) != $pr) ]')
+    new=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" '
+      .scopes = [ (.scopes // [])[] | select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr)) ]')
     if [ -n "$new" ]; then short_review_state_write "$new" || true; fi
     jq 'if (.reviewRounds|type)=="object" then del(.reviewRounds.shortMissCounted) else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || true
   fi
