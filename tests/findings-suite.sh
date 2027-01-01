@@ -334,6 +334,7 @@ cat > "$T/worker-reply1.md" <<'EOF'
 REVIEW: CHANGES REQUESTED
 HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 MODEL: worker-reviewer
+SCOPE: FULL
 FINDING 1 [blocking]: Worker route finding one
 FINDING 2 [non-blocking]: Worker route finding two
 EOF
@@ -354,6 +355,7 @@ cat > "$T/worker-reply2.md" <<'EOF'
 REVIEW: CHANGES REQUESTED
 HEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 MODEL: worker-reviewer
+SCOPE: FULL
 FINDING 1 [blocking]: Worker route finding one
 FINDING 3 [blocking]: Worker route finding three
 EOF
@@ -364,6 +366,7 @@ cat > "$T/worker-reply3.md" <<'EOF'
 REVIEW: CHANGES REQUESTED
 HEAD: cccccccccccccccccccccccccccccccccccccccc
 MODEL: worker-reviewer
+SCOPE: FULL
 FINDING 3 [blocking]: Worker route finding three
 EOF
 rc=0; out=$(STUB_GH_HEAD=cccccccccccccccccccccccccccccccccccccccc "$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply3.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
@@ -380,6 +383,7 @@ cat > "$T/worker-reply-other.md" <<'EOF'
 REVIEW: APPROVED
 HEAD: 9999999999999999999999999999999999999999
 MODEL: worker-reviewer
+SCOPE: FULL
 No findings.
 EOF
 : > "$STUB_LOG"
@@ -527,6 +531,7 @@ cat > "$T/worker-reply17.md" <<'EOF'
 REVIEW: CHANGES REQUESTED
 HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 MODEL: worker-reviewer
+SCOPE: FULL
 FINDING 1 [blocking]: Same head review finding
 EOF
 rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-17 97 "$T/worker-reply17.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
@@ -610,6 +615,7 @@ cat > "$T/file-lines-record.md" <<'EOF'
 REVIEW: CHANGES_REQUESTED
 HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 MODEL: worker-reviewer
+SCOPE: FULL
 FILE a.sh: reviewed
 FILE notes.txt: skipped - generated lock file
 FINDING 1 [blocking]: First real finding
@@ -625,7 +631,7 @@ ok "FILE lines record: a FILE line does not join the previous finding text" "jq 
 claim ENG-31 review
 W31=$(prep_findings_wt ENG-31); H31=$(git -C "$W31" rev-parse HEAD)
 "$SF/bin/review-rules.sh" list ENG-31 "$H31" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nFILE a.sh: reviewed\nNo findings.\n' "$H31" > "$T/worker-reply-incomplete.md"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nSCOPE: FULL\nFILE a.sh: reviewed\nNo findings.\n' "$H31" > "$T/worker-reply-incomplete.md"
 : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$SF/tmp/ENG-31-filecheck.md"
 rc=0; out=$(STUB_GH_HEAD="$H31" "$SF/bin/review-stage.sh" worker-finish ENG-31 96 "$T/worker-reply-incomplete.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
 ok "worker-finish incomplete reply: exits 7, posts nothing and records no round" "[ $rc = 7 ] && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e '(.reviewRounds // null)==null and (.reviewPostedHead // null)==null' '$SF/state/claims/test-app/ENG-31/state.json' >/dev/null"
@@ -648,6 +654,7 @@ cat > "$T/worker-reply-complete-files.md" <<EOF
 REVIEW: CHANGES REQUESTED
 HEAD: $H32
 MODEL: worker-reviewer
+SCOPE: FULL
 FILE a.sh: reviewed
 FILE notes.txt: skipped - generated lock file
 FINDING 1 [blocking]: Real finding after the file list
@@ -663,7 +670,7 @@ ok "worker-finish complete FILE list: records one finding and no fileCheckSentWo
 claim ENG-33 review
 W33=$(prep_findings_wt ENG-33); H33=$(git -C "$W33" rev-parse HEAD)
 "$SF/bin/review-rules.sh" list ENG-33 "$H33" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nFILE a.sh: skipped - \nFILE ghost.sh: reviewed\nNo findings.\n' "$H33" > "$T/worker-reply-noreason-extra.md"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nSCOPE: FULL\nFILE a.sh: skipped - \nFILE ghost.sh: reviewed\nNo findings.\n' "$H33" > "$T/worker-reply-noreason-extra.md"
 : > "$STUB_LOG"; rm -f "$SF/tmp/ENG-33-filecheck.md"
 rc=0; out=$(STUB_GH_HEAD="$H33" "$SF/bin/review-stage.sh" worker-finish ENG-33 99 "$T/worker-reply-noreason-extra.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
 ok "worker-finish no-reason and extra reply: exits 7 and posts nothing" "[ $rc = 7 ] && ! grep -q '^gh pr comment ' '$STUB_LOG'"
@@ -677,7 +684,7 @@ claim ENG-34 review
 W34=$(prep_findings_wt ENG-34); H34=$(git -C "$W34" rev-parse HEAD)
 "$SF/bin/review-rules.sh" list ENG-34 "$H34" >/dev/null
 "$SF/bin/claimctl.sh" set-field ENG-34 fileCheckSentBotHead "$H34"
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nFILE a.sh: reviewed\nNo findings.\n' "$H34" > "$T/worker-reply-own-route.md"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nSCOPE: FULL\nFILE a.sh: reviewed\nNo findings.\n' "$H34" > "$T/worker-reply-own-route.md"
 : > "$STUB_LOG"
 rc=0; out=$(STUB_GH_HEAD="$H34" "$SF/bin/review-stage.sh" worker-finish ENG-34 100 "$T/worker-reply-own-route.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
 ok "worker route after a bot send-back on the same head: gets its own single send-back" "[ $rc = 7 ] && printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && jq -e --arg h '$H34' '.fileCheckSentWorkerHead==\$h and .fileCheckSentBotHead==\$h' '$SF/state/claims/test-app/ENG-34/state.json' >/dev/null"

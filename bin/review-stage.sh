@@ -81,6 +81,81 @@ original_request_for_head() { # REQUEST_FILE HEAD -> true when the file exists a
   h=$(sed -n 's/^- Head commit to review: //p' "$1" | head -1)
   [ -n "$h" ] && [ "$h" = "$2" ]
 }
+CHECK_KIND=""; CHECK_BASE=""; CHECK_ERROR=""; CHECK_SCOPE_RAW=""
+scope_check() { # REPLY_FILE CH  -> sets CHECK_KIND (short|companion|full|needs-full|invalid), CHECK_BASE, CHECK_SCOPE_RAW
+  local reply=$1 ch=$2 mode scopeh base pending_head raw
+  CHECK_KIND=invalid; CHECK_BASE=""; CHECK_ERROR=""; CHECK_SCOPE_RAW=""
+  mode=$(jq -r 'if (.reviewMode|type)=="string" then .reviewMode else "" end' "$F" 2>/dev/null) || mode=""
+  scopeh=$(jq -r 'if (.reviewScopeHead|type)=="string" then .reviewScopeHead else "" end' "$F" 2>/dev/null) || scopeh=""
+  base=$(jq -r 'if (.reviewShortBase|type)=="string" then .reviewShortBase else "" end' "$F" 2>/dev/null) || base=""
+  pending_head=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.head // "") else "" end' "$F" 2>/dev/null) || pending_head=""
+  raw=$(sed -n -E 's/^SCOPE:[[:space:]]*(.*)$/\1/p' "$reply" | head -1 | sed -E 's/[[:space:]]+$//')
+  CHECK_SCOPE_RAW=$raw
+  if [ -z "$mode" ] && [ -z "$scopeh" ]; then
+    if [ -n "$raw" ] && [ "$raw" != "FULL" ]; then
+      CHECK_ERROR="SCOPE line does not match the requested full scope"; return 1
+    fi
+    CHECK_KIND=full; CHECK_BASE=""; return 0
+  fi
+  if [ -z "$raw" ]; then CHECK_ERROR="missing SCOPE line"; return 1; fi
+  if [ "$scopeh" != "$ch" ] || [ -z "$scopeh" ]; then CHECK_ERROR="SCOPE line does not match the claim review scope head"; return 1; fi
+  case "$mode" in
+    short)
+      if [ -z "$base" ]; then CHECK_ERROR="claim has no short review base"; return 1; fi
+      if [ "$raw" = "NEEDS-FULL" ]; then CHECK_KIND=needs-full; CHECK_BASE=$base; return 0; fi
+      if [ "$raw" = "SHORT ${base:0:7}" ]; then CHECK_KIND=short; CHECK_BASE=$base; return 0; fi
+      CHECK_ERROR="SCOPE line does not match the requested short scope"; return 1;;
+    full)
+      if [ "$raw" != "FULL" ]; then CHECK_ERROR="SCOPE line does not match the requested full scope"; return 1; fi
+      if [ -n "$pending_head" ] && [ "$pending_head" = "$ch" ]; then CHECK_KIND=companion; else CHECK_KIND=full; fi
+      return 0;;
+    *)
+      CHECK_ERROR="claim has no readable reviewMode"; return 1;;
+  esac
+}
+set_bot_reply_fields() { # KEY VERDICT MODEL
+  "$SF/bin/claimctl.sh" set-field "$1" botReplyAt "$(date -u +%FT%TZ)" >/dev/null 2>&1 || true
+  "$SF/bin/claimctl.sh" set-field "$1" botVerdict "$2" >/dev/null 2>&1 || true
+  "$SF/bin/claimctl.sh" set-field "$1" botModel "$3" >/dev/null 2>&1 || true
+}
+handle_verdict() { # KEY PR CH VERDICT REPLY FIND QA RM QM ROUTE -> exit/return 0 posted APPROVED, 3 posted CHANGES_REQUESTED, or exits 8 held / 9 discarded
+  local key=$1 pr=$2 ch=$3 verdict=$4 reply=$5 find=$6 qa=$7 rm=$8 qm=$9 route=${10:-worker}
+  local gate rc locked=0 reason
+  case "$CHECK_KIND" in
+    short|needs-full)
+      if short_review_lock; then locked=1; gate=$(SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" gate "$key" "$ch" "$CHECK_SCOPE_RAW"); else gate=discard; fi
+      case "$gate" in
+        alone)
+          REVIEW_MODE=short REVIEW_SHORT_BASE="$CHECK_BASE" REVIEW_SHORT_VERDICT= REVIEW_FULL_VERDICT= \
+            "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || { [ "$locked" = 1 ] && short_review_unlock; return 2; }
+          SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" count "$key" "$pr" "$ch" >/dev/null 2>&1 || true
+          [ "$locked" = 1 ] && short_review_unlock
+          [ "$verdict" = APPROVED ] && return 0 || return 3;;
+        hold)
+          [ "$locked" = 1 ] && short_review_unlock
+          if [ "$route" = bot ]; then set_bot_reply_fields "$key" "$verdict" "$rm"; fi
+          log "$key" review "short verdict $verdict for head ${ch:0:7} held for a companion full review"
+          "$SF/bin/review-trial.sh" hold "$key" "$pr" "$ch" "$verdict" "$find"; rc=$?
+          exit "$rc";;
+        *)
+          [ "$locked" = 1 ] && short_review_unlock
+          if [ "$route" = bot ]; then set_bot_reply_fields "$key" "$verdict" "$rm"; fi
+          reason="short-review-gate"
+          [ "$CHECK_KIND" = needs-full ] && reason="scope-needs-full"
+          log "$key" review "short verdict $verdict for head ${ch:0:7} discarded ($reason)"
+          "$SF/bin/review-trial.sh" discard "$key" "$pr" "$ch" "$reason" "$reply"; rc=$?
+          exit "$rc";;
+      esac;;
+    companion)
+      "$SF/bin/review-trial.sh" complete "$key" "$pr" "$ch" "$verdict" "$find" "$qa" "$rm" "$qm"; rc=$?
+      case "$rc" in 0|3) return "$rc";; *) return 2;; esac;;
+    *)
+      REVIEW_MODE=full REVIEW_SHORT_BASE= REVIEW_SHORT_VERDICT= REVIEW_FULL_VERDICT= \
+        "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || return 2
+      "$SF/bin/review-trial.sh" record-off-cycle "$key" "$pr" >/dev/null 2>&1 || true
+      [ "$verdict" = APPROVED ] && return 0 || return 3;;
+  esac
+}
 case $CMD in
  start)
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -141,6 +216,45 @@ case $CMD in
   ALLOWED=$(jq -r '.models["code-reviewer"]|join(", ")' "$POL")
   CRURL=$(change_request_url "$PR")
   if [ "$FORGE" = gitlab ]; then DIFFCMD="glab mr diff $PR -R $REPO_GH"; else DIFFCMD="gh pr diff $PR -R $REPO_GH"; fi
+  PRIOR_SCOPE=$(jq -c '{reviewMode, reviewScopeHead, reviewShortBase, shortReviewPending, reviewNeedsFullHead} | with_entries(select(.value != null))' "$F")
+  "$SF/bin/review-scope.sh" decide "$K" "$PR" "$HEAD" >/dev/null 2>&1 || true
+  R_MODE=$(jq -r 'if .reviewMode == "short" and ((.reviewScopeHead // "") == $h) then "short" else "full" end' --arg h "$HEAD" "$F" 2>/dev/null) || R_MODE=full
+  R_BASE=$(jq -r 'if .reviewMode == "short" and ((.reviewScopeHead // "") == $h) then (.reviewShortBase // "") else "" end' --arg h "$HEAD" "$F" 2>/dev/null) || R_BASE=""
+  R_PENDING_HEAD=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.head // "") else "" end' "$F" 2>/dev/null) || R_PENDING_HEAD=""
+  R_PENDING_BASE=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.shortBase // "") else "" end' "$F" 2>/dev/null) || R_PENDING_BASE=""
+  [ "$R_MODE" = short ] && [ -n "$R_BASE" ] || R_MODE=full
+  R_SCOPE_LINE="Review scope: FULL."
+  if [ "$R_MODE" = short ]; then
+    R_SCOPE_LINE="Review scope: SHORT. Review the difference since ${R_BASE:0:7} and the code it touches. Read and check every changed line, and read the code that calls or is called by the changed functions across the repository. If any earlier finding or the touched code cannot be read, say so and reply SCOPE: NEEDS-FULL."
+  elif [ -n "$R_PENDING_HEAD" ] && [ "$R_PENDING_HEAD" = "$HEAD" ]; then
+    R_SCOPE_LINE="Review scope: FULL (companion to the short review of ${R_PENDING_BASE:0:7}..${HEAD:0:7})"
+    R_BASE=$R_PENDING_BASE
+  fi
+  if [ "$R_MODE" = short ]; then
+    R_DIFF_LINE="Review the difference since the approved commit $R_BASE for this head only (git diff $R_BASE..$HEAD) and the code it touches."
+    R_EXTRA=""
+    if { [ -f "$TMP/$K-short-scope.tsv" ] && [ ! -s "$TMP/$K-short-scope.tsv" ]; } \
+      || { [ ! -f "$TMP/$K-short-scope.tsv" ] && "$SF/bin/review-scope.sh" base-merge "$K" "$R_BASE" "$HEAD" >/dev/null 2>&1; }; then
+      R_EXTRA="This range holds only a clean merge of the base branch with no own changed lines. Check that the code this pull request changes (git diff origin/$BASE_BRANCH...$HEAD, named as touched code, not re-reviewed line by line) still fits the code it calls or is called by on the new base."
+    fi
+    R_MINOR=$(jq -r '[ .reviewRounds.findings[]? | select(.status == "open" and .blocking == false) | "\(.id) [non-blocking]: \(.text)" ] | join("\n")' "$F" 2>/dev/null) || R_MINOR=""
+    if [ -n "$R_MINOR" ]; then
+      if [ -n "$R_EXTRA" ]; then R_EXTRA="$R_EXTRA"$'\n\n'; fi
+      R_EXTRA="${R_EXTRA}Open minor findings (not blocking, listed for context):"$'\n'"$R_MINOR"
+    fi
+  else
+    R_DIFF_LINE="Review the diff against origin/$BASE_BRANCH for this head only ($DIFFCMD, or git diff origin/$BASE_BRANCH...$HEAD)."
+    R_EXTRA=""
+    R_HAS_SCOPE=0
+    if jq -e --arg pr "$PR" '(.reviewRounds.shortScopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' "$F" >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+    if [ "$R_HAS_SCOPE" = 0 ]; then
+      R_ST=$(short_review_state_read 2>/dev/null || true)
+      if [ -n "$R_ST" ] && printf '%s' "$R_ST" | jq -e --arg pr "$PR" '(.scopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+    fi
+    if [ "$R_HAS_SCOPE" = 1 ]; then
+      R_EXTRA="This pull request has an earlier short review scope that approved a change. Under each blocking finding, add a continuation line indented by two spaces in exactly this shape: in-short-scope: yes|no, saying whether the finding is in the code that short review scope approved."
+    fi
+  fi
   DIGEST=$("$SF/bin/findings.sh" digest "$K" "$PR" 2>/dev/null || true)
   BODY="$TMP/review-request-$K-$PR.md"
   cat > "$BODY" <<EOT
@@ -153,7 +267,10 @@ Code review request from Factory Lead. Read only: do not comment on the forge or
 - Plan and acceptance criteria (secondary): $PLAN
 - Review order: read the Linear ticket first and treat FACTORY_PLAN.md as secondary.
 - Conflict rule: if the Linear ticket and the plan disagree, report the conflict and do not reject on the plan alone.
-- Review the diff against origin/$BASE_BRANCH for this head only ($DIFFCMD, or git diff origin/$BASE_BRANCH...$HEAD).
+- $R_DIFF_LINE
+
+$R_SCOPE_LINE
+$R_EXTRA
 
 Checklist: correctness against the ticket first and then the plan; scope creep; accessibility and contrast; tests added or updated and meaningful; secrets or credentials; no em dashes in text; commit and PR title conventions; anything unsafe.
 
@@ -163,12 +280,17 @@ Reply format, exactly:
 Line 1: REVIEW: APPROVED or REVIEW: CHANGES REQUESTED
 Line 2: HEAD: <the head commit you reviewed>
 Line 3: MODEL: <the exact model id you ran on>
+Add one line after Line 3: SCOPE: SHORT <base 7 chars> (for a short review), SCOPE: FULL (for a full or companion review), or SCOPE: NEEDS-FULL (when a short review cannot stay short).
 Then list every blocking finding in one pass, blocking issues first, one finding per line in exactly one of these shapes:
 FINDING <n> [blocking]: <finding text>
 FINDING <n> [non-blocking]: <finding text>
 Mark each finding as blocking or non-blocking. Include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. If a finding needs an owner decision about scope, behaviour, policy or cost, add a continuation line indented by two spaces in exactly this shape: owner-choice: <what the owner must decide>. A finding without that line means no owner choice; with limits.autoExtraReviewRounds above 0 such a finding stops and asks the owner at any round, while an APPROVED review never stops. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated. Keep it short. Do not use em dashes.
 EOT
-  R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$HEAD" "$PR" 2>/dev/null || true)
+  if [ "$R_MODE" = short ]; then
+    R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$HEAD" "$PR" "$R_BASE" 2>/dev/null || true)
+  else
+    R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$HEAD" "$PR" 2>/dev/null || true)
+  fi
   if [ -n "$R_BLOCK" ]; then printf '\n%s\n' "$R_BLOCK" >> "$BODY"; fi
   if [ -n "$DIGEST" ]; then printf '\n%s\n' "$DIGEST" >> "$BODY"; fi
   # Capture the previous review state so a failed send can restore it exactly.
@@ -188,8 +310,9 @@ EOT
   if [ -z "$MID" ]; then
     # Restore the captured state atomically: no request is in flight, and any
     # earlier review or checklist send-back metadata must not be lost to a transient send failure.
-    jq --argjson p "$PRIOR" '
-      del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt, .fileCheckSentBotHead, .fileCheckSentWorkerHead) + $p
+    jq --argjson p "$PRIOR" --argjson ps "$PRIOR_SCOPE" '
+      (del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt, .fileCheckSentBotHead, .fileCheckSentWorkerHead) + $p)
+      | (del(.reviewMode, .reviewScopeHead, .reviewShortBase, .shortReviewPending, .reviewNeedsFullHead) + $ps)
     ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
   fi
@@ -275,7 +398,8 @@ EOT
       log "$K" review "late bot reply accepted for head $CH: fallback worker $DISP no longer live"
     fi
   fi
-  FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" 2>/dev/null); FVRC=$?
+  RV_BASE=$(jq -r --arg ch "$CH" 'if .reviewMode == "short" and ((.reviewScopeHead // "") == $ch) then (.reviewShortBase // "") else "" end' "$F" 2>/dev/null) || RV_BASE=""
+  FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" "$RV_BASE" 2>/dev/null); FVRC=$?
   if [ "$FVRC" = 3 ]; then
     FBOTSENT=$(jq -r '.fileCheckSentBotHead // empty' "$F")
     if [ "$FBOTSENT" != "$CH" ]; then
@@ -325,17 +449,20 @@ EOT
       log "$K" review "second bot review reply for head ${CH:0:7} is still incomplete; posting it with missing files named"
     fi
   fi
-  FIND="$TMP/review-findings-$K-$PR.md"; grep -v -E '^(REVIEW|HEAD|MODEL):|^FILE ' "$REPLY" | sed '/./,$!d' > "$FIND"; [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
+  scope_check "$REPLY" "$CH" || rej "$CHECK_ERROR"
+  FIND="$TMP/review-findings-$K-$PR.md"; grep -v -E '^(REVIEW|HEAD|MODEL|SCOPE):|^FILE ' "$REPLY" | sed '/./,$!d' > "$FIND"; [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
   if [ "$FVRC" = 4 ]; then FCHECK_SUMMARY="Files: checklist could not be checked."; else
-    FCHECK_SUMMARY=$("$SF/bin/review-rules.sh" summary "$K" "$CH" "$REPLY" 2>/dev/null || true)
+    FCHECK_SUMMARY=$("$SF/bin/review-rules.sh" summary "$K" "$CH" "$REPLY" "$RV_BASE" 2>/dev/null || true)
     [ -n "$FCHECK_SUMMARY" ] || FCHECK_SUMMARY="Files: checklist could not be checked."
   fi
   { printf '%s\n\n' "$FCHECK_SUMMARY"; cat "$FIND"; } > "$FIND.tmp.$$" && mv "$FIND.tmp.$$" "$FIND"
   V=$([ "$VERD" = "APPROVED" ] && echo APPROVED || echo CHANGES_REQUESTED)
-  "$SF/bin/review-comment.sh" "$K" "$PR" "$V" "$FIND" "$QA" "$RMODEL" "$QAM" || exit 2
-  "$SF/bin/claimctl.sh" set-field "$K" botReplyAt "$(date -u +%FT%TZ)"; "$SF/bin/claimctl.sh" set-field "$K" botVerdict "$V"; "$SF/bin/claimctl.sh" set-field "$K" botModel "$RMODEL"
-  log "$K" review "bot review verdict $V (model $RMODEL, head ${RHEAD:0:7}) posted on PR $PR"
-  [ "$V" = "APPROVED" ] && exit 0 || exit 3;;
+  HRC=0; handle_verdict "$K" "$PR" "$CH" "$V" "$REPLY" "$FIND" "$QA" "$RMODEL" "$QAM" bot || HRC=$?
+  case "$HRC" in 0|3) ;; *) exit 2;; esac
+  EV=$([ "$HRC" = 0 ] && echo APPROVED || echo CHANGES_REQUESTED)
+  set_bot_reply_fields "$K" "$EV" "$RMODEL"
+  log "$K" review "bot review verdict $EV (model $RMODEL, head ${RHEAD:0:7}) posted on PR $PR"
+  [ "$HRC" = 0 ] && exit 0 || exit 3;;
  worker-finish)
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
@@ -370,7 +497,8 @@ EOT
     exit 2
   fi
   FIND="$TMP/review-findings-$K-$PR.md"
-  FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" 2>/dev/null); FVRC=$?
+  RV_BASE=$(jq -r --arg ch "$CH" 'if .reviewMode == "short" and ((.reviewScopeHead // "") == $ch) then (.reviewShortBase // "") else "" end' "$F" 2>/dev/null) || RV_BASE=""
+  FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" "$RV_BASE" 2>/dev/null); FVRC=$?
   if [ "$FVRC" = 3 ]; then
     FWKRSENT=$(jq -r '.fileCheckSentWorkerHead // empty' "$F")
     if [ "$FWKRSENT" != "$CH" ]; then
@@ -385,17 +513,24 @@ EOT
     fi
     log "$K" review "second worker review reply for head ${CH:0:7} is still incomplete; posting it with missing files named"
   fi
-  { grep -v -E '^(REVIEW|HEAD|MODEL):|^FILE ' "$REPLY" || true; } | sed '/./,$!d' > "$FIND"
+  if ! scope_check "$REPLY" "$CH"; then
+    echo "REJECTED: $CHECK_ERROR"
+    log "$K" review "worker review reply rejected: $CHECK_ERROR"
+    exit 2
+  fi
+  { grep -v -E '^(REVIEW|HEAD|MODEL|SCOPE):|^FILE ' "$REPLY" || true; } | sed '/./,$!d' > "$FIND"
   [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
   if [ "$FVRC" = 4 ]; then FCHECK_SUMMARY="Files: checklist could not be checked."; else
-    FCHECK_SUMMARY=$("$SF/bin/review-rules.sh" summary "$K" "$CH" "$REPLY" 2>/dev/null || true)
+    FCHECK_SUMMARY=$("$SF/bin/review-rules.sh" summary "$K" "$CH" "$REPLY" "$RV_BASE" 2>/dev/null || true)
     [ -n "$FCHECK_SUMMARY" ] || FCHECK_SUMMARY="Files: checklist could not be checked."
   fi
   { printf '%s\n\n' "$FCHECK_SUMMARY"; cat "$FIND"; } > "$FIND.tmp.$$" && mv "$FIND.tmp.$$" "$FIND"
   V=$([ "$VERD" = "APPROVED" ] && echo APPROVED || echo CHANGES_REQUESTED)
-  "$SF/bin/review-comment.sh" "$K" "$PR" "$V" "$FIND" "$QA" "$RMODEL" "$QAM" || exit 2
-  log "$K" review "worker review verdict $V (model $RMODEL, head ${RHEAD:0:7}) posted on PR $PR"
-  [ "$V" = "APPROVED" ] && exit 0 || exit 3;;
+  HRC=0; handle_verdict "$K" "$PR" "$CH" "$V" "$REPLY" "$FIND" "$QA" "$RMODEL" "$QAM" worker || HRC=$?
+  case "$HRC" in 0|3) ;; *) exit 2;; esac
+  EV=$([ "$HRC" = 0 ] && echo APPROVED || echo CHANGES_REQUESTED)
+  log "$K" review "worker review verdict $EV (model $RMODEL, head ${RHEAD:0:7}) posted on PR $PR"
+  [ "$HRC" = 0 ] && exit 0 || exit 3;;
  check)
   K=$2; [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] || { echo "not on the bot route"; exit 0; }
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?

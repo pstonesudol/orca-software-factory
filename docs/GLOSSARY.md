@@ -183,6 +183,9 @@ A setting is anything a user is expected to change without changing how the fact
 | `repositories.<project>.stages.skip` | Per-repository override of stages.skip; an empty list switches both skippable stages back on. | `[]` | `~/.orca/software-factory/intake-policy.json` |
 | `repositories.<project>.team` | The Linear team key for this repository; defaults to the first linear.teams entry. | `<TEAM>` | `~/.orca/software-factory/intake-policy.json` |
 | `repositories.<project>.testCommands` | List of local check commands shown in stage prompts. | `[]` | `~/.orca/software-factory/intake-policy.json` |
+| `review.shortReview.enabled` | Turns on short reviews after an approval; off by default and every review is full while false, absent or unreadable. | `false` | `~/.orca/software-factory/intake-policy.json` |
+| `review.shortReview.maxChangedLines` | The strict upper limit on changed code lines (added plus removed) for a short review; directories, workflows, permissions, secrets, migrations and unclassified files force a full review. | `100` | `~/.orca/software-factory/intake-policy.json` |
+| `review.shortReview.trialCount` | How many short reviews factory wide run with a companion full review alongside before a short review is used alone. | `10` | `~/.orca/software-factory/intake-policy.json` |
 | `scoring.enabled` | Turns on the advisory background scorer after a merge for listed repositories, off by default. | `false` | `~/.orca/software-factory/intake-policy.json` |
 | `scoring.families.<family>` | Maps a model family name to substrings of model ids used by bin/score-pr.sh. | placeholder map | `~/.orca/software-factory/intake-policy.json` |
 | `scoring.judgeFor.<family>` | Maps a builder family to a judge model from another family. The judge must be allowed by `scoring.judgeModels` when that list is set. | placeholder map | `~/.orca/software-factory/intake-policy.json` |

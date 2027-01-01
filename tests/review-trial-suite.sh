@@ -1,0 +1,208 @@
+#!/bin/bash
+# tests/review-trial-suite.sh [REPO_DIR]
+# Tests for bin/review-trial.sh: gate, hold, discard, complete, count, record-off-cycle and
+# resume, the factory-wide state file, the first-ten trial and stop rules. Uses a fake HOME,
+# stub gh/orca and a temporary git repository; never touches the network.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-review-trial.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co"
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  "pr view "*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
+  "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
+  "pr comment"*) exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$T/stub/"*
+export STUB_LOG="$T/calls"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+git init -q -b main "$T/co"
+git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+SF="$HOME/.orca/software-factory"
+jq '.enabled=true | .review.shortReview.enabled=true | .review.shortReview.maxChangedLines=100 | .review.shortReview.trialCount=10' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+mkdir -p "$SF/state" "$SF/state/claims/test-app" "$SF/tmp"
+STATE="$SF/state/short-review.json"
+printf 'QA: PASS\nAC1: tests pass\n' > "$T/qa.md"
+printf 'FINDING 1 [non-blocking]: minor note\n' > "$T/f-short-ok.md"
+printf 'FINDING 1 [blocking]: companion blocking finding\n' > "$T/f-blocking.md"
+printf 'FINDING 1 [blocking]: short blocking finding\n' > "$T/f-short-cr.md"
+CLAIM_HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+CLAIM_BASE=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+new_claim() { # KEY [EXTRA_JQ]
+  local k=$1 extra=${2:-}
+  mkdir -p "$SF/state/claims/test-app/$k"
+  jq -n --arg k "$k" --arg h "$CLAIM_HEAD" --arg b "$CLAIM_BASE" '
+    {issue:$k,stage:"review",reviewApproved:false,reviewMode:"short",reviewScopeHead:$h,reviewShortBase:$b,
+     reviewRounds:{pr:9,rounds:[{round:1,verdict:"APPROVED",head:$b}],findings:[]}}' > "$SF/state/claims/test-app/$k/state.json"
+  if [ -n "$extra" ]; then
+    jq "$extra" "$SF/state/claims/test-app/$k/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SF/state/claims/test-app/$k/state.json"
+  fi
+}
+cf() { printf '%s\n' "$SF/state/claims/test-app/$1/state.json"; }
+reset_state() { rm -f "$STATE"; }
+write_state() { printf '%s\n' "$1" > "$STATE"; }
+state_field() { jq -r "$1" "$STATE" 2>/dev/null; }
+comment_count() { grep -c '^gh pr comment ' "$STUB_LOG" 2>/dev/null || true; }
+
+echo "--- gate: hold, alone, discard"
+jq '.review.shortReview.trialCount=2' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+reset_state
+out=$("$SF/bin/review-trial.sh" gate G1 "$CLAIM_HEAD" 2>&1)
+ok "gate with no state file is hold from fresh zero state" "[ \"\$out\" = hold ] && [ ! -e '$STATE' ]"
+write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}'
+out=$("$SF/bin/review-trial.sh" gate G1 "$CLAIM_HEAD" 2>&1)
+ok "gate below the trial count is hold" "[ \"\$out\" = hold ]"
+write_state '{"shortReviewsUsed":2,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}'
+out=$("$SF/bin/review-trial.sh" gate G1 "$CLAIM_HEAD" 2>&1)
+ok "gate at the trial count is alone" "[ \"\$out\" = alone ]"
+write_state '{"shortReviewsUsed":0,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}'
+out=$("$SF/bin/review-trial.sh" gate G1 "$CLAIM_HEAD" 2>&1)
+ok "gate while stopped is discard" "[ \"\$out\" = discard ]"
+write_state 'not json'
+out=$("$SF/bin/review-trial.sh" gate G1 "$CLAIM_HEAD" 2>&1)
+ok "gate on a malformed state file is discard and leaves it unchanged" "[ \"\$out\" = discard ] && [ \"\$(cat '$STATE')\" = 'not json' ]"
+write_state '{"shortReviewsUsed":0,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}'
+out=$("$SF/bin/review-trial.sh" gate G1 "$CLAIM_HEAD" "NEEDS-FULL" 2>&1)
+ok "gate with SCOPE NEEDS-FULL is discard" "[ \"\$out\" = discard ]"
+jq '.review.shortReview.enabled=false' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+out=$("$SF/bin/review-trial.sh" gate G1 "$CLAIM_HEAD" 2>&1)
+ok "gate with the feature switched off is discard" "[ \"\$out\" = discard ]"
+jq '.review.shortReview.enabled=true | .review.shortReview.trialCount=10' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+reset_state
+
+echo "--- hold writes a held verdict without posting and without a round"
+new_claim H1
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/review-trial.sh" hold H1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" 2>&1) || rc=$?
+ok "hold exits 8 and prints SHORT-HELD with the next step" "[ $rc = 8 ] && printf '%s\n' \"\$out\" | grep -q '^SHORT-HELD' && printf '%s\n' \"\$out\" | grep -q 'companion full review'"
+ok "hold writes the verdict and findings to the short verdict file" "[ -s '$SF/tmp/H1-short-verdict.md' ] && grep -q 'APPROVED' '$SF/tmp/H1-short-verdict.md' && grep -q 'minor note' '$SF/tmp/H1-short-verdict.md'"
+ok "hold records shortReviewPending on the claim" "jq -e --arg h '$CLAIM_HEAD' --arg b '$CLAIM_BASE' '.shortReviewPending.head==\$h and .shortReviewPending.shortBase==\$b and .shortReviewPending.verdict==\"APPROVED\" and .shortReviewPending.findingsFile==\"'$SF'/tmp/H1-short-verdict.md\"' \"\$(cf H1)\" >/dev/null"
+ok "hold posts nothing, sets no approval or posted head and records no round" "[ \"\$(comment_count)\" = 0 ] && jq -e '(.reviewApproved // false)==false and (.reviewPostedHead // null)==null and ((.reviewRounds.rounds|length)==1)' \"\$(cf H1)\" >/dev/null"
+
+echo "--- complete the four verdict pairs with one comment and one round each"
+pair_case() { # NAME SHORT_VERDICT SHORT_FINDINGS COMPANION_VERDICT COMPANION_FINDINGS EXPECTED EXPECTED_MODE
+  local name=$1 sv=$2 sf=$3 cv=$4 cf=$5 exp=$6 mode=$7 key="P-$1"
+  reset_state
+  new_claim "$key"
+  : > "$STUB_LOG"
+  rc=0; "$SF/bin/review-trial.sh" hold "$key" 9 "$CLAIM_HEAD" "$sv" "$sf" >/dev/null 2>&1 || rc=$?
+  rc=0; out=$("$SF/bin/review-trial.sh" complete "$key" 9 "$CLAIM_HEAD" "$cv" "$cf" "$T/qa.md" reviewer qa 2>&1) || rc=$?
+  local want_rc=0; [ "$exp" = APPROVED ] && want_rc=0 || want_rc=3
+  ok "complete $name: effective $exp exits $want_rc" "[ $rc = $want_rc ]"
+  ok "complete $name: posts exactly one comment with mode $mode" "[ \"\$(comment_count)\" = 1 ] && grep -q 'mode=$mode' '$SF/tmp/review-comment-$key-9.md'"
+  ok "complete $name: records one round with effective verdict and both verdicts" "jq -e --arg v '$exp' --arg sv '$sv' --arg cv '$cv' '(.reviewRounds.rounds|length)==2 and .reviewRounds.rounds[-1].verdict==\$v and .reviewRounds.rounds[-1].shortVerdict==\$sv and .reviewRounds.rounds[-1].fullVerdict==\$cv' \"\$(cf $key)\" >/dev/null"
+  ok "complete $name: cleans shortReviewPending and reviewShortBase" "jq -e '(has(\"shortReviewPending\")|not) and (has(\"reviewShortBase\")|not)' \"\$(cf $key)\" >/dev/null"
+  ok "complete $name: increments shortReviewsUsed once" "[ \"\$(state_field '.shortReviewsUsed')\" = 1 ]"
+}
+pair_case ok1 APPROVED "$T/f-short-ok.md" APPROVED "$T/f-short-ok.md" APPROVED short
+pair_case apcr APPROVED "$T/f-short-ok.md" CHANGES_REQUESTED "$T/f-blocking.md" CHANGES_REQUESTED short
+ok "short APPROVED plus companion CHANGES_REQUESTED records a miss and writes the owner report" "[ \"\$(state_field '.missesTotal')\" = 1 ] && [ -s '$SF/tmp/P-apcr-short-review-miss.md' ] && grep -q 'companion blocking finding' '$SF/tmp/P-apcr-short-review-miss.md'"
+pair_case crap CHANGES_REQUESTED "$T/f-short-cr.md" APPROVED "$T/f-short-ok.md" CHANGES_REQUESTED short
+ok "short CHANGES_REQUESTED plus companion APPROVED records one CHANGES_REQUESTED round" "jq -e '[.reviewRounds.rounds[]|select(.verdict==\"CHANGES_REQUESTED\")]|length==1' \"\$(cf P-crap)\" >/dev/null"
+pair_case crcr CHANGES_REQUESTED "$T/f-short-cr.md" CHANGES_REQUESTED "$T/f-blocking.md" CHANGES_REQUESTED short
+
+echo "--- complete while stopped posts full, does not count and records no scope"
+reset_state
+write_state '{"shortReviewsUsed":5,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}'
+new_claim STOP1
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold STOP1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; out=$("$SF/bin/review-trial.sh" complete STOP1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" "$T/qa.md" reviewer qa 2>&1) || rc=$?
+ok "complete while stopped posts mode full and exits 0 for an effective approval" "[ $rc = 0 ] && [ \"\$(comment_count)\" = 1 ] && grep -q 'mode=full' '$SF/tmp/review-comment-STOP1-9.md' && grep -q '^Review scope: Full$' '$SF/tmp/review-comment-STOP1-9.md'"
+ok "complete while stopped does not increment shortReviewsUsed and records no scope" "[ \"\$(state_field '.shortReviewsUsed')\" = 5 ] && [ \"\$(state_field '.scopes|length')\" = 0 ]"
+ok "complete while stopped records the round mode full and cleans pending" "jq -e '.reviewRounds.rounds[-1].mode==\"full\" and (has(\"shortReviewPending\")|not) and (has(\"reviewShortBase\")|not)' \"\$(cf STOP1)\" >/dev/null"
+
+echo "--- discard drops a short verdict without posting"
+reset_state
+new_claim DISC1
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/review-trial.sh" discard DISC1 9 "$CLAIM_HEAD" "scope-needs-full" "$T/f-short-ok.md" 2>&1) || rc=$?
+ok "discard exits 9, posts nothing and prints SHORT-DISCARDED" "[ $rc = 9 ] && [ \"\$(comment_count)\" = 0 ] && printf '%s\n' \"\$out\" | grep -q '^SHORT-DISCARDED'"
+ok "discard keeps the reply for the log, sets full mode and the one-head needs full marker" "[ -f '$SF/tmp/DISC1-short-discarded.md' ] && jq -e --arg h '$CLAIM_HEAD' '.reviewMode==\"full\" and .reviewNeedsFullHead==\$h and (has(\"shortReviewPending\")|not) and (has(\"reviewShortBase\")|not) and (.reviewApproved // false)==false' \"\$(cf DISC1)\" >/dev/null"
+reset_state
+new_claim DISC2
+rc=0; "$SF/bin/review-trial.sh" discard DISC2 9 "$CLAIM_HEAD" stopped >/dev/null 2>&1 || rc=$?
+ok "discard while stopped leaves the state count untouched and records no round" "[ $rc = 9 ] && [ ! -e '$STATE' ] && jq -e '.reviewRounds.rounds|length==1' \"\$(cf DISC2)\" >/dev/null"
+
+echo "--- count increments across repositories and records an approved scope"
+reset_state
+new_claim CNT1
+"$SF/bin/review-trial.sh" count CNT1 9 "$CLAIM_HEAD" >/dev/null 2>&1
+new_claim CNT2
+jq '.reviewApproved=true | .reviewRounds.shortScopes=[{pr:9,head:$h,approvedBase:$b,paths:["a.sh"],at:"2026-01-01T00:00:00Z"}]' --arg h "$CLAIM_HEAD" --arg b "$CLAIM_BASE" "$(cf CNT2)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf CNT2)"
+"$SF/bin/review-trial.sh" count CNT2 9 "$CLAIM_HEAD" >/dev/null 2>&1
+ok "count increments across two claims and keeps one global count" "[ \"\$(state_field '.shortReviewsUsed')\" = 2 ]"
+ok "count records the approved scope in the state file" "[ \"\$(state_field '.scopes|length')\" = 1 ] && [ \"\$(state_field '.scopes[0].paths|join(\",\")')\" = 'a.sh' ]"
+
+echo "--- record-off-cycle counts misses from later full reviews and prunes on approval"
+mk_full_round() { # KEY IN_SCOPE_LINE|NONE VERDICT
+  local key=$1 line=$2 verdict=$3 f="$T/off-$1.md"
+  new_claim "$key" '.reviewMode="full" | del(.reviewShortBase)'
+  if [ "$line" = NONE ]; then
+    printf 'FINDING 1 [blocking]: Off cycle finding\n' > "$f"
+  else
+    printf 'FINDING 1 [blocking]: Off cycle finding\n  in-short-scope: %s\n' "$line" > "$f"
+  fi
+  "$SF/bin/findings.sh" record "$key" 9 "$verdict" "$f" "$CLAIM_HEAD" >/dev/null 2>&1
+}
+set_scope_state() { write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'; }
+set_scope_state
+mk_full_round OFF1 yes CHANGES_REQUESTED
+"$SF/bin/review-trial.sh" record-off-cycle OFF1 9 >/dev/null 2>&1
+ok "in-short-scope yes blocking finding records one miss" "[ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.sameMisses|length')\" = 1 ]"
+set_scope_state
+mk_full_round OFF2 NONE CHANGES_REQUESTED
+"$SF/bin/review-trial.sh" record-off-cycle OFF2 9 >/dev/null 2>&1
+ok "an unmarked blocking finding fails closed and records one miss" "[ \"\$(state_field '.missesTotal')\" = 1 ]"
+set_scope_state
+mk_full_round OFF3 no CHANGES_REQUESTED
+"$SF/bin/review-trial.sh" record-off-cycle OFF3 9 >/dev/null 2>&1
+ok "in-short-scope no blocking finding records no miss" "[ \"\$(state_field '.missesTotal')\" = 0 ]"
+set_scope_state
+new_claim OFF4 '.reviewMode="full" | del(.reviewShortBase)'
+printf 'No findings.\n' > "$T/off-OK.md"
+"$SF/bin/findings.sh" record OFF4 9 APPROVED "$T/off-OK.md" "$CLAIM_HEAD" >/dev/null 2>&1
+"$SF/bin/review-trial.sh" record-off-cycle OFF4 9 >/dev/null 2>&1
+ok "a full approval prunes the state scope" "[ \"\$(state_field '.scopes|length')\" = 0 ]"
+
+set_scope_state
+write_state '{"shortReviewsUsed":1,"missesTotal":1,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+mk_full_round OFF5 yes CHANGES_REQUESTED
+"$SF/bin/review-trial.sh" record-off-cycle OFF5 9 >/dev/null 2>&1
+ok "the second miss total stops short reviews and writes the owner stop report" "[ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.stoppedReason')\" = two-misses ] && [ -s '$SF/tmp/OFF5-short-review-stop.md' ]"
+set_scope_state
+mk_full_round OFF6 yes CHANGES_REQUESTED
+"$SF/bin/review-trial.sh" record-off-cycle OFF6 9 >/dev/null 2>&1
+mk_full_round OFF7 yes CHANGES_REQUESTED
+"$SF/bin/review-trial.sh" record-off-cycle OFF7 9 >/dev/null 2>&1
+ok "the same finding missed twice stops short reviews" "[ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.stoppedReason')\" = same-finding-twice ]"
+
+echo "--- resume refuses malformed state and clears misses while keeping the count"
+printf 'not json' > "$STATE"; cp "$STATE" "$T/resume.before"
+rc=0; out=$("$SF/bin/review-trial.sh" resume 2>&1) || rc=$?
+ok "resume refuses a malformed state file, prints the problem and leaves the file unchanged" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'refusing to resume' && cmp -s '$STATE' '$T/resume.before'"
+write_state '{"shortReviewsUsed":7,"missesTotal":2,"sameMisses":{"abc":2},"stopped":true,"stoppedReason":"same-finding-twice","stoppedAt":"2026-01-01T00:00:00Z","scopes":[{"pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+rc=0; out=$("$SF/bin/review-trial.sh" resume 2>&1) || rc=$?
+ok "resume clears stopped, reason, misses and sameMisses while keeping count and scopes" "[ $rc = 0 ] && jq -e '.stopped==false and .stoppedReason==null and .stoppedAt==null and .missesTotal==0 and .sameMisses=={} and .shortReviewsUsed==7 and (.scopes|length)==1' '$STATE' >/dev/null"
+
+echo "--- first hold plus complete creates the state file with shortReviewsUsed 1"
+reset_state
+new_claim FIRST1
+ok "first hold plus complete setup: state file absent before complete" "[ ! -e '$STATE' ]"
+"$SF/bin/review-trial.sh" hold FIRST1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete FIRST1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+ok "complete creates the state file with shortReviewsUsed 1" "[ $rc = 0 ] && [ -f '$STATE' ] && jq -e '.shortReviewsUsed==1' '$STATE' >/dev/null"
+
+echo "passed: $pass, failed: $fail"
+[ "$fail" = 0 ]

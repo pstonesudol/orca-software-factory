@@ -103,6 +103,16 @@ Every key in this section is per repository: the full path is `repositories.<pro
 | `repositories.<project>.overlap.enabled` | boolean | follows `overlap.enabled`, then `true` | Per-repository override of the overlap gate switch when it is a real boolean. A non-boolean value falls through to the global value. | `bin/projects.sh`, `setup/doctor.sh`, `setup/validate-policy.sh` | yes |
 | `repositories.<project>.approval.command` | string | follows `merge.approval.commandByForge`, then `merge.approval.command`, then the forge default | Optional per-repository approval comment command, checked before the per-forge and global commands. | `bin/lib.sh`, `bin/status.sh`, `setup/validate-policy.sh` | yes |
 
+## review
+
+`review` is global only and has no per-repository override. Short review after approval is off until `review.shortReview.enabled` is true. When enabled, a small change after an approved commit may be reviewed as a short review of the difference since that approved commit and the code it touches, provided there is no open blocking finding, history is not rewritten, the range is a linear change or a clean base merge only, every changed file is classifiable, and the changed code line count is strictly below `review.shortReview.maxChangedLines`. Workflows, permission changes, secrets, migrations and any unclassified or unreadable file fall back to a full review.
+
+| Key | Type | Default | What it does | Read by | Validated |
+| --- | --- | --- | --- | --- | --- |
+| `review.shortReview.enabled` | boolean | `false` | Turns on short reviews after an approval; while false, absent or unreadable every review is full. | `bin/lib.sh`, `bin/review-scope.sh`, `bin/review-trial.sh`, `bin/validate-policy.sh` | yes |
+| `review.shortReview.maxChangedLines` | number (integer) | `100` | The strict upper limit on changed code lines (added plus removed) for a short review; documentation and image files do not count, files in neither the code list nor the skip list force a full review, and a base merge only range has zero lines. Global only. | `bin/lib.sh`, `bin/review-scope.sh`, `bin/validate-policy.sh` | yes |
+| `review.shortReview.trialCount` | number (integer) | `10` | How many short reviews factory wide run with a companion full review alongside before a short review is used alone; held short verdicts count only when the companion completes and discarded ones never count. Global only. | `bin/lib.sh`, `bin/review-trial.sh`, `bin/validate-policy.sh` | yes |
+
 ## limits
 
 | Key | Type | Default | What it does | Read by | Validated |

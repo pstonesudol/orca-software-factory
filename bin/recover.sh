@@ -282,7 +282,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # (with headSha) is read once here for the merge-queue stages and for a recorded review approval.
   MSTAGE=$STAGE; REVIEW_APPROVED=0; MPRJ=""; MPR=""; NEED_LIST=0; REVIEW_APPROVAL_RECORDED=0
   case $MSTAGE in ci-wait|pr-maintenance|merge-queue|merging|fix) NEED_LIST=1;; esac
-  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewApproved // false' "$F")" = "true" ]; then
+  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewApproved // false' "$F")" = "true" ] \
+    && ! jq -e '((.shortReviewPending // null) != null) or ((.reviewNeedsFullHead // "") != "")' "$F" >/dev/null 2>&1; then
     NEED_LIST=1; REVIEW_APPROVAL_RECORDED=1
   fi
   # A live background merge.sh or other remediation holding the per-PR lock is healthy work in
@@ -344,7 +345,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
   BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ] \
+    && ! jq -e '((.shortReviewPending // null) != null) or ((.reviewNeedsFullHead // "") != "")' "$F" >/dev/null 2>&1; then
     BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi

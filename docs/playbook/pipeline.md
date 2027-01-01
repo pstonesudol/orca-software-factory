@@ -141,3 +141,13 @@ A worker started by script carries `leadPending` equal to its dispatch and its `
 When a line says `question`, the session finds the pending question with `orca orchestration inbox --pending-questions --json`, matches it to the dispatch, and answers it with `orca orchestration reply --id <message id> --body '<answer>'`.
 `bin/handoffs.sh take` records the handoff signal it took in `leadTakenFor`, so after the worker produces a later result or a second question it is listed again without waiting 30 minutes.
 `bin/recover.sh` and `bin/remediate.sh` skip a waiting handoff without charging a round, and once the worker has settled or asked a question `bin/watchdog.sh` keeps it for `limits.stageTimeoutMinutes` from `leadReadyAt`, or from `leadTakenAt` when a session took that same signal later (recorded in `leadTakenFor`), or until the hard cap before releasing it with needs-human as today; a live worker with no pending question keeps the usual live-worker checks.
+
+## Short review after an approval (DEV-866)
+When policy `review.shortReview.enabled` is true, a review requested after an approved commit may be a short review decided by `bin/review-scope.sh decide`.
+The short review applies only below `review.shortReview.maxChangedLines` changed code lines, with no open blocking finding, a linear range or a clean base merge only, and no rewritten history.
+Open minor findings do not stop a short review and are listed in the short review request for context.
+Workflows, permission changes, secrets, migrations, unclassified or unreadable files, rewritten history, a mixed fix and base merge range, or the state file being stopped or unreadable fall back to a full review.
+Both review routes carry the scope line, and a reply whose SCOPE line does not match the requested scope is rejected.
+The first `review.shortReview.trialCount` short reviews factory wide are held until a companion full review completes, then one comment and one round carry the effective verdict and both verdicts.
+A blocking finding missed by a short approval is reported to the owner, and two misses total or the same finding missed twice stop short reviews factory wide until the owner agrees and the Factory Lead runs `bin/review-trial.sh resume`.
+A merge still requires an APPROVED `factory-review:v1` comment for the current head and owner approval is unchanged.

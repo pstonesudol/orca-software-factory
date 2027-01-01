@@ -389,6 +389,7 @@ overlap
 linear
 repositories
 limits
+review
 heldAnswers
 reconciliation
 models
@@ -516,7 +517,7 @@ structure_problems() { # PAGE
     }
   ' "$page"
   hcount=$(grep -Fxc -- '| Key | Type | Default | What it does | Read by | Validated |' "$page" || true)
-  want=18
+  want=19
   [ "$hcount" = "$want" ] || echo "expected $want six-column policy table headers, found $hcount"
   return 0
 }
@@ -781,6 +782,7 @@ fixture_section_for_key() {
     linear.*) echo "linear" ;;
     repositories.*) echo "repositories" ;;
     limits.*) echo "limits" ;;
+    review.*) echo "review" ;;
     heldAnswers.*) echo "heldAnswers" ;;
     reconciliation.*) echo "reconciliation" ;;
     models.*) echo "models" ;;

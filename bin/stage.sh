@@ -116,11 +116,71 @@ case $S in
   fi
   T="Stage 5 QA-VALIDATOR (do not change source files, no commits). Run the same local checks as the plan. For EACH acceptance criterion of the issue, give one evidence line with the exact command run, its result, and PASS or FAIL. If no command was run for a criterion (verified by reading code or the git diff), say why no command was run.$QA_AFFECTED $E2E $SHOT_TXT Reply 'QA: PASS' or 'QA: FAIL' with one evidence line per criterion. Pushing and opening the PR is the orchestrator's later step, not a QA criterion.";;
  review)
-  T="Stage 6 CODE-REVIEWER (read only: change no files, no commits). Review the full diff of this branch against origin/$BASE_BRANCH (run git fetch origin $BASE_BRANCH first; git diff origin/$BASE_BRANCH...HEAD). Check correctness, scope creep, accessibility and contrast, tests, secrets, no em dashes in text. Reply with exactly these first three lines: 'REVIEW: APPROVED' or 'REVIEW: CHANGES REQUESTED', then 'HEAD: <the head commit you reviewed>' (the full head sha from git rev-parse HEAD), then 'MODEL: <your model id>'. List every blocking finding in one pass, blocking issues first, one finding per line in exactly one of these shapes: FINDING <n> [blocking]: <finding text> or FINDING <n> [non-blocking]: <finding text>. Mark each finding as blocking or non-blocking, and include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated. $OWNER_CHOICE_GUIDE"
-  if [ -n "$EXTRA_TEXT" ]; then T="$T"$'\n\n'"$EXTRA_TEXT"; fi
   R_W=$(worktree_of "$K"); R_HEAD=""
   if [ -n "$R_W" ]; then R_HEAD=$(git -C "$R_W" rev-parse HEAD 2>/dev/null || true); fi
-  R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$R_HEAD" 2>/dev/null || true)
+  R_CF="$(claim_dir "$K")/state.json"
+  R_MODE=full; R_BASE=""; R_PENDING_HEAD=""; R_PENDING_BASE=""
+  if [ -f "$R_CF" ]; then
+    R_MODE=$(jq -r 'if .reviewMode == "short" and ((.reviewScopeHead // "") == ($h // "")) then "short" else "full" end' --arg h "$R_HEAD" "$R_CF" 2>/dev/null) || R_MODE=full
+    R_BASE=$(jq -r 'if .reviewMode == "short" and ((.reviewScopeHead // "") == ($h // "")) then (.reviewShortBase // "") else "" end' --arg h "$R_HEAD" "$R_CF" 2>/dev/null) || R_BASE=""
+    R_PENDING_HEAD=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.head // "") else "" end' "$R_CF" 2>/dev/null) || R_PENDING_HEAD=""
+    R_PENDING_BASE=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.shortBase // "") else "" end' "$R_CF" 2>/dev/null) || R_PENDING_BASE=""
+  fi
+  [ "$R_MODE" = short ] && [ -n "$R_BASE" ] || R_MODE=full
+  R_SCOPE_LINE="Review scope: FULL."
+  if [ "$R_MODE" = short ]; then
+    R_SCOPE_LINE="Review scope: SHORT. Review the difference since ${R_BASE:0:7} and the code it touches. Read and check every changed line, and read the code that calls or is called by the changed functions across the repository. If any earlier finding or the touched code cannot be read, say so and reply SCOPE: NEEDS-FULL."
+  elif [ -n "$R_PENDING_HEAD" ] && [ "$R_PENDING_HEAD" = "$R_HEAD" ]; then
+    R_SCOPE_LINE="Review scope: FULL (companion to the short review of ${R_PENDING_BASE:0:7}..${R_HEAD:0:7})"
+    R_BASE=$R_PENDING_BASE
+  fi
+  if [ "$R_MODE" = short ]; then
+    R_DIFF_GUIDE="Review the difference since the approved commit $R_BASE (run git fetch origin $BASE_BRANCH first; git diff $R_BASE..$R_HEAD) and the code it touches."
+    R_SCOPE_BODY=""
+    if { [ -f "$TMP/$K-short-scope.tsv" ] && [ ! -s "$TMP/$K-short-scope.tsv" ]; } \
+      || { [ ! -f "$TMP/$K-short-scope.tsv" ] && "$SF/bin/review-scope.sh" base-merge "$K" "$R_BASE" "$R_HEAD" >/dev/null 2>&1; }; then
+      R_SCOPE_BODY="This range holds only a clean merge of the base branch with no own changed lines. Check that the code this pull request changes (git diff origin/$BASE_BRANCH...$R_HEAD, named as touched code, not re-reviewed line by line) still fits the code it calls or is called by on the new base."
+    fi
+  else
+    R_DIFF_GUIDE="Review the full diff of this branch against origin/$BASE_BRANCH (run git fetch origin $BASE_BRANCH first; git diff origin/$BASE_BRANCH...HEAD)."
+    R_SCOPE_BODY=""
+  fi
+  R_MINOR=""
+  if [ "$R_MODE" = short ] && [ -f "$R_CF" ]; then
+    R_MINOR=$(jq -r '
+      [ .reviewRounds.findings[]? | select(.status == "open" and .blocking == false)
+        | "\(.id) [non-blocking]: \(.text)" ] | join("\n")' "$R_CF" 2>/dev/null) || R_MINOR=""
+  fi
+  R_INSCOPE=""
+  if [ "$R_MODE" = full ]; then
+    R_PR=$(claim_pr_number "$R_CF" 2>/dev/null || true)
+    R_HAS_SCOPE=0
+    if [ -n "$R_PR" ]; then
+      if [ -f "$R_CF" ] && jq -e --arg pr "$R_PR" '(.reviewRounds.shortScopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' "$R_CF" >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+      if [ "$R_HAS_SCOPE" = 0 ]; then
+        R_ST=$(short_review_state_read 2>/dev/null || true)
+        if [ -n "$R_ST" ] && printf '%s' "$R_ST" | jq -e --arg pr "$R_PR" '(.scopes // []) | any(.[]; (((.pr // "")|tostring) == $pr))' >/dev/null 2>&1; then R_HAS_SCOPE=1; fi
+      fi
+    fi
+    if [ "$R_HAS_SCOPE" = 1 ]; then
+      R_INSCOPE="This pull request has an earlier short review scope that approved a change. Under each blocking finding, add a continuation line indented by two spaces in exactly this shape: in-short-scope: yes|no, saying whether the finding is in the code that short review scope approved."
+    fi
+  fi
+  T="Stage 6 CODE-REVIEWER (read only: change no files, no commits). $R_DIFF_GUIDE Check correctness, scope creep, accessibility and contrast, tests, secrets, no em dashes in text.
+
+$R_SCOPE_LINE"
+  if [ -n "$R_SCOPE_BODY" ]; then T="$T"$'\n'"$R_SCOPE_BODY"; fi
+  if [ -n "$R_MINOR" ]; then
+    T="$T"$'\n\n'"Open minor findings (not blocking, listed for context):"$'\n'"$R_MINOR"
+  fi
+  if [ -n "$R_INSCOPE" ]; then T="$T"$'\n\n'"$R_INSCOPE"; fi
+  T="$T"$'\n\n'"Reply with exactly these first three lines: 'REVIEW: APPROVED' or 'REVIEW: CHANGES REQUESTED', then 'HEAD: <the head commit you reviewed>' (the full head sha from git rev-parse HEAD), then 'MODEL: <your model id>'. Then add one line carrying the scope: 'SCOPE: SHORT ${R_BASE:0:7}' for a short review, 'SCOPE: FULL' for a full or companion review, or 'SCOPE: NEEDS-FULL' when a short review cannot stay short. List every blocking finding in one pass, blocking issues first, one finding per line in exactly one of these shapes: FINDING <n> [blocking]: <finding text> or FINDING <n> [non-blocking]: <finding text>. Mark each finding as blocking or non-blocking, and include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated. $OWNER_CHOICE_GUIDE"
+  if [ -n "$EXTRA_TEXT" ]; then T="$T"$'\n\n'"$EXTRA_TEXT"; fi
+  if [ "$R_MODE" = short ]; then
+    R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$R_HEAD" "" "$R_BASE" 2>/dev/null || true)
+  else
+    R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$R_HEAD" 2>/dev/null || true)
+  fi
   [ -n "$R_BLOCK" ] && T="$T"$'\n\n'"$R_BLOCK"
   DIGEST=$("$SF/bin/findings.sh" digest "$K" 2>/dev/null || true)
   [ -n "$DIGEST" ] && T="$T"$'\n\n'"$DIGEST"
