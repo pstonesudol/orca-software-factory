@@ -1458,9 +1458,11 @@ new_claim ENG-911
 F911="$SFT/state/claims/test-app/ENG-911/state.json"
 WT911="$HOME/orca/workspaces/test-app/eng-911-wt"
 printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n' > "$WT911/FACTORY_PLAN.md"
+FF911="$T/start-failures-911"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-rc=0; "$SFT/bin/run.sh" ENG-911 dev stub/a > "$T/run911.out" 2>&1 || rc=$?
+rc=0; FACTORY_START_FAILURES="$FF911" "$SFT/bin/run.sh" ENG-911 dev stub/a > "$T/run911.out" 2>&1 || rc=$?
 ok "plan gate: a malformed or missing Size section exits 10 and starts no worker" "[ $rc = 10 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'sent back to the architect' '$T/run911.out'"
+ok "plan gate: exit 10 is not recorded as a failed start" "[ ! -s '$FF911' ]"
 ok "plan gate: the first failure records planSentBack and moves the claim to architect" "jq -e '.stage==\"architect\" and .planSentBack.by==\"plan-size\" and (.planSentBack.reason|contains(\"Size section\")) and ((.startInProgress // null)==null)' '$F911' >/dev/null"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-911 dev stub/a > "$T/run911b.out" 2>&1 || rc=$?

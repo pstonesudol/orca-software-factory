@@ -35,13 +35,13 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 # record_start_failure RC: when a scripted sweep sets FACTORY_START_FAILURES, append one line for a
-# failed worker start. Busy, review-limit, unknown, root-cause, owner-ask and signal exits are not
-# failed starts; a write error must never change the exit code or the lock release.
+# failed worker start. Busy, review-limit, unknown, root-cause, owner-ask, plan-size and signal exits are
+# not failed starts; a write error must never change the exit code or the lock release.
 record_start_failure() {
   local rc=${1:-0} line reason target
   [ -n "${FACTORY_START_FAILURES:-}" ] || return 0
   case "$rc" in ''|*[!0-9]*) return 0;; esac
-  case "$rc" in 0|5|6|7|8|9) return 0;; esac
+  case "$rc" in 0|5|6|7|8|9|10) return 0;; esac
   [ "$rc" -lt 128 ] || return 0
   target="$FACTORY_START_FAILURES"
   line="${K} ${START_STAGE:-$S}: worker did not start (run.sh exit $rc)"
