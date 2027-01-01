@@ -625,7 +625,8 @@ short_review_state_write() {
 }
 SHORT_REVIEW_LOCK_OWNER=""
 short_review_lock() {
-  local d="$SF/state/short-review.lock" i=0 pid since ep now mtime
+  local d="$SF/state/short-review.lock" i=0 tries=${SHORT_REVIEW_LOCK_TRIES:-100} pid since ep now mtime
+  case "$tries" in ''|*[!0-9]*|0) tries=100;; esac
   if [ -n "$SHORT_REVIEW_LOCK_OWNER" ] && [ -f "$d/owner.json" ] \
     && [ "$(jq -r '.owner // empty' "$d/owner.json" 2>/dev/null)" = "$SHORT_REVIEW_LOCK_OWNER" ]; then
     return 0
@@ -633,7 +634,7 @@ short_review_lock() {
   mkdir -p "$SF/state" 2>/dev/null || return 1
   [ -d "$SF/state" ] && [ -r "$SF/state" ] && [ -w "$SF/state" ] && [ -x "$SF/state" ] || return 1
   SHORT_REVIEW_LOCK_OWNER="short-review-$$-$(now_epoch)-${RANDOM:-0}"
-  while [ "$i" -lt 100 ]; do
+  while [ "$i" -lt "$tries" ]; do
     if mkdir "$d" 2>/dev/null; then
       if printf '{"owner":"%s","since":"%s","pid":%s}\n' "$SHORT_REVIEW_LOCK_OWNER" "$(date -u +%FT%TZ)" "$$" > "$d/owner.json" 2>/dev/null; then
         return 0
@@ -678,6 +679,31 @@ short_review_unlock() {
     rm -rf "$d" 2>/dev/null || true
   fi
   SHORT_REVIEW_LOCK_OWNER=""
+}
+# Journal for short review state changes that could not take the state lock. Entries live
+# outside the lock in $SF/state/short-review-journal and are applied when the lock is free;
+# while any entry is pending, short reviews stay full.
+short_review_journal_dir() { printf '%s/short-review-journal' "$SF/state"; }
+short_review_journal_pending() {
+  local d f
+  d=$(short_review_journal_dir)
+  [ -d "$d" ] || return 1
+  for f in "$d"/*.json; do
+    [ -f "$f" ] && return 0
+  done
+  return 1
+}
+short_review_journal_add() { # JSON -> prints the entry path
+  local json=$1 d tmp
+  d=$(short_review_journal_dir)
+  mkdir -p "$d" 2>/dev/null || return 1
+  tmp=$(mktemp "$d/entry.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$json" > "$tmp" && mv "$tmp" "$tmp.json"; then
+    printf '%s\n' "$tmp.json"
+    return 0
+  fi
+  rm -f "$tmp" "$tmp.json" 2>/dev/null || true
+  return 1
 }
 short_review_stopped() {
   local st

@@ -122,25 +122,22 @@ set_bot_reply_fields() { # KEY VERDICT MODEL
 }
 handle_verdict() { # KEY PR CH VERDICT REPLY FIND QA RM QM ROUTE -> exit/return 0 posted APPROVED, 3 posted CHANGES_REQUESTED, or exits 8 held / 9 discarded
   local key=$1 pr=$2 ch=$3 verdict=$4 reply=$5 find=$6 qa=$7 rm=$8 qm=$9 route=${10:-worker}
-  local gate rc locked=0 reason
+  local gate rc reason
   case "$CHECK_KIND" in
     short|needs-full)
-      if short_review_lock; then locked=1; gate=$(SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" gate "$key" "$ch" "$CHECK_SCOPE_RAW"); else gate=discard; fi
+      gate=$("$SF/bin/review-trial.sh" gate "$key" "$ch" "$CHECK_SCOPE_RAW")
       case "$gate" in
         alone)
           REVIEW_MODE=short REVIEW_SHORT_BASE="$CHECK_BASE" REVIEW_SHORT_VERDICT='' REVIEW_FULL_VERDICT='' \
-            "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || { [ "$locked" = 1 ] && short_review_unlock; return 2; }
-          SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" count "$key" "$pr" "$ch" >/dev/null 2>&1 || true
-          [ "$locked" = 1 ] && short_review_unlock
+            "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || return 2
+          "$SF/bin/review-trial.sh" count "$key" "$pr" "$ch" >/dev/null 2>&1 || true
           [ "$verdict" = APPROVED ] && return 0 || return 3;;
         hold)
-          [ "$locked" = 1 ] && short_review_unlock
           if [ "$route" = bot ]; then set_bot_reply_fields "$key" "$verdict" "$rm"; fi
           log "$key" review "short verdict $verdict for head ${ch:0:7} held for a companion full review"
           "$SF/bin/review-trial.sh" hold "$key" "$pr" "$ch" "$verdict" "$find"; rc=$?
           exit "$rc";;
         *)
-          [ "$locked" = 1 ] && short_review_unlock
           if [ "$route" = bot ]; then set_bot_reply_fields "$key" "$verdict" "$rm"; fi
           reason="short-review-gate"
           [ "$CHECK_KIND" = needs-full ] && reason="scope-needs-full"
@@ -155,7 +152,7 @@ handle_verdict() { # KEY PR CH VERDICT REPLY FIND QA RM QM ROUTE -> exit/return 
       REVIEW_MODE=full REVIEW_SHORT_BASE='' REVIEW_SHORT_VERDICT='' REVIEW_FULL_VERDICT='' \
         "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || return 2
       if ! "$SF/bin/review-trial.sh" record-off-cycle "$key" "$pr"; then
-        log "$key" review "short review off-cycle miss check failed; it will be retried on a later full review"
+        log "$key" review "short review off-cycle miss check could not be journaled or recorded"
       fi
       [ "$verdict" = APPROVED ] && return 0 || return 3;;
   esac
