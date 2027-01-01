@@ -45,7 +45,21 @@ export PATH="$PATH:${PRECHECK_EXTRA_PATH-/opt/homebrew/bin:/usr/local/bin:/Appli
 SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # shellcheck disable=SC2034 # read by the sourced project and forge helpers
 POL="$P"
-err() { echo "PRECHECK ERROR (precheck-health.sh): $1" >&2; exit 2; }
+err() {
+  local msg=$1
+  msg=${msg//$'\n'/ }
+  msg=${msg//$'\r'/ }
+  echo "PRECHECK ERROR (precheck-health.sh): $msg" >&2
+  exit 2
+}
+COLLECT=${PRECHECK_HEALTH_COLLECT:-0}
+WAKE_COUNT=0
+wake() {
+  WAKE_COUNT=$((WAKE_COUNT+1))
+  echo "$1"
+  [ "$COLLECT" = 1 ] || exit 0
+  return 0
+}
 command -v jq >/dev/null 2>&1 || err "jq not found in PATH ($PATH)"
 [ -r "$P" ] || err "policy file not readable: $P"
 jq -e . "$P" >/dev/null 2>&1 || err "policy file is not valid JSON: $P"
@@ -106,6 +120,42 @@ claim_effective_state() { # KEY -> state.json path, or a temp file folding in jo
   fi
   rm -f "$merged"
   printf '%s\n' "$raw"
+}
+# 0 when Orca cannot confirm DISPATCH's worker chain settled: a live worker or an unreadable read.
+# 1 only when the latest dispatch in the chain is confirmed settled or gone. Follows handedOnTo hops
+# with the same hop cap as bin/lib.sh so a worker given more to do still counts as in flight.
+worker_chain_in_flight() { # DISPATCH
+  local d=$1 visited="" hops=0 o rc line state stage detail handed
+  while [ -n "$d" ]; do
+    case " $visited " in *" $d "*) return 0;; esac
+    visited="$visited $d"
+    rc=0
+    o=$(orca orchestration worker-show --dispatch "$d" --json --full 2>/dev/null) || rc=$?
+    if [ -n "$o" ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+      return 1
+    fi
+    [ "$rc" -eq 0 ] || return 0
+    [ -n "$o" ] || return 0
+    line=$(printf '%s' "$o" | jq -r '
+      if .ok != true or (.result | type) != "object" then empty else
+      [ (.result.worker.state // .result.state // ""),
+        (.result.worker.stage // .result.stage // ""),
+        (.result.projection.stage.detail // .result.stage // ""),
+        (.result.handedOnTo // "")
+      ] | map(if . == null then "" else tostring end) | join("\u001f") end' 2>/dev/null) || return 0
+    [ -n "$line" ] || return 0
+    IFS=$'\x1f' read -r state stage detail handed <<< "$line"
+    if [ -n "$handed" ]; then
+      hops=$((hops+1)); [ "$hops" -le 5 ] || return 0
+      d=$handed
+      continue
+    fi
+    case "$state" in succeeded|failed|stopped|abandoned) return 1;; esac
+    case "$stage" in settled|process_stopped|released) return 1;; esac
+    case "$detail" in settled|process_stopped|released) return 1;; esac
+    return 0
+  done
+  return 1
 }
 # Linear reads are lazy: only a claim that would otherwise wake the sweep calls ensure_ticket_labels, once per
 # pull request iteration. bin/remediate.sh skips a claim whose Linear labels cannot be read and reports an owner-only
@@ -235,13 +285,16 @@ factory_parked_held() { # KEY CS NUM -> 0 when bin/remediate.sh would only repor
 # Ask the real remediation scripts what they would do. FORGE_READONLY=1 keeps the children read only:
 # a write path reached by mistake returns 99 instead of acting.
 dry_run() { # SCRIPT
-  local out rc
+  local out rc line
   out=$(FACTORY_PROJECT='' FORGE_READONLY=1 "$SF/bin/$1.sh" --dry 2>&1); rc=$?
   [ $rc -eq 0 ] || err "$1.sh --dry failed (exit $rc): $(printf '%s\n' "$out" | tail -n 20 | head -c 400)"
   # approvals.sh --dry also announces ensuring the watch label while watch.enabled is true. That setup is not
   # actionable on its own: the next sweep that wakes for real work creates the label, so on a quiet factory this
   # line must not wake the health sweep.
-  if printf '%s\n' "$out" | grep -v '^WOULD ensure the watch label ' | grep -qE '^(WOULD |unknown stage )'; then exit 0; fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    wake "dry-run $1 $line"
+  done < <(printf '%s\n' "$out" | grep -v '^WOULD ensure the watch label ' | grep -E '^(WOULD |unknown stage )')
 }
 dry_run approvals
 dry_run release-holds
@@ -274,7 +327,10 @@ while IFS= read -r FACTORY_PROJECT; do
   TOTAL=$(printf '%s\n' "$RAW" | jq 'length' 2>"$ERRF") || err "cannot count $TOOL $CRN list for $REPO: $(head -c 300 "$ERRF")"
   # gh pr list has no pagination here: a response that reaches the cap may hide a factory branch past it, so wake
   # conservatively instead of treating the capped list as complete.
-  if [ "$FORGE" != gitlab ] && [ "$TOTAL" -ge "$LIST_LIMIT" ]; then exit 0; fi
+  if [ "$FORGE" != gitlab ] && [ "$TOTAL" -ge "$LIST_LIMIT" ]; then
+    wake "pr-list-cap $REPO"
+    if [ "$COLLECT" = 1 ]; then continue; fi
+  fi
   PRS=$(printf '%s\n' "$RAW" | jq -c '[.[] | select(((.headBranch // "") | startswith("factory/")))]' 2>"$ERRF") || err "cannot parse $TOOL $CRN list for $REPO: $(head -c 300 "$ERRF")"
   COUNT=$(printf '%s\n' "$PRS" | jq 'length' 2>"$ERRF") || err "cannot count factory pull requests for $REPO: $(head -c 300 "$ERRF")"
   i=0
@@ -288,11 +344,15 @@ while IFS= read -r FACTORY_PROJECT; do
     PR_NEEDS_HUMAN=0
     if printf '%s\n' "$LABELS" | grep -qx 'needs-human'; then PR_NEEDS_HUMAN=1; fi
     KEY=${BR#factory/}
-    [ -n "$KEY" ] || exit 0
+    if [ -z "$KEY" ]; then
+      wake "orphan-pr $NUM $REPO project=$FACTORY_PROJECT"
+      if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
+    fi
     if ! has_claim "$KEY"; then
       # A needs-human pull request the factory does not own is kept skipped as before, never treated as orphaned.
       if [ "$PR_NEEDS_HUMAN" = 1 ]; then i=$((i+1)); continue; fi
-      exit 0
+      wake "orphan-pr $NUM $REPO project=$FACTORY_PROJECT"
+      if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
     fi
     CS=$(claim_effective_state "$KEY" || true)
     CSTAGE=""
@@ -349,11 +409,12 @@ while IFS= read -r FACTORY_PROJECT; do
           # wakes below (remediate retries the notification regardless of a security label).
           ensure_ticket_labels "$KEY"
           if [ "$TICKET_LABELS_OK" != 1 ]; then
-            exit 0
+            wake "owner-notify $KEY"
+            if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
           fi
           case "$TICKET_STATE" in
             Done|Canceled) ;;
-            *) exit 0;;
+            *) wake "owner-notify $KEY"; if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi;;
           esac
         fi
         if [ "$PENDING_TICKET_ONLY" != true ]; then
@@ -395,7 +456,8 @@ while IFS= read -r FACTORY_PROJECT; do
         case "$TICKET_STATE" in
           Done|Canceled) i=$((i+1)); continue;;
         esac
-        exit 0
+        wake "pending-label-removal $NUM $REPO project=$FACTORY_PROJECT"
+        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
       fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
@@ -414,12 +476,27 @@ while IFS= read -r FACTORY_PROJECT; do
         fi
         if [ "$BOTAGE" -lt "$BOTTO" ]; then i=$((i+1)); continue; fi
       fi
+      # A script-started worker waiting for its session handoff, or a fix worker still live, is work
+      # the scripts already took care of. Skip its pull request blockers so no session starts for
+      # them, and the sweep goes on to any later pull request that still needs a decision.
+      IN_FLIGHT=0
+      if jq -e '((.leadPending // "") != "") and ((.leadPending // "") == (.dispatchId // ""))' "$CS" >/dev/null 2>&1; then
+        IN_FLIGHT=1
+      else
+        IN_DISPATCH=$(jq -r '.dispatchId // empty' "$CS" 2>/dev/null) || IN_DISPATCH=""
+        IN_FIX=$(jq -r 'if (.stage // "") == "fix" or (.dispatchStage // "") == "fix" then "yes" else "" end' "$CS" 2>/dev/null) || IN_FIX=""
+        if [ "$IN_FIX" = yes ] && [ -n "$IN_DISPATCH" ] && worker_chain_in_flight "$IN_DISPATCH"; then
+          IN_FLIGHT=1
+        fi
+      fi
+      if [ "$IN_FLIGHT" = 1 ]; then i=$((i+1)); continue; fi
     fi
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
     case "$MERGEABLE" in
       conflict)
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        exit 0;;
+        wake "pr-conflict $NUM $REPO project=$FACTORY_PROJECT"
+        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi;;
       unknown)
         # A factory-parked needs-human pull request that is only behind or of unknown merge state has no blocker
         # bin/remediate.sh acts on, so keep checking its other blockers instead of waking every sweep.
@@ -427,7 +504,8 @@ while IFS= read -r FACTORY_PROJECT; do
           :
         else
           if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-          exit 0
+          wake "pr-mergeable-unknown $NUM $REPO project=$FACTORY_PROJECT"
+          if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
         fi;;
       # A pull request that is only behind its base is not a blocker on its own: keep checking other blockers and
       # stay quiet when it is otherwise healthy (DEV-593).
@@ -439,7 +517,8 @@ while IFS= read -r FACTORY_PROJECT; do
     if [ "$FORGE" = gitlab ] && [ $RC -eq "${FG_CHECKS_FATAL:-3}" ]; then
       if [ "$PR_NEEDS_HUMAN" != 1 ]; then
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        exit 0
+        wake "pr-checks-fatal $NUM $REPO project=$FACTORY_PROJECT"
+        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
       fi
     else
       [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
@@ -461,7 +540,8 @@ while IFS= read -r FACTORY_PROJECT; do
       # pull request keeps checking its other blockers instead of waking on CI alone.
       if [ "$PR_NEEDS_HUMAN" != 1 ]; then
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        exit 0
+        wake "pr-ci-fail $NUM $REPO project=$FACTORY_PROJECT"
+        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
       fi
     fi
     THREADS=$(cr_unresolved_threads "$REPO" "$NUM" 2>"$ERRF"); RC=$?
@@ -470,7 +550,8 @@ while IFS= read -r FACTORY_PROJECT; do
     case "$THREADS" in ''|*[!0-9]*) err "cannot parse unresolved thread count for $REPO#$NUM: $THREADS";; esac
     if [ "$THREADS" -gt 0 ]; then
       if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-      exit 0
+      wake "pr-threads $NUM $REPO project=$FACTORY_PROJECT"
+      if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
     fi
     # A fixable change-requested review (from anyone other than the factory account) must wake the sweep even when
     # checks pass, there are no unresolved threads and the awaiting-merge-approval label suppresses the old-head wake.
@@ -498,7 +579,7 @@ while IFS= read -r FACTORY_PROJECT; do
               if [ "$TICKET_LABELS_OK" = 1 ] && ! printf '%s\n' "$TICKET_LABELS" | grep -qx 'needs-human'; then
                 case "$TICKET_STATE" in
                   Done|Canceled) ;;
-                  *) exit 0;;
+                  *) wake "handback $KEY"; if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi;;
                 esac
               fi
             fi
@@ -509,17 +590,21 @@ while IFS= read -r FACTORY_PROJECT; do
                 # state keeps waking so the notification is retried.
                 ensure_ticket_labels "$KEY"
                 if [ "$TICKET_LABELS_OK" != 1 ]; then
-                  exit 0
+                  wake "owner-notify $KEY"
+                  if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
                 fi
                 case "$TICKET_STATE" in
                   Done|Canceled) ;;
-                  *) exit 0;;
+                  *) wake "owner-notify $KEY"; if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi;;
                 esac
               fi
               if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then
                 # Same factory_parked_held gate as the changes-requested-review check just below: a Done or Canceled
                 # ticket means bin/remediate.sh only reports "ticket is Done" and leaves the stale marker alone.
-                if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then exit 0; fi
+                if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then
+                  wake "stale-review $KEY"
+                  if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
+                fi
               fi
               REVS=$(cr_latest_reviews "$REPO" "$NUM" 2>"$ERRF"); RC=$?
               [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_latest_reviews failed for $REPO#$NUM (exit $RC): $MSG"; }
@@ -538,7 +623,10 @@ while IFS= read -r FACTORY_PROJECT; do
                       case " $HANDLED_CR " in *" $CR_TOKEN "*) ;; *) CR_UNHANDLED=1;; esac
                     done < <(printf '%s' "$CR_JSON" | jq -c '.[]')
                     if [ "$CR_UNHANDLED" = 1 ]; then
-                      if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then exit 0; fi
+                      if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then
+                        wake "changes-requested $KEY"
+                        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
+                      fi
                     fi
                   fi
                 fi
@@ -546,7 +634,10 @@ while IFS= read -r FACTORY_PROJECT; do
               # Checks passed (handled above) and no thread, conflict, changes-requested or stale-review
               # blocker was found: at stage fix the fix already finished and nobody moved the claim on
               # (bin/remediate.sh continues the merge queue or starts a review), so wake every time.
-              if [ "$CSTAGE" = fix ]; then exit 0; fi
+              if [ "$CSTAGE" = fix ]; then
+                wake "fix-finished $KEY"
+                if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
+              fi
             fi
           fi;;
       esac
@@ -555,7 +646,10 @@ while IFS= read -r FACTORY_PROJECT; do
     if [ $RC -ne 0 ]; then
       # GitHub's cr_head_pushed returns 1 when the activity feed has no entry for this head, which is not an API
       # error: wake conservatively instead of failing the precheck, while a real read failure still exits 2.
-      if grep -q 'no push activity found for head' "$ERRF"; then exit 0; fi
+      if grep -q 'no push activity found for head' "$ERRF"; then
+        wake "head-unknown $KEY"
+        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
+      fi
       MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_head_pushed failed for $REPO#$NUM (exit $RC): $MSG"
     fi
     PUSHED=$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')
@@ -567,16 +661,18 @@ while IFS= read -r FACTORY_PROJECT; do
       # remediate has nothing to do for it, so it would wake every sweep. A real blocker already exited above.
       if [ $((NOW - P_EPOCH)) -gt 7200 ] && ! printf '%s\n' "$LABELS" | grep -qxF "$AWAITING" && [ "$PR_NEEDS_HUMAN" != 1 ]; then
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        exit 0
+        wake "old-head $KEY"
+        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
       fi
     fi
     i=$((i+1))
   done
 done < <(printf '%s\n' "$NAMES")
+WAKE_REASON=""
 if [ "$FOUND" = 1 ] && [ -x "$SF/bin/cleanup.sh" ]; then
   "$SF/bin/cleanup.sh" --pending >/dev/null 2>"$ERRF"; RC=$?
   case $RC in
-    0) FOUND=0;;
+    0) FOUND=0; WAKE_REASON="cleanup pending";;
     1) ;;
     *) MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cleanup.sh --pending failed (exit $RC): $MSG";;
   esac
@@ -584,9 +680,11 @@ fi
 if [ "$FOUND" = 1 ] && [ -x "$SF/bin/score-failures.sh" ]; then
   "$SF/bin/score-failures.sh" --pending >/dev/null 2>"$ERRF"; RC=$?
   case $RC in
-    0) FOUND=0;;
+    0) FOUND=0; WAKE_REASON="score-failures pending";;
     1) ;;
     *) MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "score-failures.sh --pending failed (exit $RC): $MSG";;
   esac
 fi
-exit "$FOUND"
+if [ "$FOUND" = 0 ]; then wake "$WAKE_REASON"; fi
+if [ "$WAKE_COUNT" -gt 0 ]; then exit 0; fi
+exit 1

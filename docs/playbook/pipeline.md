@@ -130,3 +130,14 @@ Before the PR, verify the worker's claims yourself (git diff --stat origin/<base
 Compare against origin/<baseBranch>, never the stale local base.
 Escalate to the escalation model once if a stage fails twice.
 After that label needs-human, comment, release claim, stop.
+
+## Sweeps and script-started workers (DEV-816)
+Scheduled sweeps run their routine scripts through `bin/sweep.sh <kind>` and start a Factory Lead session only when the script produces a decision line or a failure report.
+The session reads `state/sweeps/<kind>/report.md` and acknowledges it once with `bin/sweep.sh ack <kind> <id>`, and it never reruns the sweep or rereads every project.
+`bin/eligible.sh` holds the shared ticket selection, ordered by priority with none last and then createdAt, and `bin/intake-start.sh` claims eligible tickets under the capacity lock and starts their first non-skipped stage with `bin/run.sh` without a session.
+The sweep job starts its workers through the idle terminal titled Factory script runner, whose handle is kept in `state/sweeps/caller.json`, and it runs only `exec tail -f /dev/null` so mailed text can never run as a command.
+A worker started by script carries `leadPending` equal to its dispatch and its `worker_done` or question waits for one session through `bin/handoffs.sh list` and `bin/handoffs.sh take <KEY> <DISPATCH>`.
+`bin/handoffs.sh list` follows a worker that handed its work on to the latest dispatch and records it on the claim with `leadPending`, and it prints `handoff <KEY> <DISPATCH> gone` when Orca no longer knows the worker, which the session treats like a settled worker with no result to read.
+When a line says `question`, the session finds the pending question with `orca orchestration inbox --pending-questions --json`, matches it to the dispatch, and answers it with `orca orchestration reply --id <message id> --body '<answer>'`.
+`bin/handoffs.sh take` records the handoff signal it took in `leadTakenFor`, so after the worker produces a later result or a second question it is listed again without waiting 30 minutes.
+`bin/recover.sh` and `bin/remediate.sh` skip a waiting handoff without charging a round, and once the worker has settled or asked a question `bin/watchdog.sh` keeps it for `limits.stageTimeoutMinutes` from `leadReadyAt`, or from `leadTakenAt` when a session took that same signal later (recorded in `leadTakenFor`), or until the hard cap before releasing it with needs-human as today; a live worker with no pending question keeps the usual live-worker checks.

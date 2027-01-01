@@ -146,10 +146,11 @@ block_headings=(
   '### `questions[].asks[].choices[]`'
   '### `sweeps[]`'
   '### `recent[]`'
+  '### `shipped[]`'
   '### `sources[]`'
 )
 block_fields=(
-  'schemaVersion generatedAt features actions factory limits repositories claims ownerQueue questions mergeLine sweeps recent sources'
+  'schemaVersion generatedAt features actions factory limits repositories claims ownerQueue questions mergeLine sweeps recent shipped sources'
   'enabled intakePause templateCommit version'
   'owner reason setAt expiresAt'
   'approve'
@@ -160,7 +161,7 @@ block_fields=(
   'startedAt stageStartedAt lastProgressAt waitingSince timeoutAt'
   'pr issue'
   'route verdict approved waitUntil'
-  'number url state checks'
+  'number url state checks additions deletions'
   'role live model'
   'name branch'
   'place status issue repository pr waitingSince'
@@ -170,6 +171,7 @@ block_fields=(
   'label detail recommended shortened'
   'name enabled lastRunAt lastStatus'
   'time issue type stage'
+  'issue title repository pr url mergedAt additions deletions'
   'name state readAt message'
 )
 for i in "${!block_headings[@]}"; do
@@ -196,12 +198,12 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions, owner-release and reports" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null) and (index(\"reports\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions, owner-release, reports, shipped and line-counts" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null) and (index(\"owner-release\") != null) and (index(\"reports\") != null) and (index(\"shipped\") != null) and (index(\"line-counts\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
-    "jq -e 'keys == [\"actions\",\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"questions\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
-  ok "$base: questions sits between ownerQueue and mergeLine" \
-    "jq -e 'keys_unsorted == [\"schemaVersion\",\"generatedAt\",\"features\",\"actions\",\"factory\",\"limits\",\"repositories\",\"claims\",\"ownerQueue\",\"questions\",\"mergeLine\",\"sweeps\",\"recent\",\"sources\"]' '$f' >/dev/null"
+    "jq -e 'keys == [\"actions\",\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"questions\",\"recent\",\"repositories\",\"schemaVersion\",\"shipped\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
+  ok "$base: questions sits between ownerQueue and mergeLine and shipped between recent and sources" \
+    "jq -e 'keys_unsorted == [\"schemaVersion\",\"generatedAt\",\"features\",\"actions\",\"factory\",\"limits\",\"repositories\",\"claims\",\"ownerQueue\",\"questions\",\"mergeLine\",\"sweeps\",\"recent\",\"shipped\",\"sources\"]' '$f' >/dev/null"
   ok "$base: actions follows features" \
     "jq -e '[keys_unsorted[]] | index(\"actions\") == (index(\"features\") + 1)' '$f' >/dev/null"
   ok "$base: features is an array of strings containing merge-line" \
@@ -223,7 +225,9 @@ for f in "${files[@]}"; do
   ok "$base: claim review keys match documented set" \
     "jq -e '(.claims == null) or (.claims | all(.[]; (.review | type == \"object\" and (keys == [\"approved\",\"route\",\"verdict\",\"waitUntil\"]))))' '$f' >/dev/null"
   ok "$base: claim pr keys match documented set" \
-    "jq -e '(.claims == null) or (.claims | all(.[]; (.pr | type == \"object\" and (keys == [\"checks\",\"number\",\"state\",\"url\"]))))' '$f' >/dev/null"
+    "jq -e '(.claims == null) or (.claims | all(.[]; (.pr | type == \"object\" and (keys == [\"additions\",\"checks\",\"deletions\",\"number\",\"state\",\"url\"]))))' '$f' >/dev/null"
+  ok "$base: shipped rows match documented keys" \
+    "jq -e '(.shipped == null) or (.shipped | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"additions\",\"deletions\",\"issue\",\"mergedAt\",\"pr\",\"repository\",\"title\",\"url\"])))' '$f' >/dev/null"
   ok "$base: claim worker keys match documented set" \
     "jq -e '(.claims == null) or (.claims | all(.[]; (.worker | type == \"object\" and (keys == [\"live\",\"model\",\"role\"]))))' '$f' >/dev/null"
   ok "$base: claim workspace keys match documented set" \
@@ -302,6 +306,7 @@ for f in "${files[@]}"; do
       ((.mergeLine // []) | all(.[]; (.waitingSince | ts_ok))) and
       ((.sweeps // []) | all(.[]; (.lastRunAt | ts_ok))) and
       ((.recent // []) | all(.[]; (.time | ts_ok))) and
+      ((.shipped // []) | all(.[]; (.mergedAt | ts_ok))) and
       ((.sources // []) | all(.[]; (.readAt | ts_ok)))
     ' '$f' >/dev/null"
 
@@ -367,7 +372,7 @@ for f in "${files[@]}"; do
         (.skipped == null or (.skipped | type == \"array\" and all(.[]; type == \"string\"))) and
         (.blockedBy | (.pr | int_or_null) and (.issue | str_or_null)) and
         (.review | (.route | str_or_null) and (.verdict | str_or_null) and (.approved | bool_or_null)) and
-        (.pr | (.number | int_or_null) and (.url | str_or_null) and (.state | str_or_null) and (.checks | str_or_null)) and
+        (.pr | (.number | int_or_null) and (.url | str_or_null) and (.state | str_or_null) and (.checks | str_or_null) and (.additions | int_or_null) and (.deletions | int_or_null)) and
         (.worker | (.role | str_or_null) and (.live | bool_or_null) and (.model | str_or_null)) and
         (.workspace | (.name | str_or_null) and (.branch | str_or_null))))) and
       (.ownerQueue == null or (.ownerQueue | all(.[];
@@ -392,6 +397,11 @@ for f in "${files[@]}"; do
         (.name | str) and (.enabled | bool_or_null) and (.lastStatus | str_or_null)))) and
       (.recent == null or (.recent | all(.[];
         (.issue | str_or_null) and (.type | str) and (.stage | str_or_null)))) and
+      (.shipped == null or (.shipped | all(.[];
+        (.issue | str) and (.title | str_or_null) and (.repository | str_or_null) and
+        ((.pr | type) == \"number\" and .pr == (.pr | floor) and .pr >= 1) and
+        (.url | str_or_null) and (.mergedAt | str) and
+        (.additions | int_or_null) and (.deletions | int_or_null)))) and
       (.sources | all(.[]; (.name | str) and (.state | str) and (.message | str_or_null)))
     ' '$f' >/dev/null"
   ok "$base: review stage claims have no merge wait deadline" \
@@ -434,6 +444,15 @@ for f in "${files[@]}"; do
       )' '$f' >/dev/null"
   ok "$base: recent has at most 20 entries" \
     "jq -e '(.recent == null) or (.recent | type == \"array\" and length <= 20)' '$f' >/dev/null"
+  ok "$base: shipped has at most 50 rows, newest first, with paired integer or null counts" \
+    "jq -e '
+      (.shipped == null) or (.shipped |
+        (length <= 50) and
+        ([.[].mergedAt] == ([.[].mergedAt] | sort | reverse)) and
+        all(.[]; ((.additions == null and .deletions == null) or
+          ((.additions | type) == \"number\" and .additions == (.additions | floor) and .additions >= 0 and
+           (.deletions | type) == \"number\" and .deletions == (.deletions | floor) and .deletions >= 0))))
+    ' '$f' >/dev/null"
   ok "$base: no DEV- ticket key appears" "! grep -q 'DEV-' '$f'"
   ok "$base: no pstonesudol string appears" "! grep -q 'pstonesudol' '$f'"
   ok "$base: no em dash appears" "! grep -Fq '$EM_DASH' '$f'"
@@ -520,5 +539,16 @@ ok "on-hold.json has open question rows including a null ticket and null since" 
   "jq -e '(.questions | type == \"array\" and length > 0 and any(.[]; .issue == null and .since == null))' '$EX/on-hold.json' >/dev/null"
 ok "failed-source.json has questions null and the orca-questions source failed" \
   "jq -e '.questions == null and any(.sources[]; .name == \"orca-questions\" and .state == \"failed\" and .message == \"orca questions read failed\")' '$EX/failed-source.json' >/dev/null"
+ok "working.json has a full shipped row and an older-style null title and counts row inside 3 days of generatedAt" \
+  "jq -e '
+    def epoch: fromdateiso8601;
+    (.generatedAt | epoch) as \$g |
+    (.shipped | any(.[]; .title != null and .repository != null and .url != null and .additions != null and .deletions != null and ((\$g - (.mergedAt | epoch)) <= 259200))) and
+    (.shipped | any(.[]; .title == null and .additions == null and .deletions == null and ((\$g - (.mergedAt | epoch)) <= 259200)))
+  ' '$EX/working.json' >/dev/null"
+ok "working.json has non-null line counts on its open pull requests" \
+  "jq -e '(.claims | map(select(.pr.state == \"open\")) | length > 0) and (.claims | map(select(.pr.state == \"open\")) | all(.[]; (.pr.additions | type) == \"number\" and (.pr.deletions | type) == \"number\"))' '$EX/working.json' >/dev/null"
+ok "nothing-active.json has shipped []" \
+  "jq -e '.shipped == []' '$EX/nothing-active.json' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]

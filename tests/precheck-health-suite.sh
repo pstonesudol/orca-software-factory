@@ -74,6 +74,7 @@ case "$1 $2" in
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
     case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "orca: simulated worker-show failure for $d" >&2; exit 1;; esac
+    if [ -n "$d" ] && [ -f "$T/worker-$d.json" ]; then cat "$T/worker-$d.json"; [ -z "${STUB_WORKER_RC:-}" ] || exit "$STUB_WORKER_RC"; exit 0; fi
     if [ -n "${STUB_WORKER_JSON:-}" ]; then printf '%s\n' "$STUB_WORKER_JSON"; else
       if [ "${STUB_WORKER_DOWN:-0}" = 1 ]; then echo '{"ok":true,"result":{"stage":"settled"}}';
       else echo '{"ok":true,"result":{"stage":"running"}}'; fi
@@ -127,7 +128,7 @@ defaults() {
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
   rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
   unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_WORKER_SHOW_FAIL_IDS STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW STUB_PR_5_LABELS_JSON STUB_PR_6_LABELS_JSON
-  rm -f "$STUB_LINEAR_LABELS_FILE"
+  rm -f "$STUB_LINEAR_LABELS_FILE" "$T"/worker-*.json
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
@@ -150,7 +151,15 @@ healthy() { # green, clean, thread free, recent head and a claim directory that 
   STUB_PR_LIST_JSON=$(factory_pr '[]' clean)
 }
 now() { date -u +%FT%TZ; }
-run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-health.sh" > "$T/out" 2> "$T/err" || rc=$?; }
+run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-health.sh" > "$T/out" 2> "$T/err" || rc=$?; wake_shape; }
+# DEV-816: an exit 0 must print one wake reason on stdout, and any other exit must print nothing there.
+WAKES=0; WAKE_BAD=""
+wake_shape() {
+  if [ "$rc" = 0 ]; then
+    WAKES=$((WAKES+1))
+    if [ "$(grep -c . "$T/out")" != 1 ]; then WAKE_BAD="$WAKE_BAD [exit 0 without exactly one reason line, run $WAKES]"; fi
+  elif [ -s "$T/out" ]; then WAKE_BAD="$WAKE_BAD [exit $rc printed on stdout: $(head -n 1 "$T/out")]"; fi
+}
 
 defaults
 run
@@ -213,6 +222,35 @@ open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"cle
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
 run
 ok "DEV-658 (F2d): a green stage fix pull request with no other blocker wakes the sweep" "[ $rc = 0 ]"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-1","dispatchStage":"fix","leadPending":"disp-1","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"conflict"}]'
+run
+ok "F20: a script-started worker waiting for its handoff skips its pull request blockers and stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-live","dispatchStage":"fix","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1 STUB_WORKER_JSON='{"ok":true,"result":{"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running"}}}}'
+ok "F20: a live fix worker skips its pull request blockers and stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-live' '$STUB_LOG' && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-done","dispatchStage":"fix","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1 STUB_WORKER_JSON='{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}}}}'
+ok "F20: a settled fix worker still reports the unresolved thread and wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-threads 4 acme/test-app' '$T/out'"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","dispatchId":"disp-old","dispatchStage":"fix","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+printf '%s\n' '{"ok":true,"result":{"worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}},"handedOnTo":"disp-new"}}' > "$T/worker-disp-old.json"
+printf '%s\n' '{"ok":true,"result":{"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running"}}}}' > "$T/worker-disp-new.json"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1
+ok "F20: a settled fix worker whose successor is still live stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-old' '$STUB_LOG' && grep -q 'worker-show --dispatch disp-new' '$STUB_LOG' && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"fix","dispatchId":"disp-1","dispatchStage":"fix","leadPending":"disp-1","stageStartedAt":"'"$(ago 60)"'","updatedAt":"'"$(ago 60)"'"}'
+claim ENG-2 '{"issue":"ENG-2","repo":"acme/test-app","stage":"done"}'
+open_prs '[{"number":5,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"},{"number":6,"headBranch":"factory/ENG-2","labels":[],"mergeable":"clean"}]'
+run STUB_THREADS=1
+ok "F20: an in-flight claim on the first pull request does not hide a later pull request blocker" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-threads 6 acme/test-app' '$T/out' && ! grep -q 'pr-threads 5' '$T/out'"
 
 defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","ownerAskedAt":"2020-01-01T00:00:00Z"}'
 echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
@@ -353,12 +391,28 @@ run
 mv "$T/watchdog.real" "$SF/bin/watchdog.sh"
 ok "a fixed WOULD line from a replaced dry run exits 0" "[ $rc = 0 ]"
 
+# F33: collect mode keeps every WOULD line one dry run prints, not only the first.
+defaults
+cp "$SF/bin/watchdog.sh" "$T/watchdog.real"
+printf '#!/bin/bash\necho "WOULD keep ENG-1: stage dev is still running"\necho "WOULD release ENG-2: stage dev idle"\nexit 0\n' > "$SF/bin/watchdog.sh"; chmod +x "$SF/bin/watchdog.sh"
+# shellcheck disable=SC2034 # read by the eval'd ok() assertion
+out=$(PRECHECK_HEALTH_COLLECT=1 "$SF/precheck-health.sh" 2> "$T/err"); rc=$?
+mv "$T/watchdog.real" "$SF/bin/watchdog.sh"
+ok "F33: collect mode reports every WOULD line from one dry run" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \$(printf '%s\n' \"\$out\" | grep -c '^dry-run watchdog WOULD ') = 2 ] && printf '%s\n' \"\$out\" | grep -q 'dry-run watchdog WOULD keep ENG-1' && printf '%s\n' \"\$out\" | grep -q 'dry-run watchdog WOULD release ENG-2'"
+
 defaults
 cp "$SF/bin/approvals.sh" "$T/approvals.real"
 printf '#!/bin/bash\necho "simulated approvals failure" >&2\nexit 1\n' > "$SF/bin/approvals.sh"; chmod +x "$SF/bin/approvals.sh"
 run
 mv "$T/approvals.real" "$SF/bin/approvals.sh"
 ok "a dry run exiting nonzero exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated approvals failure' '$T/err'"
+
+defaults
+cp "$SF/bin/watchdog.sh" "$T/watchdog.real"
+printf '#!/bin/bash\necho "first dry run failure line" >&2\necho "second dry run failure line" >&2\nexit 1\n' > "$SF/bin/watchdog.sh"; chmod +x "$SF/bin/watchdog.sh"
+run
+mv "$T/watchdog.real" "$SF/bin/watchdog.sh"
+ok "F35: a dry run failure with several output lines is flattened into one PRECHECK ERROR line" "[ $rc = 2 ] && [ \$(wc -l < '$T/err' | tr -d ' ') = 1 ] && grep -q 'first dry run failure line' '$T/err' && grep -q 'second dry run failure line' '$T/err'"
 
 defaults
 cp "$SF/bin/release-holds.sh" "$T/release-holds.real"
@@ -959,10 +1013,17 @@ ok "an unreadable pending removal target stays quiet and leaves the record untou
 healthy; claims_reset
 run
 ok "factory pull request with no claim directory exits 0 (orphaned claim)" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "an orphaned pull request decision names the repository and project" "grep -q 'orphan-pr 7 acme/test-app project=Test App' '$T/out'"
+
+healthy; claims_reset
+# shellcheck disable=SC2034 # read by the eval'd ok() assertion
+out=$(PRECHECK_HEALTH_COLLECT=1 STUB_PR_LIST_JSON='[{"number":7,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"},{"number":8,"headBranch":"factory/ENG-2","labels":[],"mergeable":"clean"}]' "$SF/precheck-health.sh" 2> "$T/err"); rc=$?
+ok "collect mode reports every orphaned pull request, not only the first" "[ $rc = 0 ] && [ ! -s '$T/err' ] && [ \$(printf '%s\n' \"\$out\" | grep -c '^orphan-pr') = 2 ] && printf '%s\n' \"\$out\" | grep -q 'orphan-pr 7 acme/test-app project=Test App' && printf '%s\n' \"\$out\" | grep -q 'orphan-pr 8 acme/test-app project=Test App'"
 
 healthy
 run STUB_PR_LIST_JSON="$(factory_pr '[]' conflict)"
 ok "mergeable conflict exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+ok "a conflict decision names the repository and project" "grep -q 'pr-conflict 7 acme/test-app project=Test App' '$T/out'"
 
 healthy
 run STUB_PR_LIST_JSON="$(factory_pr '[]' behind)"
@@ -1254,5 +1315,7 @@ ok "gitlab CI switched off (cr_checks exit 3) wakes the sweep instead of exiting
 gl_healthy
 run STUB_GL_JOBS_FAIL=1
 ok "transient gitlab checks read failure still exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err'"
+
+ok "every exit 0 in this suite printed exactly one wake reason and no other exit printed on stdout (DEV-816)" "[ \"\$WAKES\" -gt 5 ] && [ -z \"\$WAKE_BAD\" ] || { echo \"\$WAKE_BAD\"; false; }"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

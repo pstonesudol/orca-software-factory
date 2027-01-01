@@ -36,17 +36,17 @@ orca automations create --name "Factory event: gitlab webhook" --on 'webhook.cal
 # (every 30 minutes) is the fallback: it reaches the same claims and merge requests on its own schedule, just not
 # within seconds of the event.
 
-orca automations create --name "Factory health sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-health.sh" --prompt "$(cat prompts/health-sweep.txt)"
+orca automations create --name "Factory health sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/bin/sweep.sh health" --precheck-timeout 600 --prompt "$(cat prompts/health-sweep.txt)"
 
-orca automations create --name "Factory idea sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-ideas.sh" --prompt "$(cat prompts/idea-sweep.txt)"
+orca automations create --name "Factory idea sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/bin/sweep.sh ideas" --precheck-timeout 600 --prompt "$(cat prompts/idea-sweep.txt)"
 
-orca automations create --name "Factory intake sweep" --trigger "*/10 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-intake.sh" --prompt "$(cat prompts/intake-sweep.txt)"
+orca automations create --name "Factory intake sweep" --trigger "*/10 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/bin/sweep.sh intake" --precheck-timeout 600 --prompt "$(cat prompts/intake-sweep.txt)"
 
 # Approval sweep, every minute. The live automation is created by Factory Lead after the owner agrees; the
 # every-minute cadence (* * * * *) is confirmed when it is created, and the live pickup time is not factory
 # verified. No repository scope is needed: a cron automation has none, and project and exclusion filtering
 # lives in the precheck and in the prompt.
-orca automations create --name "Factory approval sweep" --trigger "* * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-approvals.sh" --prompt "$(cat prompts/approval-sweep.txt)"
+orca automations create --name "Factory approval sweep" --trigger "* * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/bin/sweep.sh approvals" --precheck-timeout 600 --prompt "$(cat prompts/approval-sweep.txt)"
 
 # Weekly score summary, read-only. Cron cadence is a placeholder (Monday 09:00) to be confirmed by the owner.
-orca automations create --name "Factory score summary" --trigger "0 9 * * 1" --bot "$BOT" --agent opencode --runs-in new --results-to chat --prompt "$(cat prompts/score-summary-sweep.txt)"
+orca automations create --name "Factory score summary" --trigger "0 9 * * 1" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/bin/sweep.sh score-summary" --precheck-timeout 600 --prompt "$(cat prompts/score-summary-sweep.txt)"
