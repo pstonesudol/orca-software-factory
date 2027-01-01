@@ -934,7 +934,7 @@ if [ "$REMOTE" = 1 ]; then
       | map(
           . as $rec
           | ($rec.state // {}) as $s
-          | ([ $s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt ] | map(ts) | map(select(. != null))) as $tsl
+          | ([ $s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt, $s.reviewRouteAt ] | map(ts) | map(select(. != null))) as $tsl
           | { key: $rec.key,
               stage: (if ($s.stage | type) == "string" then $s.stage else null end),
               lastProgressAt: (if ($tsl | length) > 0 then ($tsl | sort | last) else null end) }
@@ -1004,7 +1004,7 @@ if [ "$REMOTE" = 1 ]; then
                   end
              end) as $repo
           | ($repo // {}) as $rr
-          | ([ $s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt ] | map(ts) | map(select(. != null))) as $tsl
+          | ([ $s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt, $s.reviewRouteAt ] | map(ts) | map(select(. != null))) as $tsl
           | { key: $rec.key,
               stage: (if ($s.stage | type) == "string" then $s.stage else null end),
               lastProgressAt: (if ($tsl | length) > 0 then ($tsl | sort | last) else null end),
@@ -2047,7 +2047,7 @@ def claim_out:
        then [$s.skipped[] | slug_str | select(. != null)] else null end) as $skipped
     | ($s.startedAt | ts) as $started
     | ($s.stageStartedAt | ts) as $stage_started
-    | ([$s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt] | map(ts) | map(select(. != null))) as $ts_list
+    | ([$s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt, $s.reviewRouteAt] | map(ts) | map(select(. != null))) as $ts_list
     | (if ($ts_list | length) > 0 then ($ts_list | sort | last) else null end) as $lp
     | ($s.reviewWaitUntil | epoch_int) as $rw
     | ($rw | iso_of) as $rw_iso
