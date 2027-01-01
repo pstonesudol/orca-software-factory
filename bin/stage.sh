@@ -137,8 +137,7 @@ case $S in
   if [ "$R_MODE" = short ]; then
     R_DIFF_GUIDE="Review the difference since the approved commit $R_BASE (run git fetch origin $BASE_BRANCH first; git diff $R_BASE..$R_HEAD) and the code it touches."
     R_SCOPE_BODY=""
-    if { [ -f "$TMP/$K-short-scope.tsv" ] && [ ! -s "$TMP/$K-short-scope.tsv" ]; } \
-      || { [ ! -f "$TMP/$K-short-scope.tsv" ] && "$SF/bin/review-scope.sh" base-merge "$K" "$R_BASE" "$R_HEAD" >/dev/null 2>&1; }; then
+    if "$SF/bin/review-scope.sh" base-merge "$K" "$R_BASE" "$R_HEAD" >/dev/null 2>&1; then
       R_SCOPE_BODY="This range holds only a clean merge of the base branch with no own changed lines. Check that the code this pull request changes (git diff origin/$BASE_BRANCH...$R_HEAD, named as touched code, not re-reviewed line by line) still fits the code it calls or is called by on the new base."
     fi
   else

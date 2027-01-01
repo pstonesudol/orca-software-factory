@@ -308,6 +308,10 @@ decide() {
     printf 'full blocking-finding\n'; return 0
   fi
   approved=$(jq -r '.reviewRounds.rounds[-1].head' "$f")
+  if [ "$approved" = "$head" ]; then
+    write_scope_fields "$f" "$head" full || true
+    printf 'full same-head\n'; return 0
+  fi
   range_shape "$w" "$approved" "$head"; rc=$?
   if [ "$rc" != 0 ]; then
     write_scope_fields "$f" "$head" full || true

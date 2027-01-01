@@ -248,8 +248,7 @@ case $CMD in
   if [ "$R_MODE" = short ]; then
     R_DIFF_LINE="Review the difference since the approved commit $R_BASE for this head only (git diff $R_BASE..$HEAD) and the code it touches."
     R_EXTRA=""
-    if { [ -f "$TMP/$K-short-scope.tsv" ] && [ ! -s "$TMP/$K-short-scope.tsv" ]; } \
-      || { [ ! -f "$TMP/$K-short-scope.tsv" ] && "$SF/bin/review-scope.sh" base-merge "$K" "$R_BASE" "$HEAD" >/dev/null 2>&1; }; then
+    if "$SF/bin/review-scope.sh" base-merge "$K" "$R_BASE" "$HEAD" >/dev/null 2>&1; then
       R_EXTRA="This range holds only a clean merge of the base branch with no own changed lines. Check that the code this pull request changes (git diff origin/$BASE_BRANCH...$HEAD, named as touched code, not re-reviewed line by line) still fits the code it calls or is called by on the new base."
     fi
     R_MINOR=$(jq -r '[ .reviewRounds.findings[]? | select(.status == "open" and .blocking == false) | "\(.id) [non-blocking]: \(.text)" ] | join("\n")' "$F" 2>/dev/null) || R_MINOR=""

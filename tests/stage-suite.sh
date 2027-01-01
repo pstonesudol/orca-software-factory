@@ -585,7 +585,34 @@ ok "short review prompt: lists open minor findings for context" "grep -q '^Open 
 ok "short review prompt: carries the scoped changed files checklist" "grep -q '^## Changed files checklist$' '$SPEC50' && grep -qF -- '- follow.sh' '$SPEC50' && ! grep -qF -- '- approved.sh' '$SPEC50'"
 rm -f "$SF/tmp/ENG-50-short-scope.tsv"; : > "$SF/tmp/ENG-50-short-scope.tsv"
 SPEC50B=$("$SF/bin/stage.sh" ENG-50 review 2>"$T/err50b")
-ok "base merge only prompt: says the range holds only a clean merge and names touched code" "grep -q 'range holds only a clean merge of the base branch with no own changed lines' '$SPEC50B' && grep -q 'named as touched code, not re-reviewed line by line' '$SPEC50B'"
+ok "empty scope list without a clean base merge does not claim it holds only a clean merge" "! grep -q 'range holds only a clean merge' '$SPEC50B'"
+
+# A real clean base merge only range gets the base merge wording and touched code guidance.
+git init -q --bare -b main "$T/stage-base-origin.git"
+git init -q -b main "$T/stage-base-seed"
+git -C "$T/stage-base-seed" config user.email factory@example.com
+git -C "$T/stage-base-seed" config user.name "Software Factory"
+printf 'base\n' > "$T/stage-base-seed/base.sh"
+git -C "$T/stage-base-seed" add base.sh
+git -C "$T/stage-base-seed" commit -q -m init
+git -C "$T/stage-base-seed" remote add origin "$T/stage-base-origin.git"
+git -C "$T/stage-base-seed" push -q origin main
+WT53="$HOME/orca/workspaces/test-app/eng-53-wt"
+rm -rf "$WT53"; git clone -q "$T/stage-base-origin.git" "$WT53"
+git -C "$WT53" config user.email factory@example.com; git -C "$WT53" config user.name "Software Factory"
+printf 'own\n' > "$WT53/own.sh"; git -C "$WT53" add own.sh; git -C "$WT53" commit -q -m "own"
+APP53=$(git -C "$WT53" rev-parse HEAD)
+git clone -q "$T/stage-base-origin.git" "$T/stage-base-other"
+git -C "$T/stage-base-other" config user.email factory@example.com; git -C "$T/stage-base-other" config user.name "Software Factory"
+printf 'base moved\n' >> "$T/stage-base-other/base.sh"; git -C "$T/stage-base-other" add base.sh; git -C "$T/stage-base-other" commit -q -m "base moves"; git -C "$T/stage-base-other" push -q origin main
+git -C "$WT53" fetch -q origin main
+git -C "$WT53" -c user.email=factory@example.com -c user.name="Software Factory" merge -q --no-edit origin/main
+M53=$(git -C "$WT53" rev-parse HEAD)
+mkdir -p "$SF/state/claims/test-app/ENG-53"
+jq -n --arg h "$M53" --arg b "$APP53" '{issue:"ENG-53",stage:"review",reviewMode:"short",reviewScopeHead:$h,reviewShortBase:$b,reviewRounds:{pr:53,rounds:[{round:1,verdict:"APPROVED",head:$b}],findings:[]}}' > "$SF/state/claims/test-app/ENG-53/state.json"
+: > "$SF/tmp/ENG-53-short-scope.tsv"
+SPEC53=$("$SF/bin/stage.sh" ENG-53 review 2>"$T/err53")
+ok "base merge only prompt: says the range holds only a clean merge and names touched code" "grep -q 'range holds only a clean merge of the base branch with no own changed lines' '$SPEC53' && grep -q 'named as touched code, not re-reviewed line by line' '$SPEC53'"
 mkdir -p "$SF/state/claims/test-app/ENG-51"; cp "$SF/state/claims/test-app/ENG-50/state.json" "$SF/state/claims/test-app/ENG-51/state.json"
 jq --arg h "$HEAD50" --arg b "$APP50" '.issue="ENG-51" | .reviewMode="full" | .reviewScopeHead=$h | del(.reviewShortBase) | .shortReviewPending={head:$h,shortBase:$b,verdict:"APPROVED",findingsFile:"/dev/null",at:"2026-01-01T00:00:00Z"}' "$SF/state/claims/test-app/ENG-51/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SF/state/claims/test-app/ENG-51/state.json"
 mkdir -p "$HOME/orca/workspaces/test-app/eng-51-wt"; rm -rf "$HOME/orca/workspaces/test-app/eng-51-wt"; cp -R "$WT50" "$HOME/orca/workspaces/test-app/eng-51-wt"

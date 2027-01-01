@@ -76,6 +76,10 @@ ok "approved base: small linear change is short" "[ $rc = 0 ] && [ \"\$out\" = '
 ok "approved base: records reviewMode, head and base" "jq -e --arg h '$H' --arg b '$BASE' '.reviewMode==\"short\" and .reviewScopeHead==\$h and .reviewShortBase==\$b' \"\$(claim_file C1)\" >/dev/null"
 ok "approved base: writes non-empty scope files" "[ -s '$SF/tmp/C1-short-scope.tsv' ] && [ -s '$SF/tmp/C1-short-scope.diff' ]"
 
+claim_ok C1 "$H" '.reviewApproved=true | .reviewPostedHead="'$H'"'
+out=$(decide_out C1 "$H")
+ok "re-reviewing the already approved head is full and not a short empty range" "[ \"\$out\" = 'full same-head' ] && jq -e '.reviewMode==\"full\" and (has(\"reviewShortBase\")|not)' \"\$(claim_file C1)\" >/dev/null"
+
 # latest round changes requested, even with APPROVED fullVerdict metadata
 setup_case C2
 ( cd "$W" && printf 'echo two\n' >> base.sh ) && H=$(commit_all "$W" "small change")
