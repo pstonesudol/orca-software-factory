@@ -1454,10 +1454,10 @@ jq '.shortReviewPending={head:"aaaa1111",shortBase:"bbbb2222",verdict:"APPROVED"
 cp "$F" "$T/wd-short-before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-short-dry" 2>&1; rc=$?
-ok "held short review on timeout --dry: WOULD park, no release and no change" "[ $rc = 0 ] && grep -q 'WOULD park ENG-1: review work in flight' '$T/log/wd-short-dry' && ! grep -q 'WOULD release' '$T/log/wd-short-dry' && cmp -s '$F' '$T/wd-short-before'"
+ok "held short review on timeout --dry: WOULD release through the normal timeout path and change nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1: stage review idle' '$T/log/wd-short-dry' && ! grep -q 'WOULD park' '$T/log/wd-short-dry' && cmp -s '$F' '$T/wd-short-before'"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-short-timeout" 2>&1; rc=$?
-ok "held short review on timeout: parked without release or needs-human" "[ $rc = 0 ] && grep -q '^parked ENG-1: review work in flight' '$T/log/wd-short-timeout' && ! grep -q 'needs-human\|worker-stop' '$STUB_LOG' && jq -e '.stage==\"review\" and .shortReviewPending.head==\"aaaa1111\"' '$F' >/dev/null"
+ok "held short review on timeout: releases the claim with needs-human instead of parking forever" "[ $rc = 0 ] && grep -q '^released ENG-1: stage review idle' '$T/log/wd-short-timeout' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
 state review "$NOW" "" "$NOW"
 jq '.reviewNeedsFullHead="cccc3333" | .reviewMode="full" | .reviewScopeHead="cccc3333"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"

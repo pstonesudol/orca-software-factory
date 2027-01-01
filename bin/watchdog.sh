@@ -316,6 +316,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   fi
   SHORT_PENDING_HEAD=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.head // "") else "" end' "$F" 2>/dev/null) || SHORT_PENDING_HEAD=""
   NEEDS_FULL_HEAD=$(jq -r 'if (.reviewNeedsFullHead|type)=="string" and .reviewNeedsFullHead != "" and .reviewNeedsFullHead != ((.reviewPostedHead // "")|tostring) then .reviewNeedsFullHead else "" end' "$F" 2>/dev/null) || NEEDS_FULL_HEAD=""
+  SHORT_REVIEW_IN_FLIGHT=0
   if [ "$STAGE" = "review" ] && { [ -n "$SHORT_PENDING_HEAD" ] || [ -n "$NEEDS_FULL_HEAD" ]; }; then
     RHEAD_LABEL=$SHORT_PENDING_HEAD
     [ -n "$RHEAD_LABEL" ] || RHEAD_LABEL=$NEEDS_FULL_HEAD
@@ -324,13 +325,10 @@ for K in $("$SF/bin/claimctl.sh" active all); do
       [ $DRY = 1 ] || log "$K" watchdog "review work in flight for head ${RHEAD_LABEL:0:7} (not settled, not mergeable)"
       unlock_claim; continue
     fi
-    if [ $DRY = 1 ]; then
-      echo "WOULD park $K: review work in flight for head ${RHEAD_LABEL:0:7} timeout reached (limit ${LIMIT}m, no release)"
-    else
-      log "$K" watchdog "review work in flight for head ${RHEAD_LABEL:0:7} parked on timeout (limit ${LIMIT}m), no release"
-      echo "parked $K: review work in flight for head ${RHEAD_LABEL:0:7} on timeout, no release"
-    fi
-    unlock_claim; continue
+    # Past the stage timeout this is ordinary review work: fall through to the normal
+    # timeout path, which probes the worker and releases with needs-human (or keeps a
+    # live worker up to the hard cap), but never reruns a merge for a held verdict.
+    SHORT_REVIEW_IN_FLIGHT=1
   fi
   if lead_handoff_waiting "$F"; then
     HANDOFF_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
@@ -392,7 +390,8 @@ for K in $("$SF/bin/claimctl.sh" active all); do
       fi
     fi
   fi
-  RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
+  RWU=""
+  [ "$SHORT_REVIEW_IN_FLIGHT" = 1 ] || RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
   if [ "$AGE_NOHB" -gt "$LIMIT" ] || { [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; }; then
     : > "$ERRF"
     if OUT=$(retry orca linear issue "$K" --json 2>"$ERRF"); then
