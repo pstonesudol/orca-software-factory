@@ -20,6 +20,7 @@
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 . "$(dirname "$0")/merge-queue.sh" || exit 2
 . "$(dirname "$0")/merge-verify.sh" || exit 2
+. "$(dirname "$0")/test-rerun.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 # Include this process's PID in every lock owner name: a second merge.sh for the same ticket that takes over a stale lock
 # (for example after a long sleep) gets a different owner, so the old process can neither refresh nor release the new
@@ -175,13 +176,45 @@ check_gate_head() { # CONTEXT MAC_DONE HEAD
   fi
   return 0
 }
+# apply_test_rerun_poll LINES POLL: adjust per-name check lines for the rerun entries reported by test_rerun_poll.
+# In-flight or unreadable entries and a pass whose check row has not caught up yet (stale fail or vanished row)
+# count as pending, so that side can never be accepted as passed until the fresh row does.
+apply_test_rerun_poll() { # LINES POLL
+  local lines=$1 poll=$2 state chk cur newlines="$1"
+  while IFS=$'\t' read -r state chk; do
+    [ -n "$chk" ] || continue
+    case "$state" in
+      inflight|readerr)
+        if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
+          newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="pending"} {print}')
+        else
+          newlines="${newlines:+$newlines$'\n'}pending"$'\t'"$chk"
+        fi;;
+      passed)
+        cur=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" '$2==n{print $1; exit}')
+        if [ "$cur" != pass ]; then
+          if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
+            newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="pending"} {print}')
+          else
+            newlines="${newlines:+$newlines$'\n'}pending"$'\t'"$chk"
+          fi
+        fi;;
+    esac
+  done <<< "$poll"
+  printf '%s\n' "$newlines"
+}
+
 wait_gates() { # [CONTEXT]
   local ctx=${1:-} gated=0
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
-  local s="" rc lasterr="" ci_done=0
+  local s="" rc lasterr="" ci_done=0 last_read_ok=0 active_reset_head=""
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
   local label st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
+  local tr_poll="" tr_state="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
+  local st_eff=""
   WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
+  TR_PRS_JSON="[$PR]"
+  TR_PR=$PR
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))
@@ -200,6 +233,11 @@ wait_gates() { # [CONTEXT]
     restart_after=$(( pm_rounds / 2 ))
     [ "$restart_after" -ge 1 ] || restart_after=1
   fi
+  # Pin the head for the ungated wait too, but only for rerun decisions; a failed read leaves it empty and never
+  # blocks today's path.
+  if [ -z "$head" ]; then
+    head=$(cr_view "$R" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || head=""
+  fi
   while :; do
     [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
     refresh_locks
@@ -211,8 +249,11 @@ wait_gates() { # [CONTEXT]
     fi
     if [ "$ci_done" = 0 ]; then
       total=$((total+1))
+      tr_poll=""
+      if [ -n "$head" ]; then tr_poll=$(test_rerun_poll "$K" "$R" "$head" ci 2>/dev/null) || tr_poll=""; fi
       s=$(req); rc=$?
       if [ $rc -ne 0 ]; then
+        last_read_ok=0
         active=$((active+1)); last_queued=0; lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
         if [ $rc -eq 3 ]; then
           # A Linux failure read while the head may have moved in the same poll names neither the old nor the new
@@ -221,11 +262,22 @@ wait_gates() { # [CONTEXT]
           WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1
         fi
       else
+        last_read_ok=1
+        if [ -n "$tr_poll" ]; then s=$(apply_test_rerun_poll "$s" "$tr_poll"); fi
+        if [ -n "$tr_poll" ] && printf '%s\n' "$tr_poll" | grep -q $'^readerr\t'; then
+          active=$((active+1)); last_queued=0; lasterr="could not read the test rerun run"
+        fi
         if printf '%s\n' "$s" | grep -q $'^fail\t'; then
           if [ "$gated" = 1 ]; then check_gate_head "$ctx" "$mac_done" "$head" || return 6; fi
-          WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1
-        fi
-        if checks_ok "$s"; then
+          names=$(printf '%s\n' "$s" | awk -F'\t' '$1=="fail"{print $2}')
+          offer="none"
+          if [ -n "$head" ]; then offer=$(test_rerun_offer "$K" "$R" "$head" ci "$names" "$PR" 2>/dev/null) || offer="none"; fi
+          case "$offer" in
+            requested) active=0; last_queued=0;;
+            wait) last_queued=0;;
+            *) WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1;;
+          esac
+        elif checks_ok "$s"; then
           ci_done=1
         elif checks_queued_wait "$s"; then
           last_queued=1
@@ -235,6 +287,24 @@ wait_gates() { # [CONTEXT]
       fi
       if [ "$ci_done" = 0 ] && { [ "$active" -ge "$active_budget" ] || [ "$total" -ge "$total_budget" ]; }; then
         if [ "$gated" = 1 ]; then check_gate_head "$ctx" "$mac_done" "$head" || return 6; fi
+        if [ "$active" -ge "$active_budget" ] && [ "$total" -lt "$total_budget" ] && [ "$last_read_ok" = 1 ] && { [ -z "$head" ] || [ "$active_reset_head" != "$head" ]; }; then
+          stop_out=""
+          if [ -n "$head" ] && [ -n "$s" ]; then
+            TR_HEAD_PR=$PR
+            stop_out=$(test_rerun_stop_check "$K" "$R" "$head" ci "$s" 2>/dev/null) || stop_out=""
+          fi
+          if [ "${stop_out%%$'\t'*}" = stopping ]; then
+            stop_rid=$(printf '%s\n' "$stop_out" | awk -F'\t' '{print $2}')
+            stop_checks=$(printf '%s\n' "$stop_out" | awk -F'\t' '{print $3}')
+            active_reset_head=$head
+            active=0; last_queued=0
+            log "$K" merge "test rerun: active limit reached, stopping run $stop_rid on ${head:0:12} to rerun failed jobs ($stop_checks)"
+            cr_cancel_run "$R" "$stop_rid" >/dev/null 2>&1 || true
+            s=""
+            [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
+            continue
+          fi
+        fi
         if [ "$active" -ge "$active_budget" ]; then
           if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
         elif [ "$last_queued" = 1 ]; then
@@ -249,11 +319,38 @@ wait_gates() { # [CONTEXT]
     fi
     if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
       pm_round=$((pm_round+1))
+      pm_poll=""
+      if [ -n "$head" ]; then pm_poll=$(test_rerun_poll "$K" "$R" "$head" pm 2>/dev/null) || pm_poll=""; fi
+      pm_state=$(printf '%s\n' "$pm_poll" | awk -F'\t' -v c="$ctx" '$2==c{print $1; exit}')
+      if [ "$pm_state" = readerr ]; then
+        PM_MSG="could not read the test rerun run for $ctx on ${head:0:12}"
+        echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6
+      fi
       detail=$(retry cr_commit_status_detail "$R" "$head" "$ctx"); rc=$?
       [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
       st=$(printf '%s\n' "$detail" | sed -n '1p')
       url=$(printf '%s\n' "$detail" | sed -n '2p')
+      st_eff=$st
       case "$st" in
+        pass)
+          if [ "$pm_state" = inflight ]; then st_eff=pending; fi;;
+        fail)
+          case "$pm_state" in
+            inflight|passed) st_eff=pending;;
+            failed) st_eff=fail;;
+            *)
+              offer=$(test_rerun_offer "$K" "$R" "$head" pm "" "$PR" "$ctx" 2>/dev/null) || offer="none"
+              case "$offer" in
+                requested|wait) st_eff=pending; PM_STARTED=1; pending_streak=0;;
+                *) st_eff=fail;;
+              esac;;
+          esac;;
+        pending)
+          if [ -n "$pm_state" ]; then st_eff=pending; PM_STARTED=1; pending_streak=0; fi;;
+        none)
+          case "$pm_state" in inflight|passed) st_eff=pending; PM_STARTED=1; pending_streak=0;; esac;;
+      esac
+      case "$st_eff" in
         pass)
           PM_HEAD="$head"; PM_DONE=1; mac_done=1
           log "$K" merge "preMergeStatus $ctx passed on ${head:0:12}"
@@ -271,22 +368,25 @@ wait_gates() { # [CONTEXT]
               PM_RUN_ID="$run_id"
             fi
           fi
-          pending_streak=$((pending_streak + 1))
-          if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
-            restarts=$((restarts + 1)); pending_streak=0
-            label=$(pre_merge_status_label)
-            log "$K" merge "preMergeStatus $ctx: status stayed pending on ${head:0:12}, restarting run with label $label"
-            echo "preMergeStatus $ctx: status stayed pending, restarting run on ${head:0:12}"
-            start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
-            [ $rc -eq 0 ] || { GATE_FAIL_SIDE=pm; return "$rc"; }
-            cur_run_id=""
-            if [ -n "$url" ]; then cur_run_id=$(pre_merge_run_id "$url") || cur_run_id=""; fi
-            if [[ "$cur_run_id" =~ ^[0-9]+$ ]] && [ "$cur_run_id" != "${PM_REPLACED_RUN:-}" ]; then
-              PM_REPLACED_RUN="$cur_run_id"
+          # A test rerun in flight never fires the half-wait label restart.
+          if [ -z "$pm_state" ]; then
+            pending_streak=$((pending_streak + 1))
+            if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
+              restarts=$((restarts + 1)); pending_streak=0
+              label=$(pre_merge_status_label)
+              log "$K" merge "preMergeStatus $ctx: status stayed pending on ${head:0:12}, restarting run with label $label"
+              echo "preMergeStatus $ctx: status stayed pending, restarting run on ${head:0:12}"
+              start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+              [ $rc -eq 0 ] || { GATE_FAIL_SIDE=pm; return "$rc"; }
+              cur_run_id=""
+              if [ -n "$url" ]; then cur_run_id=$(pre_merge_run_id "$url") || cur_run_id=""; fi
+              if [[ "$cur_run_id" =~ ^[0-9]+$ ]] && [ "$cur_run_id" != "${PM_REPLACED_RUN:-}" ]; then
+                PM_REPLACED_RUN="$cur_run_id"
+              fi
+              PM_RUN_ID=""
+              PM_STARTED_HERE=1
+              PM_RUN_HEAD="$head"
             fi
-            PM_RUN_ID=""
-            PM_STARTED_HERE=1
-            PM_RUN_HEAD="$head"
           fi;;
         none) pending_streak=0;;
         *) PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6;;
@@ -383,6 +483,11 @@ request_pre_merge_status() { # CONTEXT
       PM_RUN_HEAD="$head"
       return 0;;
     fail)
+      if test_rerun_resume "$K" "$R" "$head" "$ctx" "$PR"; then
+        PM_STARTED=1
+        echo "preMergeStatus $ctx failed on ${head:0:12}; retrying failed test groups once"
+        return 0
+      fi
       PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
       echo "$PM_MSG"; return 1;;
     *)

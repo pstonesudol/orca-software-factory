@@ -65,6 +65,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
+. "$(dirname "$0")/test-rerun.sh" || exit 2
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 # Remove the temporary files approval-diff.sh writes for every exit path. remediate.sh registers no other EXIT trap.
 cleanup_tmp() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; }
@@ -1244,6 +1245,38 @@ while [ "$i" -lt "$COUNT" ]; do
       STALE_CLASH_REVIEW=1
     else
       HAS_NON_CLASH=1
+    fi
+  fi
+  # One automatic rerun of failed Mac or Linux test groups per commit: at stage fix with no live worker, when the
+  # failing required checks are the only blocker, ask the helper whether to request it, wait for it or skip while it
+  # is in flight. A rerun never counts a round or starts a worker; a stale in-flight entry follows today's path.
+  if [ "$STAGE" = fix ] && [ -n "$CUR_HEAD" ]; then
+    TR_PRS_JSON="[$PR]"
+    TR_PR=$PR
+    test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" ci >/dev/null 2>&1 || true
+    if [ -n "$CHECKS_FAILED_NAMES" ] && [ "${#BLOCKERS[@]}" -eq 1 ] && [ "${BLOCKERS[0]}" = "failing required checks: $CHECKS_FAILED_NAMES" ]; then
+      TR_ACTIVE=$(test_rerun_active_names "$K" "$CUR_HEAD" "$CHECKS_FAILED_NAMES" "$(ci_total_wait_minutes)" 2>/dev/null) || TR_ACTIVE=""
+      TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$CHECKS_FAILED_NAMES" 2>/dev/null) || TR_PRESENT=""
+      if [ -n "$TR_ACTIVE" ]; then
+        TR_NAMES=$(printf '%s\n' "$TR_ACTIVE" | tr '\n' ',' | sed 's/,$//')
+        echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+        [ "$DRY" = 1 ] || log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
+        unlock_claim; continue
+      fi
+      if [ -z "$TR_PRESENT" ]; then
+        if [ "$DRY" = 1 ]; then
+          echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
+          unlock_claim; continue
+        fi
+        TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" ci "$CHECKS_FAILED_NAMES" "$PR" 2>/dev/null) || TR_OFFER="none"
+        case "$TR_OFFER" in
+          requested|wait)
+            TR_NAMES=$(printf '%s\n' "$CHECKS_FAILED_NAMES" | tr '\n' ',' | sed 's/,$//')
+            echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+            log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
+            unlock_claim; continue;;
+        esac
+      fi
     fi
   fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then

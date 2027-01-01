@@ -140,3 +140,12 @@ jobs:
 With bot merging off, `bin/merge.sh` never adds the label, so the owner adds `preMergeStatusLabel` to the pull request by hand when the extra test is needed before a manual merge.
 With bot merging on, `bin/merge.sh` adds the label inside the merge queue lock after updating the branch, so the extra test runs on the exact commit being merged.
 This is an owner action and the example policy ships with the gate empty; see [POLICY.md](../POLICY.md) for the full key reference and [merge.md](merge.md) for merge modes.
+
+## One rerun of a failed test group
+
+When a required Mac or Linux test group fails or times out, the factory reruns the failed jobs of that workflow run once on the same commit.
+The preMergeStatus context counts as a test group, so a failed or timed out macOS run is rerun once through the same GitHub failed jobs request.
+Lint, PR title, PR description and any unidentified check are never rerun.
+The rerun gets no extra time beyond the existing wait limits, and a second failure, an unreadable result or a moved commit follows the normal failure path.
+A pass on the second try is logged once with the suite and test names where they can be read, and appears in the weekly report printed by `bin/worker-report.sh`.
+A rerun does not count a repair round and keeps the owner's approval.

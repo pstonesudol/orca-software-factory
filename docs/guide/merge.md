@@ -156,3 +156,8 @@ Cleanup deletes nothing when the lock is held or when the branch listing fails, 
 A dry run of `bin/cleanup.sh` takes no lock and deletes nothing.
 After the owner switches the up to date rule off, a merge by hand is no longer forced to retest, while single merges by the factory still require an up to date, tested branch and still update and retest before merging.
 GitHub's own merge queue is not available on a repository owned by a personal account, and the factory does not switch it on; it would replace this feature if the repository ever moved to an organization, at the cost of `merge_group` support, one merge method and the factory's own approval gates.
+When a required Mac or Linux test group fails or times out on a commit, the factory reruns the failed jobs of its workflow run once on the same commit and continues only if the full result is a pass.
+Only Mac and Linux test checks qualify, never lint, PR title, PR description or an unidentified check.
+Each pass on the second try is logged once with the check, job, suite and test names from the job log, or with a note that the names were not readable.
+The rerun gets no extra time beyond the existing total wait limits, does not use up a repair round and keeps the owner's approval.
+A second failure, an unreadable result or a moved commit follows today's path unchanged, and GitLab keeps today's behavior.

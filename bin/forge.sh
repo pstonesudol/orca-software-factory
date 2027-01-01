@@ -70,6 +70,15 @@
 #     FG_UNSUPPORTED with a clear message.
 #   cr_cancel_run REPO RUN_ID -> cancels that GitHub Actions workflow run. Used by bin/lib.sh's cancel_pre_merge_run
 #     on the Linux failure path. GitLab exits FG_UNSUPPORTED with a clear message.
+#   cr_commit_runs REPO SHA -> array of {id,name,attempt,status,conclusion,headSha,createdAt} for all workflow runs on
+#     SHA (all pages). A failed read keeps its exit code and an unparseable answer fails. GitLab exits FG_UNSUPPORTED.
+#   cr_run_detail REPO RUN_ID -> one object of the same shape for that run. GitLab exits FG_UNSUPPORTED.
+#   cr_run_jobs REPO RUN_ID -> array of {id,name,status,conclusion} for the run's latest attempt (all pages).
+#     GitLab exits FG_UNSUPPORTED.
+#   cr_job_log REPO JOB_ID -> the raw log text of that job on stdout (GitHub's escape sequence refusal is handled
+#     inside forge-github.sh). GitLab exits FG_UNSUPPORTED.
+#   cr_rerun_failed REPO RUN_ID -> reruns the failed jobs and their dependents of that workflow run (a write guarded by
+#     FORGE_READONLY). GitLab exits FG_UNSUPPORTED.
 #   cr_list_comments REPO NUMBER -> array of {id, author, authorIsBot, body, createdAt}. On GitLab these are the merge
 #     request's non-system notes (GitLab's own activity notes, such as "added 1 commit", are a different concept from a
 #     GitHub issue comment and are never included).
@@ -143,13 +152,14 @@
 # posts, so quoted text can never be mistaken for a quick action either.
 #
 # Read only: cr_view, cr_list, cr_checks, cr_commit_status, cr_commit_status_url, cr_commit_status_detail, cr_run_state,
+#   cr_commit_runs, cr_run_detail, cr_run_jobs, cr_job_log,
 #   cr_diff, cr_compare_diff, cr_merge_base,
 #   cr_branch_tip, cr_compare_files, cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads,
 #   cr_list_review_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami, cr_pr_commits,
 #   cr_ci_runs, cr_label_events.
 # Write: cr_create, cr_set_title_body, cr_mark_ready, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap,
 #   cr_update_from_base, cr_squash_merge, cr_resolve_thread, cr_create_branch, cr_delete_branch, cr_merge_into,
-#   cr_cancel_run.
+#   cr_cancel_run, cr_rerun_failed.
 #   FORGE_READONLY=1 makes every write function print a message and return 99
 #   instead of acting (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
 FORGE="${FORGE:-github}"
@@ -203,6 +213,10 @@ cr_commit_status()        { _fg_dispatch commit_status "$@"; }
 cr_commit_status_url()    { _fg_dispatch commit_status_url "$@"; }
 cr_commit_status_detail() { _fg_dispatch commit_status_detail "$@"; }
 cr_run_state()            { _fg_dispatch run_state "$@"; }
+cr_commit_runs()          { _fg_dispatch commit_runs "$@"; }
+cr_run_detail()           { _fg_dispatch run_detail "$@"; }
+cr_run_jobs()             { _fg_dispatch run_jobs "$@"; }
+cr_job_log()              { _fg_dispatch job_log "$@"; }
 cr_diff()                { _fg_dispatch diff "$@"; }
 cr_compare_diff()        { _fg_dispatch compare_diff "$@"; }
 cr_merge_base()           { _fg_dispatch merge_base "$@"; }
@@ -239,3 +253,4 @@ cr_create_branch()       { _fg_dispatch_w create_branch "$@"; }
 cr_delete_branch()       { _fg_dispatch_w delete_branch "$@"; }
 cr_merge_into()          { _fg_dispatch_w merge_into "$@"; }
 cr_cancel_run()          { _fg_dispatch_w cancel_run "$@"; }
+cr_rerun_failed()        { _fg_dispatch_w rerun_failed "$@"; }
