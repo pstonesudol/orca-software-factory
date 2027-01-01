@@ -137,10 +137,12 @@ run_sf() { # DIR [EXTRA_ARGS...]
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact fourteen top-level keys" 'type == "object" and keys == ["actions","claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact fifteen top-level keys" 'type == "object" and keys == ["actions","claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","shipped","sources","sweeps"]' "$F"
+  okj "$L: shipped sits between recent and sources" '(. | keys_unsorted) as $k | ($k | index("shipped")) == (($k | index("recent")) + 1) and ($k | index("sources")) == (($k | index("shipped")) + 1)' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions, owner-release and reports" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("owner-release") != null) and (index("reports") != null) and (index("actions") != null)' "$F"
-  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, owner-release and reports" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("owner-release") != null) and (index("reports") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, actions, owner-release, reports, shipped and line-counts" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("owner-release") != null) and (index("reports") != null) and (index("actions") != null) and (index("shipped") != null) and (index("line-counts") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions, owner-release, reports, shipped and line-counts" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("owner-release") != null) and (index("reports") != null) and (index("shipped") != null) and (index("line-counts") != null)' "$F"
+  okj "$L: shipped flags are appended after owner-release and reports" '(.features as $f | ($f | index("owner-release")) < ($f | index("reports")) and ($f | index("reports")) < ($f | index("shipped"))) and ((.features | index("line-counts")) == ((.features | index("shipped")) + 1))' "$F"
   okj "$L: actions keys match documented set and approve is boolean" '(.actions | type == "object" and keys == ["approve"]) and (.actions.approve | type == "boolean")' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
@@ -149,13 +151,23 @@ check_shape() { # LABEL FILE
   okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","clashRounds","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
   okj "$L: blockedBy keys match documented set" '(.claims == null) or (.claims | all(.[]; (.blockedBy | type == "object" and keys == ["issue","pr"])))' "$F"
   okj "$L: review keys match documented set" '(.claims == null) or (.claims | all(.[]; (.review | type == "object" and keys == ["approved","route","verdict","waitUntil"])))' "$F"
-  okj "$L: pr keys match documented set" '(.claims == null) or (.claims | all(.[]; (.pr | type == "object" and keys == ["checks","number","state","url"])))' "$F"
+  okj "$L: pr keys match documented set" '(.claims == null) or (.claims | all(.[]; (.pr | type == "object" and keys == ["additions","checks","deletions","number","state","url"])))' "$F"
   okj "$L: worker keys match documented set" '(.claims == null) or (.claims | all(.[]; (.worker | type == "object" and keys == ["live","model","role"])))' "$F"
   okj "$L: workspace keys match documented set" '(.claims == null) or (.claims | all(.[]; (.workspace | type == "object" and keys == ["branch","name"])))' "$F"
   okj "$L: ownerQueue rows match documented keys" '(.ownerQueue == null) or (.ownerQueue | type == "array" and all(.[]; type == "object" and keys == ["issue","since","title","type","url"]))' "$F"
   okj "$L: questions rows match documented keys" '(.questions == null) or (.questions | type == "array" and all(.[]; type == "object" and keys == ["askCount","asks","botId","issue","number","since","text","title"]))' "$F"
   okj "$L: sweeps rows match documented keys" '(.sweeps == null) or (.sweeps | type == "array" and length == 5 and all(.[]; type == "object" and keys == ["enabled","lastRunAt","lastStatus","name"]))' "$F"
   okj "$L: recent rows match documented keys" '(.recent == null) or (.recent | type == "array" and all(.[]; type == "object" and keys == ["issue","stage","time","type"]))' "$F"
+  okj "$L: shipped is null or rows match documented keys" '(.shipped == null) or (.shipped | type == "array" and all(.[]; type == "object" and keys == ["additions","deletions","issue","mergedAt","pr","repository","title","url"]))' "$F"
+  okj "$L: shipped row field types match documented types" '(.shipped == null) or (.shipped | all(.[];
+    (.issue | type) == "string" and (.pr | type) == "number" and .pr == (.pr | floor) and .pr >= 1 and
+    (.mergedAt | type) == "string" and (.mergedAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
+    (.title == null or (.title | type) == "string") and
+    (.repository == null or (.repository | type) == "string") and
+    (.url == null or (.url | type) == "string") and
+    (((.additions == null) and (.deletions == null)) or
+     (((.additions | type) == "number") and .additions == (.additions | floor) and .additions >= 0 and
+      ((.deletions | type) == "number") and .deletions == (.deletions | floor) and .deletions >= 0))))' "$F"
   okj "$L: sources rows match documented keys" '(.sources | type == "array" and all(.[]; type == "object" and keys == ["message","name","readAt","state"]))' "$F"
   okj "$L: every timestamp is null or UTC YYYY-MM-DDTHH:MM:SSZ" '
     def tsok: . == null or (type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
@@ -168,6 +180,7 @@ check_shape() { # LABEL FILE
     ((.mergeLine // []) | all(.[]; (.waitingSince | tsok))) and
     ((.sweeps // []) | all(.[]; (.lastRunAt | tsok))) and
     ((.recent // []) | all(.[]; (.time | tsok))) and
+    ((.shipped // []) | all(.[]; (.mergedAt | tsok))) and
     ((.sources // []) | all(.[]; (.readAt | tsok)))
   ' "$F"
   okj "$L: no integer epoch appears in the output" '[paths(scalars) as $p | getpath($p) | select(type == "number" and . > 1000000000)] | length == 0' "$F"
@@ -190,6 +203,7 @@ check_shape "fresh install" "$T/log/out"
 okj "fresh install: claims is empty" '.claims == []' "$T/log/out"
 okj "fresh install: ownerQueue is empty" '.ownerQueue == []' "$T/log/out"
 okj "fresh install: recent is empty" '.recent == []' "$T/log/out"
+okj "fresh install: shipped is empty" '.shipped == []' "$T/log/out"
 okj "fresh install: sweeps is five rows with null fields when no automation is listed" '.sweeps | type == "array" and length == 5 and map(.name) == ["intake-sweep","health-sweep","idea-sweep","approval-sweep","score-summary-sweep"] and all(.[]; .enabled == null and .lastRunAt == null and .lastStatus == null)' "$T/log/out"
 okj "fresh install: factory-files source is ok with null message" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
 okj "fresh install: schemaVersion is 1 and factory has templateCommit" '.schemaVersion == 1 and (.factory.templateCommit | type) == "string" and (.factory.templateCommit | length) > 0' "$T/log/out"
@@ -213,7 +227,7 @@ ok "minimal install with no claims, logs, tmp or locks exits 0" "[ $RC = 0 ]"
 ok "minimal install snapshot is byte-identical before and after status" "[ '$min_before' = '$min_after' ]"
 ok "minimal install: no file or directory was created" "[ \"\$(find '$MINFX' -mindepth 1 | wc -l | tr -d ' ')\" = 1 ] && [ -f '$MINFX/intake-policy.json' ]"
 ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full|bot item list --bot Factory Lead --status needs-you --limit 50 --json( --cursor [A-Za-z0-9:_.-]+)?|bot item show [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
-okj "minimal install: empty claims, ownerQueue and recent with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .sources[0].state == "ok"' "$T/log/out"
+okj "minimal install: empty claims, ownerQueue, recent and shipped with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .shipped == [] and .sources[0].state == "ok"' "$T/log/out"
 
 echo "--- 2b. dashboard actions.approve switch"
 new_fx '.dashboard.actions.approve=true'
@@ -331,6 +345,7 @@ T14=$(ago 3); T15=$(ago 2)
 } > "$FX/logs/factory.jsonl"
 run_sf "$FX"
 okj "bad input skipped: factory-files stays ok" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
+okj "bad input skipped: merged event without a pull request is not shipped" '.shipped == []' "$T/log/out"
 okj "bad input skipped: only the two valid claims appear" '(.claims | map(.issue) | sort) == ["ENG-14","ENG-15"]' "$T/log/out"
 okj "bad input skipped: recent keeps valid neighbours around bad lines" "(.recent | length == 2) and (.recent[0].time == \"$T15\") and (.recent[1].time == \"$T14\")" "$T/log/out"
 okj "bad input skipped: merged event maps to type merged" '.recent | any(.[]; .type == "merged" and .issue == "ENG-15")' "$T/log/out"
@@ -342,6 +357,7 @@ mkdir -p "$FX/state/claims/test-app/ENG-20" "$FX/logs/factory.jsonl"
 jq -nc --arg t "$(ago 2)" '{issue:"ENG-20",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-20/state.json"
 run_sf "$FX"
 okj "unreadable log: recent is null and factory-files failed" '.recent == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed" and .[0].message == "factory files read failed")' "$T/log/out"
+okj "unreadable log: shipped is null" '.shipped == null' "$T/log/out"
 okj "unreadable log: claims are still present" '.claims | length == 1 and .[0].issue == "ENG-20"' "$T/log/out"
 
 echo "--- 8. status rules"
@@ -578,6 +594,95 @@ okj "order and caps: claims sorted newest first with unknown times last" '(.clai
 T0=$(iso_at "$NOW_EPOCH"); T19=$(iso_at $((NOW_EPOCH - 190)))
 okj "order and caps: recent capped at 20, newest first, event types mapped" "(.recent | (length == 20) and (.[0].time == \"$T0\") and (.[0].type == \"merged\") and (.[1].type == \"worker_start\") and (.[19].time == \"$T19\") and all(.[]; .issue != \"LOG-24\"))" "$T/log/out"
 ok "order and caps: raw result text is not emitted" "! grep -Fq 'result' '$T/log/out'"
+
+echo "--- 10b. shipped list"
+new_fx
+mkdir -p "$FX/logs"
+TAB=$(printf '\t')
+LONG_TITLE=$(printf 'A%.0s' $(seq 1 300))
+INSIDE_WINDOW=$(iso_at $((NOW_EPOCH - 259200 + 120)))
+OUTSIDE_WINDOW=$(iso_at $((NOW_EPOCH - 259200 - 120)))
+SHP_T1=$(ago 5); SHP_M1=$(ago 4)
+SHP_T2=$(ago 6)
+SHP_T3=$(ago 7)
+SHP_T5=$(ago 8); SHP_M5=$(ago 8)
+SHP_T6=$(ago 9); SHP_M6=$(ago 9)
+SHP_T7O=$(ago 20); SHP_T7N=$(ago 10); SHP_M7=$(ago 9)
+SHP_T8O=$(ago 30); SHP_M8=$(ago 25); SHP_T8N=$(ago 15)
+SHP_T9O=$(ago 40); SHP_M9O=$(ago 40); SHP_T9N=$(ago 12); SHP_M9N=$(ago 12)
+{
+  jq -nc --arg t "$SHP_T1" --arg m "$SHP_M1" '{time:$t,event:"merged",issue:"SHP-1",pr:11,project:"Test App",title:"Ship the feature",repository:"test-app",url:"https://github.com/acme/test-app/pull/11",mergedAt:$m,additions:10,deletions:4}'
+  jq -nc --arg t "$SHP_T2" '{time:$t,event:"merged",issue:"SHP-2",pr:12,project:"Test App"}'
+  jq -nc --arg t "$SHP_T3" '{time:$t,event:"merged",issue:"SHP-3",pr:13,project:"Other Project"}'
+  printf '[]\n'
+  printf '{ broken json\n'
+  jq -nc --arg t "$(ago 9)" '{time:$t,event:"merged",issue:"SHP-4"}'
+  jq -nc --arg t "$(ago 9)" '{time:$t,event:"merged",issue:"SHP-54",pr:0}'
+  jq -nc --arg t "not-a-time" '{time:$t,event:"merged",issue:"SHP-55",pr:5}'
+  jq -nc --arg t "$SHP_T5" --arg m "$SHP_M5" --arg title "Tab${TAB}Newline Path /Users/alice/private/secret $LONG_TITLE" '{time:$t,event:"merged",issue:"SHP-5",pr:15,project:"Test App",title:$title,repository:"test-app",url:"https://github.com/acme/test-app/pull/15",mergedAt:$m,additions:0,deletions:0}'
+  jq -nc --arg t "$SHP_T6" --arg m "$SHP_M6" '{time:$t,event:"merged",issue:"SHP-6",pr:16,project:"Test App",title:"Missing one count",additions:5}'
+  jq -nc --arg t "$SHP_T7O" '{time:$t,event:"merged",issue:"SHP-7",pr:17,project:"Test App"}'
+  jq -nc --arg t "$SHP_T7N" --arg m "$SHP_M7" '{time:$t,event:"merged",issue:"SHP-7",pr:17,project:"Test App",title:"Merged twice",repository:"test-app",url:"https://github.com/acme/test-app/pull/17",mergedAt:$m,additions:7,deletions:2}'
+  jq -nc --arg t "$SHP_T8O" --arg m "$SHP_M8" '{time:$t,event:"merged",issue:"SHP-8",pr:18,project:"Test App",title:"Older full event",repository:"test-app",url:"https://github.com/acme/test-app/pull/18",mergedAt:$m,additions:3,deletions:1}'
+  jq -nc --arg t "$SHP_T8N" '{time:$t,event:"merged",issue:"SHP-8",pr:18,project:"Test App"}'
+  jq -nc --arg t "$SHP_T9O" --arg m "$SHP_M9O" '{time:$t,event:"merged",issue:"SHP-9",pr:19,project:"Test App",title:"Older title",repository:"test-app",url:"https://github.com/acme/test-app/pull/19",mergedAt:$m,additions:4,deletions:1}'
+  jq -nc --arg t "$SHP_T9N" --arg m "$SHP_M9N" '{time:$t,event:"merged",issue:"SHP-9",pr:19,project:"Test App",title:"Newer title",additions:9,deletions:null,mergedAt:$m}'
+  jq -nc --arg m "$INSIDE_WINDOW" '{time:$m,event:"merged",issue:"SHP-10",pr:20,project:"Test App",mergedAt:$m,additions:1,deletions:1}'
+  jq -nc --arg m "$OUTSIDE_WINDOW" '{time:$m,event:"merged",issue:"SHP-11",pr:21,project:"Test App",mergedAt:$m,additions:1,deletions:1}'
+} > "$FX/logs/factory.jsonl"
+: > "$STUB_LOG"
+run_sf "$FX"
+ok "shipped: status exits 0 with valid JSON" "[ $RC = 0 ] && jq -e 'type == \"object\"' '$T/log/out' >/dev/null"
+ok "shipped: plain --json makes no gh, glab or Linear call with merged events" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep -q '^orca linear ' '$STUB_LOG'"
+okj "shipped: full event reports every field" '.shipped | any(.[]; .issue == "SHP-1" and .title == "Ship the feature" and .repository == "test-app" and .pr == 11 and .url == "https://github.com/acme/test-app/pull/11" and .mergedAt == "'"$SHP_M1"'" and .additions == 10 and .deletions == 4)' "$T/log/out"
+okj "shipped: old-style event with matching project uses event time, policy repository and built URL, with null title and counts" '.shipped | any(.[]; .issue == "SHP-2" and .title == null and .repository == "test-app" and .pr == 12 and .url == "https://github.com/acme/test-app/pull/12" and .mergedAt == "'"$SHP_T2"'" and .additions == null and .deletions == null)' "$T/log/out"
+okj "shipped: old-style event whose project does not match policy has null repository and URL" '.shipped | any(.[]; .issue == "SHP-3" and .title == null and .repository == null and .url == null and .mergedAt == "'"$SHP_T3"'" and .additions == null and .deletions == null)' "$T/log/out"
+okj "shipped: malformed lines and events without a valid pr are skipped" '.shipped | all(.[]; .issue != "SHP-4" and .issue != "SHP-54" and .issue != "SHP-55")' "$T/log/out"
+okj "shipped: a real zero count stays 0" '.shipped | any(.[]; .issue == "SHP-5" and .additions == 0 and .deletions == 0)' "$T/log/out"
+okj "shipped: one missing count makes both counts null" '.shipped | any(.[]; .issue == "SHP-6" and .additions == null and .deletions == null)' "$T/log/out"
+okj "shipped: title loses control characters, local paths and caps at 200 characters" '.shipped | any(.[]; .issue == "SHP-5" and (.title | length) == 200 and (.title | test("[[:cntrl:]]") | not) and (.title | contains("/Users/") | not) and (.title | startswith("Tab Newline Path")))' "$T/log/out"
+okj "shipped: repeated merge of one ticket and pull request gives one row, older null plus newer full" '([.shipped[] | select(.issue == "SHP-7")] | length) == 1 and (.shipped | any(.[]; .issue == "SHP-7" and .pr == 17 and .title == "Merged twice" and .repository == "test-app" and .url == "https://github.com/acme/test-app/pull/17" and .mergedAt == "'"$SHP_M7"'" and .additions == 7 and .deletions == 2))' "$T/log/out"
+okj "shipped: repeated merge in the reverse order keeps the newest non-null values" '([.shipped[] | select(.issue == "SHP-8")] | length) == 1 and (.shipped | any(.[]; .issue == "SHP-8" and .title == "Older full event" and .repository == "test-app" and .additions == 3 and .deletions == 1 and .mergedAt == "'"$SHP_M8"'"))' "$T/log/out"
+okj "shipped: counts come together from one event while the newest non-null title and forge time win" '([.shipped[] | select(.issue == "SHP-9")] | length) == 1 and (.shipped | any(.[]; .issue == "SHP-9" and .title == "Newer title" and .additions == 4 and .deletions == 1 and .mergedAt == "'"$SHP_M9N"'"))' "$T/log/out"
+okj "shipped: just inside 3 days is kept and just outside is dropped" '(.shipped | any(.[]; .issue == "SHP-10")) and (.shipped | all(.[]; .issue != "SHP-11"))' "$T/log/out"
+okj "shipped: rows are sorted newest mergedAt first" '[.shipped[].mergedAt] == ([.shipped[].mergedAt] | sort | reverse)' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/logs"
+SHP_FAR=$(ago 30)
+{
+  jq -nc --arg t "$SHP_FAR" '{time:$t,event:"merged",issue:"SHP-999",pr:30,project:"Test App",title:"Older than the tail",repository:"test-app",url:"https://github.com/acme/test-app/pull/30",mergedAt:$t,additions:2,deletions:1}'
+  for i in $(seq 1 230); do
+    jq -nc --arg t "$(ago 20)" --arg k "SHP-800" '{time:$t,issue:$k,stage:"dev",result:"x"}'
+  done
+} > "$FX/logs/factory.jsonl"
+run_sf "$FX"
+okj "shipped: a merged event more than 200 lines from the end is still listed" '.shipped | any(.[]; .issue == "SHP-999" and .pr == 30 and .title == "Older than the tail")' "$T/log/out"
+okj "shipped: the 200-line tail for recent is unchanged and omits the far merged event" '(.recent | all(.[]; .issue != "SHP-999"))' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/logs"
+{
+  for i in $(seq 1 60); do
+    ts=$(iso_at $((NOW_EPOCH - (i + 1) * 60)))
+    jq -nc --arg t "$ts" --arg k "CAP-$(printf '%03d' "$i")" --argjson p "$((100 + i))" '{time:$t,event:"merged",issue:$k,pr:$p,project:"Test App",mergedAt:$t,additions:$p,deletions:1}'
+  done
+  TIE_TS=$(iso_at $((NOW_EPOCH - 10)))
+  jq -nc --arg t "$TIE_TS" '{time:$t,event:"merged",issue:"TIE-2",pr:201,project:"Test App",mergedAt:$t}'
+  jq -nc --arg t "$TIE_TS" '{time:$t,event:"merged",issue:"TIE-1",pr:202,project:"Test App",mergedAt:$t}'
+} > "$FX/logs/factory.jsonl"
+: > "$STUB_LOG"
+run_sf "$FX"
+okj "shipped: 60 merged events cap at the 50 newest in newest-first order" '(.shipped | length == 50) and (.shipped[0].issue == "TIE-1") and (.shipped[1].issue == "TIE-2") and (.shipped[2].issue == "CAP-001") and (.shipped[49].issue == "CAP-048")' "$T/log/out"
+okj "shipped: same timestamp ties break on ticket key" '([.shipped[] | select(.issue == "TIE-1" or .issue == "TIE-2") | .issue]) == ["TIE-1","TIE-2"]' "$T/log/out"
+grep '^orca ' "$STUB_LOG" | sort > "$T/log/orca-shipped"
+ok "shipped: 60 merged events make no gh or glab call in plain --json" "! grep -Eq '^(gh|glab) ' '$STUB_LOG'"
+new_fx
+mkdir -p "$FX/logs"; : > "$FX/logs/factory.jsonl"
+: > "$STUB_LOG"
+run_sf "$FX"
+grep '^orca ' "$STUB_LOG" | sort > "$T/log/orca-none"
+ok "shipped: 60 merged events make the same orca calls as no merged events" "diff -u '$T/log/orca-none' '$T/log/orca-shipped' >/dev/null"
 
 echo "--- 11. privacy"
 new_fx
