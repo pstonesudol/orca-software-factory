@@ -394,6 +394,9 @@ EOT
   CANON=$(jq -r --arg m "$RMODEL" '.models["code-reviewer"][]|select(. == $m or (split("/")|last) == $m)' "$POL" | head -1)
   [ -n "$CANON" ] || rej "model ${RMODEL:-none} is not in policy models.code-reviewer"
   RMODEL="$CANON"
+  # Validate the requested scope before stopping a live fallback worker or changing the route:
+  # a late reply for a different scope must be ignored without cancelling valid work.
+  scope_check "$REPLY" "$CH" || rej "$CHECK_ERROR"
   if [ "$ACCEPT_LATE" = 1 ]; then
     # A late reply with a live fallback worker stops the worker and returns to the bot
     # route before the checklist send-back, so the send-back goes out on the bot route
@@ -465,7 +468,6 @@ EOT
       log "$K" review "second bot review reply for head ${CH:0:7} is still incomplete; posting it with missing files named"
     fi
   fi
-  scope_check "$REPLY" "$CH" || rej "$CHECK_ERROR"
   FIND="$TMP/review-findings-$K-$PR.md"; grep -v -E '^(REVIEW|HEAD|MODEL|SCOPE):|^FILE ' "$REPLY" | sed '/./,$!d' > "$FIND"; [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
   if [ "$FVRC" = 4 ]; then FCHECK_SUMMARY="Files: checklist could not be checked."; else
     FCHECK_SUMMARY=$("$SF/bin/review-rules.sh" summary "$K" "$CH" "$REPLY" "$RV_BASE" 2>/dev/null || true)

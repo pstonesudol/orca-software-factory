@@ -1058,6 +1058,22 @@ BODY84="$SFT/tmp/review-comment-ENG-84-12.md"
 ok "route markers mirrored worker case: second worker incomplete reply posts instead of sending back again" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ \"\$(field ENG-84 fileCheckSentBotHead)\" = '$H84' ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY84'"
 ok "route markers mirrored worker case: second worker incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\"' '$SFT/state/claims/test-app/ENG-84/state.json' >/dev/null"
 
+echo "--- DEV-866: a late bot reply with the wrong scope leaves a live fallback worker alone"
+fresh_claim ENG-88
+printf 'short findings\n' > "$T/held88.md"
+"$SFT/bin/claimctl.sh" set-field ENG-88 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-88 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-88 botSentAt "$(utc_ago 20 M)"
+"$SFT/bin/claimctl.sh" set-field ENG-88 reviewMode full
+"$SFT/bin/claimctl.sh" set-field ENG-88 reviewScopeHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-json ENG-88 shortReviewPending "$(jq -nc --arg f "$T/held88.md" '{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"CHANGES_REQUESTED",findingsFile:$f,at:"2026-01-01T00:00:00Z"}')"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: SHORT bbbbbbb\nNo findings.\n' > "$T/reply88"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa88"
+: > "$STUB_LOG"
+rc=0; "$SFT/bin/review-stage.sh" finish ENG-88 12 "$T/reply88" "$T/qa88" stub/qa-model > "$T/log/r88" 2>&1 || rc=$?
+ok "wrong-scope late bot reply is ignored with exit 4 and posts no comment" "[ $rc = 4 ] && grep -q '^IGNORED: late bot reply ignored: invalid reply while fallback worker disp-1 is still live: SCOPE' '$T/log/r88' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "wrong-scope late bot reply does not stop the live fallback worker or change the route" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && [ \"\$(field ENG-88 reviewRoute)\" = worker-fallback ] && jq -e '.dispatchId==\"disp-1\" and .shortReviewPending.head==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"' '$SFT/state/claims/test-app/ENG-88/state.json' >/dev/null"
+
 echo "--- DEV-866: short review trial, companion, discard and SCOPE validation"
 jq '.review.shortReview.enabled=true | .review.shortReview.trialCount=10 | .review.shortReview.maxChangedLines=100' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 STATE="$SFT/state/short-review.json"
