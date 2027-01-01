@@ -1055,4 +1055,69 @@ BODY84="$SFT/tmp/review-comment-ENG-84-12.md"
 ok "route markers mirrored worker case: second worker incomplete reply posts instead of sending back again" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ \"\$(field ENG-84 fileCheckSentBotHead)\" = '$H84' ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY84'"
 ok "route markers mirrored worker case: second worker incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\"' '$SFT/state/claims/test-app/ENG-84/state.json' >/dev/null"
 
+echo "--- DEV-866: short review trial, companion, discard and SCOPE validation"
+jq '.review.shortReview.enabled=true | .review.shortReview.trialCount=10 | .review.shortReview.maxChangedLines=100' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+STATE="$SFT/state/short-review.json"
+short_claim() { # KEY HEAD BASE
+  fresh_claim "$1"
+  "$SFT/bin/claimctl.sh" set-field "$1" reviewMode short
+  "$SFT/bin/claimctl.sh" set-field "$1" reviewScopeHead "$2"
+  "$SFT/bin/claimctl.sh" set-field "$1" reviewShortBase "$3"
+}
+rm -f "$STATE"
+short_claim ENG-90 "$(git -C "$T/co" rev-parse HEAD)" "$(git -C "$T/co" rev-parse HEAD)"
+W90=$(prep_bot_repo ENG-90); H90=$(git -C "$W90" rev-parse HEAD); B90=$(git -C "$W90" rev-parse HEAD~1)
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewScopeHead "$H90"
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewShortBase "$B90"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H90" "${B90:0:7}" > "$T/reply90"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H90" "$SFT/bin/review-stage.sh" worker-finish ENG-90 12 "$T/reply90" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "short verdict in the trial is SHORT-HELD with exit 8, no comment and no round" "[ $rc = 8 ] && printf '%s\n' \"\$out\" | grep -q '^SHORT-HELD' && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e --arg h '$H90' '.shortReviewPending.head==\$h and (.reviewApproved // false)==false and (.reviewPostedHead // null)==null and ((.reviewRounds // {rounds:[]}).rounds|length)==0' '$SFT/state/claims/test-app/ENG-90/state.json' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewMode full
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewShortBase null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H90" > "$T/reply90c"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H90" "$SFT/bin/review-stage.sh" worker-finish ENG-90 12 "$T/reply90c" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "companion full verdict posts once without exit 4 and records one round" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && ! printf '%s\n' \"\$out\" | grep -q '^IGNORED' && jq -e '(.reviewPostedHead==\"'$H90'\") and ((.reviewRounds.rounds|length)==1) and (.reviewRounds.rounds[0].verdict==\"APPROVED\") and (has(\"shortReviewPending\")|not) and (has(\"reviewShortBase\")|not)' '$SFT/state/claims/test-app/ENG-90/state.json' >/dev/null"
+ok "companion full verdict records the short verdict and increments the trial count once" "grep -q 'mode=short -->' '$SFT/tmp/review-comment-ENG-90-12.md' && [ \"\$(jq -r '.shortReviewsUsed' '$STATE')\" = 1 ]"
+
+printf '{"shortReviewsUsed":10,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}\n' > "$STATE"
+W91=$(prep_bot_repo ENG-91); H91=$(git -C "$W91" rev-parse HEAD); B91=$(git -C "$W91" rev-parse HEAD~1)
+short_claim ENG-91 "$H91" "$B91"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H91" "${B91:0:7}" > "$T/reply91"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H91" "$SFT/bin/review-stage.sh" worker-finish ENG-91 12 "$T/reply91" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "short verdict after the trial posts an APPROVED mode=short marker and increments the count" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && grep -q '^<!-- factory-review:v1 head=$H91 .* verdict=APPROVED mode=short -->$' '$SFT/tmp/review-comment-ENG-91-12.md' && [ \"\$(jq -r '.shortReviewsUsed' '$STATE')\" = 11 ]"
+ok "short approval records its scope in the claim and the state file" "jq -e --arg h '$H91' --arg b '$B91' '(.reviewRounds.shortScopes[-1].head==\$h and .reviewRounds.shortScopes[-1].approvedBase==\$b)' '$SFT/state/claims/test-app/ENG-91/state.json' >/dev/null && jq -e '.scopes|length==1' '$STATE' >/dev/null"
+
+printf '{"shortReviewsUsed":11,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}\n' > "$STATE"
+W92=$(prep_bot_repo ENG-92); H92=$(git -C "$W92" rev-parse HEAD); B92=$(git -C "$W92" rev-parse HEAD~1)
+short_claim ENG-92 "$H92" "$B92"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H92" "${B92:0:7}" > "$T/reply92"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H92" "$SFT/bin/review-stage.sh" worker-finish ENG-92 12 "$T/reply92" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "short verdict while stopped returns SHORT-DISCARDED exit 9 and posts nothing" "[ $rc = 9 ] && printf '%s\n' \"\$out\" | grep -q '^SHORT-DISCARDED' && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e --arg h '$H92' '.reviewMode==\"full\" and (has(\"shortReviewPending\")|not) and (has(\"reviewShortBase\")|not) and (.reviewApproved // false)==false' '$SFT/state/claims/test-app/ENG-92/state.json' >/dev/null && [ \"\$(jq -r '.shortReviewsUsed' '$STATE')\" = 11 ]"
+
+rm -f "$STATE"
+W93=$(prep_bot_repo ENG-93); H93=$(git -C "$W93" rev-parse HEAD); B93=$(git -C "$W93" rev-parse HEAD~1)
+short_claim ENG-93 "$H93" "$B93"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H93" > "$T/reply93"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H93" "$SFT/bin/review-stage.sh" worker-finish ENG-93 12 "$T/reply93" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "mismatched SCOPE line is rejected with exit 2 and posts nothing" "[ $rc = 2 ] && printf '%s\n' \"\$out\" | grep -q '^REJECTED: .*SCOPE' && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e '((.reviewRounds // {rounds:[]}).rounds|length)==0' '$SFT/state/claims/test-app/ENG-93/state.json' >/dev/null"
+grep -v '^SCOPE:' "$T/reply93" > "$T/reply93b"
+rc=0; out=$(STUB_PR_HEAD="$H93" "$SFT/bin/review-stage.sh" worker-finish ENG-93 12 "$T/reply93b" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "missing SCOPE line is rejected with exit 2 and posts nothing" "[ $rc = 2 ] && printf '%s\n' \"\$out\" | grep -q '^REJECTED: missing SCOPE line' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+
+printf '{"shortReviewsUsed":10,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}\n' > "$STATE"
+W94=$(prep_bot_repo ENG-94); H94=$(git -C "$W94" rev-parse HEAD); B94=$(git -C "$W94" rev-parse HEAD~1)
+short_claim ENG-94 "$H94" "$B94"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nNo findings.\n' "$H94" "${B94:0:7}" > "$T/reply94"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H94" "$SFT/bin/review-stage.sh" worker-finish ENG-94 12 "$T/reply94" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "incomplete FILE list on a short review exits 7 and leaves the short scope in place" "[ $rc = 7 ] && jq -e --arg h '$H94' --arg b '$B94' '.reviewMode==\"short\" and .reviewScopeHead==\$h and .reviewShortBase==\$b and ((.reviewRounds // {rounds:[]}).rounds|length)==0' '$SFT/state/claims/test-app/ENG-94/state.json' >/dev/null"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H94" "$SFT/bin/review-stage.sh" worker-finish ENG-94 12 "$T/reply94" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "retry after the incomplete short reply is still a short review" "[ $rc = 0 ] && grep -q 'mode=short -->' '$SFT/tmp/review-comment-ENG-94-12.md' && jq -e '.reviewRounds.rounds[-1].mode==\"short\"' '$SFT/state/claims/test-app/ENG-94/state.json' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

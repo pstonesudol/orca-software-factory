@@ -557,5 +557,46 @@ printf 'DEV845_OWN_PATH_TEXT: findings from QA.\n' > "$OWN845"
 SPEC849=$("$SF/bin/stage.sh" ENG-849 dev "$OWN845" 2>"$T/err845o"); rc=$?
 ok "stage.sh dev with extra file at its own spec path: exit 0 and text survives" "[ $rc = 0 ] && grep -q 'DEV845_OWN_PATH_TEXT: findings from QA.' '$SPEC849'"
 
+echo "--- short review scope, companion and base merge wording in the review prompt"
+git init -q --bare -b main "$T/stage-origin.git"
+git init -q -b main "$T/stage-seed"
+git -C "$T/stage-seed" config user.email factory@example.com
+git -C "$T/stage-seed" config user.name "Software Factory"
+printf 'base\n' > "$T/stage-seed/base.sh"
+git -C "$T/stage-seed" add base.sh
+git -C "$T/stage-seed" commit -q -m init
+git -C "$T/stage-seed" remote add origin "$T/stage-origin.git"
+git -C "$T/stage-seed" push -q origin main
+mkdir -p "$HOME/orca/workspaces/test-app"
+WT50="$HOME/orca/workspaces/test-app/eng-50-wt"
+rm -rf "$WT50"; git clone -q "$T/stage-origin.git" "$WT50"
+git -C "$WT50" config user.email factory@example.com; git -C "$WT50" config user.name "Software Factory"
+BASE50=$(git -C "$WT50" rev-parse HEAD)
+printf 'approved\n' > "$WT50/approved.sh"; git -C "$WT50" add approved.sh; git -C "$WT50" commit -q -m "approved"
+APP50=$(git -C "$WT50" rev-parse HEAD)
+printf 'follow-up\n' > "$WT50/follow.sh"; git -C "$WT50" add follow.sh; git -C "$WT50" commit -q -m "follow-up"
+HEAD50=$(git -C "$WT50" rev-parse HEAD)
+mkdir -p "$SF/state/claims/test-app/ENG-50"
+jq -n --arg h "$HEAD50" --arg b "$APP50" '{issue:"ENG-50",stage:"review",reviewMode:"short",reviewScopeHead:$h,reviewShortBase:$b,reviewRounds:{pr:50,rounds:[{round:1,verdict:"APPROVED",head:$b}],findings:[{id:"F1",status:"open",blocking:false,text:"minor wording note"}]}}' > "$SF/state/claims/test-app/ENG-50/state.json"
+rm -f "$SF/tmp/ENG-50-short-scope.tsv"; printf 'M\tfollow.sh\n' > "$SF/tmp/ENG-50-short-scope.tsv"
+SPEC50=$("$SF/bin/stage.sh" ENG-50 review 2>"$T/err50"); rc=$?
+ok "short review prompt: exits 0" "[ $rc = 0 ] && [ -s '$SPEC50' ]"
+ok "short review prompt: carries the exact short scope line" "grep -qF 'Review scope: SHORT. Review the difference since ${APP50:0:7} and the code it touches. Read and check every changed line, and read the code that calls or is called by the changed functions across the repository. If any earlier finding or the touched code cannot be read, say so and reply SCOPE: NEEDS-FULL.' '$SPEC50'"
+ok "short review prompt: lists open minor findings for context" "grep -q '^Open minor findings (not blocking, listed for context):$' '$SPEC50' && grep -q 'F1 \[non-blocking\]: minor wording note' '$SPEC50'"
+ok "short review prompt: carries the scoped changed files checklist" "grep -q '^## Changed files checklist$' '$SPEC50' && grep -qF -- '- follow.sh' '$SPEC50' && ! grep -qF -- '- approved.sh' '$SPEC50'"
+rm -f "$SF/tmp/ENG-50-short-scope.tsv"; : > "$SF/tmp/ENG-50-short-scope.tsv"
+SPEC50B=$("$SF/bin/stage.sh" ENG-50 review 2>"$T/err50b")
+ok "base merge only prompt: says the range holds only a clean merge and names touched code" "grep -q 'range holds only a clean merge of the base branch with no own changed lines' '$SPEC50B' && grep -q 'named as touched code, not re-reviewed line by line' '$SPEC50B'"
+mkdir -p "$SF/state/claims/test-app/ENG-51"; cp "$SF/state/claims/test-app/ENG-50/state.json" "$SF/state/claims/test-app/ENG-51/state.json"
+jq --arg h "$HEAD50" --arg b "$APP50" '.issue="ENG-51" | .reviewMode="full" | .reviewScopeHead=$h | del(.reviewShortBase) | .shortReviewPending={head:$h,shortBase:$b,verdict:"APPROVED",findingsFile:"/dev/null",at:"2026-01-01T00:00:00Z"}' "$SF/state/claims/test-app/ENG-51/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SF/state/claims/test-app/ENG-51/state.json"
+mkdir -p "$HOME/orca/workspaces/test-app/eng-51-wt"; rm -rf "$HOME/orca/workspaces/test-app/eng-51-wt"; cp -R "$WT50" "$HOME/orca/workspaces/test-app/eng-51-wt"
+SPEC51=$("$SF/bin/stage.sh" ENG-51 review 2>"$T/err51")
+ok "companion prompt: carries the companion scope line with both short bases" "grep -qF 'Review scope: FULL (companion to the short review of ${APP50:0:7}..${HEAD50:0:7})' '$SPEC51'"
+mkdir -p "$SF/state/claims/test-app/ENG-52"; cp "$SF/state/claims/test-app/ENG-50/state.json" "$SF/state/claims/test-app/ENG-52/state.json"
+jq '.issue="ENG-52" | .reviewMode="full" | .reviewScopeHead=null | del(.reviewShortBase)' "$SF/state/claims/test-app/ENG-52/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SF/state/claims/test-app/ENG-52/state.json"
+mkdir -p "$HOME/orca/workspaces/test-app/eng-52-wt"; rm -rf "$HOME/orca/workspaces/test-app/eng-52-wt"; cp -R "$WT50" "$HOME/orca/workspaces/test-app/eng-52-wt"
+SPEC52=$("$SF/bin/stage.sh" ENG-52 review 2>"$T/err52")
+ok "full review prompt: carries Review scope: FULL" "grep -qx 'Review scope: FULL.' '$SPEC52'"
+
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]

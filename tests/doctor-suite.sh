@@ -138,6 +138,13 @@ for badab in '"true"' 1; do
   ok "per-repository allowBotMerge $badab FAILs validation" "[ $rc = 1 ] && grep -q '^FAIL  \"Test App\": optional allowBotMerge' '$T/log/ab-bad'"
 done
 
+jq '.review.shortReview={enabled:true,maxChangedLines:50,trialCount:3}' "$SFT/intake-policy.json" > "$T/rev-ok.json"; "$V" "$T/rev-ok.json" >"$T/log/rev-ok" 2>&1; rc=$?
+ok "valid review.shortReview keys validate" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/rev-ok' && grep -q '^PASS  review.shortReview.enabled' '$T/log/rev-ok' && grep -q '^PASS  review.shortReview.maxChangedLines' '$T/log/rev-ok' && grep -q '^PASS  review.shortReview.trialCount' '$T/log/rev-ok'"
+for rv in '.review.shortReview.enabled="yes"|enabled as a string' '.review.shortReview.maxChangedLines=0|maxChangedLines 0' '.review.shortReview.maxChangedLines="100"|maxChangedLines as a string' '.review.shortReview.maxChangedLines=1.5|maxChangedLines fractional' '.review.shortReview.trialCount=-1|trialCount negative' '.review.shortReview.trialCount="10"|trialCount as a string' '.review.shortReview.trialCount=1.5|trialCount fractional' '.review="no"|review as a non-object' '.review.shortReview="no"|shortReview as a non-object'; do
+  expr="${rv%%|*}"; label="${rv#*|}"; jq "$expr" "$SFT/intake-policy.json" > "$T/rev-bad.json"; "$V" "$T/rev-bad.json" >"$T/log/rev-bad" 2>&1; rc=$?
+  ok "validate-policy FAILs on review.shortReview $label" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/rev-bad'"
+done
+
 echo "--- doctor.sh"
 S0=$(snap); rc=$(doc)
 ok "healthy install: exit 0" "[ $rc = 0 ] && grep -q 'RESULT: .* 0 failed' '$T/log/doc.out'"

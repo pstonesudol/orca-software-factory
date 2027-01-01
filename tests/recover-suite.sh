@@ -1819,4 +1819,26 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/recover.sh" > "$T/log/recover-handback-818" 2>&1; rc=$?
 ok "an owner hand-back clears fixRounds, rootCause and the accepted note along with the owner ask fields" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && [ ! -e '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
 
+echo "--- DEV-866: recover relaunches held and discarded short review work"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+NOW_S=$(date -u +%FT%TZ)
+printf 'held findings\n' > "$T/held-findings.md"
+jq --arg n "$NOW_S" --arg f "$T/held-findings.md" '.reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .shortReviewPending={head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"APPROVED",findingsFile:$f,at:$n} | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-held" 2>&1; rc=$?
+ok "held short review with an approval field is not treated as approved and relaunches a review" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-short-held' && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ] && ! grep -q 'restarted merge\|rerun merge queue' '$T/log/recover-short-held'"
+ok "held short review relaunch clears reviewApproved on the successful start" "jq -e '.stage==\"review\" and .reviewApproved==false and .shortReviewPending.head==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" '.reviewNeedsFullHead="cccccccccccccccccccccccccccccccccccccccc" | .reviewMode="full" | .reviewScopeHead="cccccccccccccccccccccccccccccccccccccccc" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-discarded" 2>&1; rc=$?
+ok "discarded short verdict relaunches a review and is never treated as approved" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-short-discarded' && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ] && ! grep -q 'restarted merge\|rerun merge queue' '$T/log/recover-short-discarded' && jq -e '.stage==\"review\" and (.reviewApproved // false)==false' '$F' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
