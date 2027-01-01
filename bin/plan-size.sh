@@ -6,6 +6,7 @@
 # Exit 3: over the limit with a valid split
 # Exit 4: plan missing, or its Size section missing or malformed (problems says what)
 # Exit 1: no worktree for the ticket, or a read error
+# shellcheck disable=SC2034 # read by bin/lib.sh when it is sourced below
 FACTORY_READONLY=1
 . "$(dirname "$0")/lib.sh"
 K=${1:-}
