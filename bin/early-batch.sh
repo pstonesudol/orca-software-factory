@@ -79,7 +79,7 @@ early_live_queue_entry() { # returns 0 when a live or unreadable merge-queue ent
 # early_local_idle: local start conditions only. Returns 1 with EARLY_NOT_IDLE_REASON set when not idle.
 # self_record_sha (optional) is the sha of this tick's own testing record, which is not an "other trial".
 early_local_idle() { # [self_record_sha]
-  local self_sha=${1:-} l name owner d f st files rec occ_state rec_sha
+  local self_sha=${1:-} l name owner d f st files occ_state rec_sha
   EARLY_NOT_IDLE_REASON=""
   if early_live_queue_entry; then EARLY_NOT_IDLE_REASON="live merge queue entry"; return 1; fi
   for l in "$SF"/state/locks/merge-queue*; do
@@ -186,6 +186,13 @@ early_abort_unrecorded() {
 
 SWITCH_ON=0
 early_batch_enabled && SWITCH_ON=1
+MAX_SIZE=5
+if [ "$SWITCH_ON" = 1 ]; then
+  BATCH_JSON=$(batch_config 2>/dev/null) || BATCH_JSON=""
+  BATCH_MAX_INFO=$(batch_max_size "$BATCH_JSON" 2>/dev/null) || BATCH_MAX_INFO="5 missing"
+  MAX_SIZE=${BATCH_MAX_INFO%% *}
+  if ! [[ "$MAX_SIZE" =~ ^[0-9]+$ ]] || [ "$MAX_SIZE" -lt 2 ]; then MAX_SIZE=5; fi
+fi
 
 # 1. Exit when the switch is off and no state exists. Process leftovers even when the switch is off.
 if [ "$SWITCH_ON" != 1 ]; then
@@ -330,13 +337,7 @@ if [ -f "$rf" ]; then
             if ! build_candidates; then
               KEEP_RECORD=1
             else
-              MAX_SIZE=${MAX_SIZE:-}
-              if ! [[ "$MAX_SIZE" =~ ^[2-9][0-9]*$ ]]; then
-                bcfg=$(batch_config 2>/dev/null) || bcfg=""
-                bm=$(batch_max_size "$bcfg" 2>/dev/null) || bm="5 missing"
-                MAX_SIZE=${bm%% *}
-                [[ "$MAX_SIZE" =~ ^[0-9]+$ ]] || MAX_SIZE=5
-              fi
+              if ! [[ "$MAX_SIZE" =~ ^[0-9]+$ ]] || [ "$MAX_SIZE" -lt 2 ]; then MAX_SIZE=5; fi
               CAP=$(( MAX_SIZE < 5 ? MAX_SIZE : 5 ))
               MEMBERS_N=$(printf '%s' "$rec" | jq '.members | length' 2>/dev/null) || MEMBERS_N=0
               [[ "$MEMBERS_N" =~ ^[0-9]+$ ]] || MEMBERS_N=0
@@ -412,7 +413,7 @@ if [ -f "$rf" ]; then
 fi
 
 # 7. No record: start one only when every start condition holds.
-if [ "$RECORD_PRESENT" = 0 ] && [ "$SWITCH_ON" = 1 ] && [ "$CANCEL_LEFT" = 0 ]; then
+if [ "$RECORD_PRESENT" = 0 ] && [ "$SWITCH_ON" = 1 ] && [ "$CANCEL_LEFT" = 0 ] && ! early_cancel_files_exist; then
   build_candidates || exit 0
   [ "$CAND_N" -ge 2 ] || exit 0
   early_local_idle || exit 0

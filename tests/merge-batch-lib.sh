@@ -75,6 +75,13 @@ case "$*" in
       echo "gh: HTTP 502 Bad Gateway" >&2
       exit 1
     fi
+    case "$branch" in
+      factory/batch/*)
+        if [ -f "$(cpath hook-after-test-create)" ]; then
+          mv "$(cpath hook-after-test-create)" "$(cpath hook-after-test-create.ran)"
+          bash "$(cpath hook-after-test-create.ran)" >/dev/null 2>&1 || true
+        fi;;
+    esac
     echo '{"ref":"'"$ref"'","object":{"sha":"'"$sha"'"}}'
     exit 0;;
   "api -X DELETE repos/acme/test-app/git/refs/heads/"*)
@@ -120,10 +127,15 @@ case "$*" in
     fi
     printf '%s' "$STUB_BUILD_TIP" > "$(cpath "branch-$(safe "$base")")"
     echo "merge-into $base $head" >> "$STUB_LOG.mi"
+    if [ -f "$(cpath hook-after-merge-into)" ]; then
+      mv "$(cpath hook-after-merge-into)" "$(cpath hook-after-merge-into.ran)"
+      bash "$(cpath hook-after-merge-into.ran)" >/dev/null 2>&1 || true
+    fi
     echo '{"sha":"'"$STUB_BUILD_TIP"'"}'
     exit 0;;
   "api repos/acme/test-app/commits/"*"/check-runs?per_page=100 --paginate --jq "*)
     rest=${2#repos/acme/test-app/commits/}; sha=${rest%%/check-runs*}
+    if [ -f "$(cpath "fail-checks-$sha")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
     if [ -f "$(cpath "checks-$sha.json")" ]; then
       raw=$(cat "$(cpath "checks-$sha.json")")
     else
@@ -153,7 +165,7 @@ case "$*" in
     [ -f "$(cpath "active-runs-$st")" ] && n=$(cat "$(cpath "active-runs-$st")")
     [ -f "$(cpath active-runs)" ] && n=$(cat "$(cpath active-runs)")
     case "$n" in ''|*[!0-9]*) n=0;; esac
-    echo "{\"total_count\":$n}"
+    if [ -n "$JQEXPR" ]; then printf '{"total_count":%s}' "$n" | jq -r "$JQEXPR"; else printf '{"total_count":%s}\n' "$n"; fi
     exit 0;;
   "api repos/acme/test-app/actions/runs?head_sha="*)
     sha=${2#repos/acme/test-app/actions/runs?head_sha=}; sha=${sha%%&*}

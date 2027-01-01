@@ -243,7 +243,7 @@ _early_take_fail() {
 # voids the record and returns 1.
 early_take() {
   local base_tip=$1; shift
-  local f rec sha branch repo rbase rbase_tip state given_sorted member_sorted item key pr head result
+  local f rec sha branch repo rbase rbase_tip state given_sorted member_sorted item result
   EARLY_TAKE_SHA=""; EARLY_TAKE_BRANCH=""; EARLY_TAKE_ORDER=""
   f=$(early_record_file)
   [ -f "$f" ] || return 1

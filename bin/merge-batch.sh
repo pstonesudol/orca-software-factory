@@ -704,6 +704,7 @@ if [ "${#EARLY_ITEMS[@]}" -gt 0 ] && early_take "$BASE_TIP" "${EARLY_ITEMS[@]}";
   fi
   echo "using the early test result"
   log "" merge-batch "using the early test result"
+  early_yield || true
 else
   early_yield || true
   EPOCH=$(now_epoch)

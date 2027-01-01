@@ -2170,6 +2170,25 @@ rm -rf "$SF/state/locks/merge-queue"
 run_cleanup
 ok "cleanup deletes the orphan once the legacy merge-queue lock is gone" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-5 && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/test-app-5\$'"
 
+echo "--- DEV-907: cleanup spares a live early trial branch and deletes it once voided, dry run agrees"
+reset_fixtures
+rm -rf "$SF/state/early-batch"
+git -C "$T/origin.git" update-ref refs/heads/factory/batch/early-test-app-live "$MAIN_SHA"
+LIVE_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+mkdir -p "$SF/state/early-batch"
+jq -nc --arg sha "$LIVE_SHA" '{repo:"acme/test-app",base:"main",baseTip:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",state:"testing",branch:"factory/batch/early-test-app-live",sha:$sha,startedAt:"2026-01-01T00:00:00Z",considered:[{key:"ENG-1",pr:1,head:"cccccccccccccccccccccccccccccccccccccccc"}],members:[{key:"ENG-1",pr:1,head:"cccccccccccccccccccccccccccccccccccccccc"}]}' > "$SF/state/early-batch/test-app.json"
+run_cleanup
+ok "cleanup keeps a live early trial branch" "[ $rc = 0 ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/early-test-app-live && ! printf '%s\n' '$out' | grep -q 'early-test-app-live'"
+run_cleanup --dry
+ok "cleanup --dry agrees a live early trial branch is spared" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -q 'early-test-app-live'"
+mkdir -p "$SF/state/early-batch/cancel"
+jq -nc --arg sha "$LIVE_SHA" '{repo:"acme/test-app",sha:$sha,branch:"factory/batch/early-test-app-live",at:"2026-01-01T00:00:00Z"}' > "$SF/state/early-batch/cancel/$LIVE_SHA.json"
+run_cleanup --dry
+ok "cleanup --dry reports a voided early trial branch without deleting it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^WOULD delete orphan branch factory/batch/early-test-app-live\$' && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/early-test-app-live"
+run_cleanup
+ok "cleanup deletes a voided early trial branch" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/early-test-app-live && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/early-test-app-live\$'"
+rm -rf "$SF/state/early-batch"
+
 reset_fixtures
 cp "$SF/bin/lock.sh" "$SF/bin/lock.sh.real"
 cat > "$SF/bin/lock.sh" <<'EOS'

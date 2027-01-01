@@ -692,7 +692,12 @@ printf '{"owner":"cleanup-orphan-12345","since":"2026-01-01T00:00:00Z"}\n' > "$S
 out=$(mq_lock_holder test-app); rc=$?
 ok "unit: mq_lock_holder with a repository slug says nobody for the cleanup owner" "[ $rc = 1 ] && [ -z \"\$out\" ]"
 rm -rf "$SF/state/locks/merge-queue-test-app"
-for badowner in cleanup-orphan- cleanup-orphan-abc; do
+lreset
+mkdir -p "$lockdir"
+printf '{"owner":"early-batch-12345","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+out=$(mq_lock_holder); rc=$?
+ok "unit: mq_lock_holder says nobody for the early-batch owner" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+for badowner in cleanup-orphan- cleanup-orphan-abc early-batch- early-batch-abc; do
   lreset
   mkdir -p "$lockdir"
   printf '{"owner":"%s","since":"2026-01-01T00:00:00Z"}\n' "$badowner" > "$lockdir/owner.json"

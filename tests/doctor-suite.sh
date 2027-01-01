@@ -491,7 +491,7 @@ ok "a valid merge.batch validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/bat
 jq '.merge.batch={enabled:false,maxSize:5,checksRe:"^(tests|PR title)$",requiredCheckCount:1}' "$P" > "$T/pol" && mv "$T/pol" "$P"
 "$V" "$P" >"$T/log/batch-ok2" 2>&1; rc=$?
 ok "merge.batch accepts optional checksRe and requiredCheckCount" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/batch-ok2'"
-for bad in '.merge.batch="on"' '.merge.batch={enabled:"yes",maxSize:5}' '.merge.batch={enabled:true,maxSize:1}' '.merge.batch={enabled:true,maxSize:2.5}' '.merge.batch={enabled:true,maxSize:5,checksRe:""}' '.merge.batch={enabled:true,maxSize:5,checksRe:7}' '.merge.batch={enabled:true,maxSize:5,requiredCheckCount:0}' '.repositories["Second App"].batch={enabled:true,maxSize:1}'; do
+for bad in '.merge.batch="on"' '.merge.batch={enabled:"yes",maxSize:5}' '.merge.batch={enabled:true,maxSize:1}' '.merge.batch={enabled:true,maxSize:2.5}' '.merge.batch={enabled:true,maxSize:5,checksRe:""}' '.merge.batch={enabled:true,maxSize:5,checksRe:7}' '.merge.batch={enabled:true,maxSize:5,requiredCheckCount:0}' '.merge.batch={enabled:true,maxSize:5,testWhileWaiting:"yes"}' '.repositories["Second App"].batch={enabled:true,maxSize:1}' '.repositories["Second App"].batch={enabled:true,maxSize:2,testWhileWaiting:1}'; do
   jq "$bad" "$T/policy.before-batch" > "$T/batch-bad" 2>/dev/null || continue
   "$V" "$T/batch-bad" >"$T/log/batch-bad" 2>&1; rc=$?
   ok "validate-policy FAILs on $bad" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/batch-bad' && grep -qi 'batch' '$T/log/batch-bad'"
@@ -544,6 +544,16 @@ cp "$T/policy.before-batch" "$P"
 jq '.repositories["Test App"].batch={enabled:true,maxSize:2} | del(.merge.batch) | .repositories["Second App"].requiredCheckCount=1 | .repositories["Third App"].requiredCheckCount=1' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' doc)
 ok "doctor prints the strict state of the base branch online" "[ $rc = 0 ] && [ \"\$(strict_line 'Test App')\" = '      base branch main: up to date rule strict' ] && [ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 2)' ]"
+cp "$T/policy.before-batch" "$P"
+jq '.merge.batch={enabled:true,maxSize:5,testWhileWaiting:true} | del(.repositories["Second App"].batch)' "$T/policy.before-batch" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor appends tests while waiting to an enabled batch line only when on" "[ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 5), tests while waiting' ]"
+jq '.merge.batch.testWhileWaiting=false' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor leaves the batch line unchanged when testWhileWaiting is false" "[ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 5)' ]"
+jq '.repositories["Second App"].batch={enabled:true,maxSize:3,testWhileWaiting:true} | del(.merge.batch)' "$T/policy.before-batch" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows tests while waiting for a per-repository batch object" "[ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize 3), tests while waiting' ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (global)' ]"
 cp "$T/policy.before-batch" "$P"
 
 echo "--- DEV-759: limits.autoExtraReviewRounds validation and doctor reporting"
