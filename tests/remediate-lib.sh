@@ -238,7 +238,6 @@ git -C "$T/co" remote add origin "$T/origin.git"
 git -C "$T/co" push -q origin main
 
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1; rc=$?
-ok "install exits 0" "[ $rc = 0 ]"
 jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxRemediationAttempts=2 | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"

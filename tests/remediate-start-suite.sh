@@ -6,6 +6,8 @@
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 . "$(dirname "$0")/remediate-lib.sh"
 
+ok "install exits 0" "[ $rc = 0 ]"
+
 echo "--- 1: a released claim whose PR has one unresolved thread gets exactly one fix worker"
 claim released 0
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
