@@ -717,7 +717,7 @@ if [ "$A_MS" -gt 0 ]; then
       --slurpfile sl <(printf '%s' "$SLOW_JSON") '
       if ($w | length) == 1 and ($m | length) == 1 and ($s | length) == 1 and ($sl | length) == 1
          and ($w[0] | type) == "object" and ($m[0] | type) == "object" and ($s[0] | type) == "object"
-         and ($sl[0] | type) == "object" and ($sl[0].refresh | type) == "object" and ($sl[0].history | type) == "object"
+         and ($sl[0] | type) == "object" and ($sl[0].refresh | type) == "object" and ((($sl[0].history | type) == "object") or $sl[0].history == "unavailable")
       then {schemaVersion:1, generatedAt:$generatedAt, days:$days,
             reports:{workers:$w[0], mergedPullRequests:$m[0], scores:$s[0]},
             refresh:$sl[0].refresh, slowReports:$sl[0].slowReports, history:$sl[0].history}
@@ -733,7 +733,7 @@ if [ "$A_MS" -gt 0 ]; then
       --slurpfile sl <(printf '%s' "$SLOW_JSON") '
       if ($w | length) == 1 and ($m | length) == 1 and ($s | length) == 1 and ($sl | length) == 1
          and ($w[0] | type) == "object" and ($m[0] | type) == "object" and ($s[0] | type) == "object"
-         and ($sl[0] | type) == "object" and ($sl[0].refresh | type) == "object" and ($sl[0].history | type) == "object"
+         and ($sl[0] | type) == "object" and ($sl[0].refresh | type) == "object" and ((($sl[0].history | type) == "object") or $sl[0].history == "unavailable")
       then {schemaVersion:1, generatedAt:$generatedAt, days:$days,
             reports:{workers:$w[0], mergedPullRequests:$m[0], scores:$s[0]},
             refresh:$sl[0].refresh, slowReports:$sl[0].slowReports, history:$sl[0].history}
