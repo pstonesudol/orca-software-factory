@@ -305,7 +305,7 @@ jq -n --arg at "$STATE_AT" '{
   reports:{
     tokens:{attemptAt:$at, outcome:"failed", problem:"report failed", good:null},
     conversationSize:{attemptAt:$at, outcome:"failed", problem:"report failed", good:null},
-    mergeTimes:{repositories:[{project:"Acme Storefront", repository:"storefront", attemptAt:$at, outcome:"failed", problem:"report failed", good:null}]}
+    mergeTimes:{problem:"policy could not be read", repositories:[{project:"Acme Storefront", repository:"storefront", attemptAt:$at, outcome:"failed", problem:"report failed", good:null}]}
   }
 }' > "$T/unavail/state/reports/state.json"
 run_fx unavailable "$T/unavail" "$T/unavail/logs/factory.jsonl" "$T/unavail/logs/scores.jsonl"

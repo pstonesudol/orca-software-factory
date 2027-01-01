@@ -44,30 +44,6 @@ if type == "object" and (.repositories|type) == "object" then
 else empty end
 '
 
-prune_state_merge_rows() {
-  [ -f "$POL" ] && [ -r "$POL" ] || return 0
-  [ -f "$STATE_FILE" ] && [ -r "$STATE_FILE" ] || return 0
-  local slugs stale tmp
-  slugs=$(jq -c "$SLUGS_JQ" "$POL" 2>/dev/null) || return 0
-  [ -n "$slugs" ] || return 0
-  stale=$(jq -r --argjson slugs "$slugs" '
-    if type == "object" and (.reports|type) == "object" and (.reports.mergeTimes.repositories|type) == "array" then
-      [.reports.mergeTimes.repositories[]? | select((type != "object") or ((.repository as $r | ($slugs | index($r)) == null)))] | length
-    else 0 end
-  ' "$STATE_FILE" 2>/dev/null) || return 0
-  case "$stale" in ''|0|*[!0-9]*) return 0;; esac
-  tmp="$STATE_FILE.tmp.$$"
-  if jq -c --argjson slugs "$slugs" '
-      if type == "object" and (.reports|type) == "object" and (.reports.mergeTimes.repositories|type) == "array" then
-        .reports.mergeTimes.repositories |= map(select(type == "object" and (.repository as $r | ($slugs | index($r)) != null)))
-      else . end
-    ' "$STATE_FILE" > "$tmp" 2>/dev/null && jq -e . "$tmp" >/dev/null 2>&1; then
-    mv -f "$tmp" "$STATE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
-  else
-    rm -f "$tmp" 2>/dev/null || true
-  fi
-}
-
 # ---- request path: decide and launch, without sourcing lib.sh ----
 if [ $# -gt 0 ] && [ "$1" = "decide" ]; then
   shift
@@ -78,7 +54,6 @@ if [ $# -gt 0 ] && [ "$1" = "decide" ]; then
   fi
   command -v jq >/dev/null 2>&1 || exit 1
   TODAY_D=$(date -u +%Y-%m-%d)
-  prune_state_merge_rows
   if [ "$DAILY" = 1 ]; then
     LAST=""
     if [ -f "$STATE_FILE" ] && [ -r "$STATE_FILE" ]; then
@@ -339,6 +314,7 @@ state_update '
       good: (.reports.conversationSize.good // null)
     })
   | .reports.mergeTimes = {
+      problem: (.reports.mergeTimes.problem // null),
       repositories: [((.reports.mergeTimes.repositories // [])[]? | select(type == "object") | {
         project: (.project // null),
         repository: (.repository // null),
@@ -692,14 +668,19 @@ report_due() { # KEY THRESHOLD
 }
 repo_due() { # SLUG
   jq -r --arg slug "$1" --argjson now "$NOW_EPOCH" "$DUE_JQ"'
-    ([.reports.mergeTimes.repositories[]? | select(type == "object" and .repository == $slug)] | first // null) as $r
-    | if $r == null then true else old($r.attemptAt; 3600; $now) end
+    ((.reports.mergeTimes.repositories // []) | map(select(type == "object" and .repository == $slug)) | first // null) as $row
+    | if $row == null then true else old($row.attemptAt; 3600; $now) end
   ' "$STATE_FILE" 2>/dev/null
 }
 
 # Build the repository list from the policy, grouping projects that share a repository slug.
 REPO_ROWS=""
+SLUGS_JSON=""
+POLICY_OK=0
 if [ -f "$POL" ] && [ -r "$POL" ]; then
+  if jq -e 'type == "object" and (.repositories|type) == "object"' "$POL" >/dev/null 2>&1; then POLICY_OK=1; fi
+fi
+if [ "$POLICY_OK" = 1 ]; then
   REPO_ROWS=$(jq -r '
     . as $p
     | ($p.linear.excludedProjects // []) as $ex
@@ -713,14 +694,19 @@ if [ -f "$POL" ] && [ -r "$POL" ]; then
     | (if $f == "gitlab" then "https://" + ($r.host // "gitlab.com") + "/" + ($r.project // "")
        else ($r.github // "") end) as $repo
     | [$slug, $name, $f, $repo] | @tsv
-  ' "$POL" 2>/dev/null) || REPO_ROWS=""
+  ' "$POL" 2>/dev/null) || { REPO_ROWS=""; POLICY_OK=0; }
 fi
-SLUGS_JSON=""
-if [ -f "$POL" ] && [ -r "$POL" ]; then
-  SLUGS_JSON=$(jq -c "$SLUGS_JQ" "$POL" 2>/dev/null) || SLUGS_JSON=""
+if [ "$POLICY_OK" = 1 ]; then
+  SLUGS_JSON=$(jq -c "$SLUGS_JQ" "$POL" 2>/dev/null) || { SLUGS_JSON=""; POLICY_OK=0; }
 fi
-if [ -n "$SLUGS_JSON" ]; then
-  state_update --argjson slugs "$SLUGS_JSON" '.reports.mergeTimes.repositories |= map(select(.repository as $r | ($slugs | index($r)) != null))' || true
+if [ "$POLICY_OK" = 1 ]; then
+  state_update '.reports.mergeTimes.problem = null' || true
+  if [ -n "$SLUGS_JSON" ]; then
+    state_update --argjson slugs "$SLUGS_JSON" '.reports.mergeTimes.repositories |= map(select(.repository as $r | ($slugs | index($r)) != null))' || true
+  fi
+else
+  state_update '.reports.mergeTimes.problem = "policy could not be read"' || true
+  ANY_PROBLEM=1
 fi
 TODAY_FROM_7=$(iso_from_epoch "$((NOW_EPOCH - 7 * 86400))")
 TODAY_FROM_1=$(iso_from_epoch "$((NOW_EPOCH - 1 * 86400))")
@@ -944,7 +930,7 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   ' "$HISTORY_FILE" 2>/dev/null) || HAS_REPO=yes
   if [ "$HAS_REPO" = "no" ]; then
     history_update --arg day "$TODAY" --arg cutoff "$CUTOFF_DAY" --argjson now "$FILL_NOW" --arg project "$r_project" --arg repository "$r_slug" --slurpfile st "$STATE_FILE" --arg slug "$r_slug" "$HISTORY_DEFS"'
-      ([$st[0].reports.mergeTimes.repositories[]? | select(.repository == $slug)] | first // null) as $row
+      ((($st[0].reports.mergeTimes.repositories // []) | map(select(type == "object" and .repository == $slug)) | first) // null) as $row
       | if $row != null and ($row.good|type) == "object" and ($row.good.data|type) == "object" and fresh_ts($row.good.calculatedAt; 3600; $now) then
           upsert_repo($day; $project; $repository; $row.good.data) | prune_history($cutoff)
         else . end

@@ -803,6 +803,16 @@ run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
 ok "filled slow reports answer ok with cost and history" "jq -e '.refresh.outcome == \"ok\" and .refresh.running == false and .slowReports.tokens.state == \"ok\" and .slowReports.tokens.data.cost.label == \"estimate at list price\" and .slowReports.tokens.data.cost.totalUsd == 1.25 and .slowReports.conversationSize.state == \"ok\" and .slowReports.mergeTimes.repositories[0].state == \"ok\" and .history.factory[-1].missing == false and .history.repositories[-1].missing == false and (.history.repositories | length) == 7' '$T/out.json' >/dev/null 2>&1"
 ok "planted secrets and paths in stored slow report names are cleaned" "! grep -Eq 'ghp_|/Users/|sk-|My Projects|planted' '$T/out.json'"
 ok "slow report token names are capped at 100 characters" "jq -e '([.slowReports.tokens.data.rows[].stage | select(. != null) | length] | max) <= 100 and ([.slowReports.tokens.data.rows[].model | select(. != null) | length] | max) <= 100 and ([.slowReports.mergeTimes.repositories[].project | select(. != null) | length] | max) <= 100 and ([.slowReports.mergeTimes.repositories[].repository | select(. != null) | length] | max) <= 100' '$T/out.json' >/dev/null 2>&1"
+make_bin "$T/bin-both-hang"
+printf '#!/bin/bash\nsleep 30\n' > "$T/bin-both-hang/worker-report.sh"
+printf '#!/bin/bash\nsleep 30\n' > "$T/bin-both-hang/score-summary.sh"
+chmod +x "$T/bin-both-hang/worker-report.sh" "$T/bin-both-hang/score-summary.sh"
+start_ms=$(_now_ms)
+run_dir "$T/bin-both-hang/reports.sh" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES"
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "hanging worker and score still show stored slow reports and history" "jq -e '.slowReports.tokens.state == \"ok\" and .slowReports.conversationSize.state == \"ok\" and .slowReports.mergeTimes.repositories[0].state == \"ok\" and .history.factory[-1].missing == false and .history.repositories[-1].missing == false and .refresh.outcome == \"ok\"' '$T/out.json' >/dev/null 2>&1"
+ok "hanging worker and score stay within the shared budget" "[ $RC = 0 ] && [ \$elapsed_ms -le 10000 ]"
 cp "$GOOD/state/reports/state.json" "$T/good-state-before.json"
 printf '{"broken":' > "$GOOD/state/reports/state.json"
 run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7

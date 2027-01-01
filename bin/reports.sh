@@ -258,6 +258,212 @@ def clean_name($home): (clean_text($home; 100)).value;
 def clean_reason($home): clean_text($home; 200);
 '
 
+STATE_DIR="$SF/state/reports"
+STATE_PATH="$STATE_DIR/state.json"
+HISTORY_PATH="$STATE_DIR/history.json"
+LOCK_PATH="$STATE_DIR/refresh.lock"
+RUNNING=0
+if [ -f "$LOCK_PATH" ] && command -v perl >/dev/null 2>&1; then
+  PROBE=$(perl -e '
+use strict; use warnings;
+use Fcntl qw(:flock O_RDONLY);
+my $f = shift @ARGV;
+sysopen(my $fh, $f, O_RDONLY) or exit 0;
+if (flock($fh, LOCK_SH | LOCK_NB)) { print "0"; } else { print "1"; }
+' "$LOCK_PATH" 2>/dev/null) || PROBE=0
+  [ "$PROBE" = 1 ] && RUNNING=1
+fi
+if [ "$RUNNING" = 1 ]; then RUN_BOOL=true; else RUN_BOOL=false; fi
+STATE_MODE=missing
+STATE_READ_PATH=/dev/null
+if [ -e "$STATE_PATH" ] || [ -L "$STATE_PATH" ]; then
+  if [ -f "$STATE_PATH" ] && [ -r "$STATE_PATH" ]; then
+    STATE_MODE="file"
+    STATE_READ_PATH="$STATE_PATH"
+  else
+    STATE_MODE=unreadable
+  fi
+fi
+HISTORY_MODE=missing
+HISTORY_READ_PATH=/dev/null
+if [ -e "$HISTORY_PATH" ] || [ -L "$HISTORY_PATH" ]; then
+  if [ -f "$HISTORY_PATH" ] && [ -r "$HISTORY_PATH" ]; then
+    HISTORY_MODE="file"
+    HISTORY_READ_PATH="$HISTORY_PATH"
+  else
+    HISTORY_MODE=unreadable
+  fi
+fi
+POLICY_MODE=missing
+POLICY_READ_PATH=/dev/null
+if [ -f "$POL" ] && [ -r "$POL" ]; then
+  POLICY_MODE="file"
+  POLICY_READ_PATH="$POL"
+fi
+NOW_EPOCH=$(date -u +%s 2>/dev/null)
+case "${NOW_EPOCH:-}" in ''|*[!0-9]*) NOW_EPOCH="$START_SECS";; esac
+SLOW_JSON=""
+SLOW_MS=1000
+if [ "$SLOW_MS" -gt 0 ]; then
+  run_limited "$(ms_secs "$SLOW_MS")" jq -c -n --arg home "$HOME" --argjson days "$DAYS" \
+    --argjson now_epoch "$NOW_EPOCH" --argjson is_running "$RUN_BOOL" \
+    --arg state_mode "$STATE_MODE" --arg history_mode "$HISTORY_MODE" \
+    --arg policy_mode "$POLICY_MODE" \
+    --rawfile state_raw "$STATE_READ_PATH" --rawfile history_raw "$HISTORY_READ_PATH" \
+    --rawfile policy_raw "$POLICY_READ_PATH" "$JQ_DEFS"'
+    def is_int: (type == "number") and (. == floor) and (. >= 0);
+    def is_ts: (type == "string") and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+    def is_day: (type == "string") and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
+    def allowed_problem:
+      . == "report failed" or . == "report took too long" or . == "refresh stopped before it finished"
+      or . == "GitHub limit is low" or . == "report script not installed"
+      or . == "policy could not be read";
+    def clean_tokens($home):
+      if type == "object" and (.rows|type) == "array" then
+        .rows = [.rows[] | if type == "object" then
+          . + {stage:((.stage // null) | clean_name($home)), model:((.model // null) | clean_name($home))}
+        else . end]
+      else . end;
+    def norm_report($r; $running; $now):
+      ($r // {}) as $x
+      | ($x.good | if (type == "object") and (.calculatedAt|is_ts) and (.data|type) == "object" and (.period|type) == "object" then . else null end) as $good
+      | ($x.attemptAt | if is_ts then . else null end) as $attempt
+      | ($x.outcome // null) as $rawout
+      | (if ($attempt != null) and ($rawout == null) and (($running|not)) then "stopped"
+         elif $rawout == null then null
+         else $rawout end) as $out
+      | (if $out == "ok" then null
+         elif $out == "failed" then (if (($x.problem|type) == "string") and ($x.problem|allowed_problem) then $x.problem else "report failed" end)
+         elif $out == "timeout" then "report took too long"
+         elif $out == "stopped" then "refresh stopped before it finished"
+         elif $out == "skipped" then (if (($x.problem|type) == "string") and ($x.problem|allowed_problem) then $x.problem else "GitHub limit is low" end)
+         elif ($rawout == null) and ($attempt == null) and (($x.problem|type) == "string") and ($x.problem|allowed_problem) then $x.problem
+         else null end) as $problem
+      | ($good != null) as $hasgood
+      | (if $hasgood then "ok" elif ($attempt != null or $problem != null) then "unavailable" else "no-data" end) as $state
+      | {
+          state:$state,
+          message:(if $state == "ok" then null elif $state == "no-data" then "no data" else "report unavailable" end),
+          calculatedAt:(if $hasgood then $good.calculatedAt else null end),
+          ageSeconds:(if $hasgood then ((($now - ($good.calculatedAt | fromdateiso8601)) | if . < 0 then 0 else . end)) else null end),
+          lastAttemptAt:$attempt,
+          problem:$problem,
+          period:(if $hasgood then $good.period else null end),
+          data:(if $hasgood then $good.data else null end)
+        };
+    def norm_merge_row($row; $running; $now; $home):
+      norm_report($row; $running; $now)
+      + {project:(($row.project // null) | clean_name($home)),
+         repository:(($row.repository // null) | clean_name($home))};
+    def day_list($days; $today_ep):
+      [range(0; $days) as $i | (($today_ep - (($days - 1 - $i) * 86400)) | strftime("%Y-%m-%d"))];
+    def factory_entry($hf_index; $day):
+      ($hf_index[$day] // null) as $e
+      | if $e != null and ($e|type) == "object" then
+          {day:$day, missing:false,
+           tokens:($e.tokens // null),
+           cost:(if ($e.cost|type) == "object" then {
+             totalUsd:($e.cost.totalUsd // null),
+             perMergedPullRequestUsd:($e.cost.perMergedPullRequestUsd // null),
+             unpricedTokens:($e.cost.unpricedTokens // null)
+           } else null end),
+           conversationSize:($e.conversationSize // null)}
+        else {day:$day, missing:true, tokens:null, cost:null, conversationSize:null} end;
+    def default_state:
+      {schemaVersion:1, lastDailyDay:null, refresh:{},
+       reports:{tokens:{}, conversationSize:{}, mergeTimes:{problem:null, repositories:[]}}};
+    ($state_raw | try fromjson catch null) as $ps
+    | ($history_raw | try fromjson catch null) as $ph
+    | (if $state_mode == "missing" then default_state
+       elif $state_mode == "file" and (($ps|type) == "object") and (($ps.reports|type) == "object") then $ps
+       else null end) as $st
+    | (if $state_mode != "missing" and $st == null then true else false end) as $state_bad
+    | (if ($ph|type) == "object" and (($ph.factory // [])|type) == "array" and (($ph.repositories // [])|type) == "array" then $ph
+       else {factory:[], repositories:[]} end) as $hist
+    | ($policy_raw | try fromjson catch null) as $pol_raw
+    | (if $policy_mode == "file" and ($pol_raw|type) == "object" and ($pol_raw.repositories|type) == "object" then
+         $pol_raw as $p
+         | ($p.linear.excludedProjects // []) as $ex
+         | [ $p.repositories | keys_unsorted[]
+             | select(. as $name | ($ex | index($name)) == null)
+             | . as $name | $p.repositories[$name] as $r
+             | ($r.forge // "github") as $f
+             | (if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
+                elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
+                else (($r.github // "") | split("/") | last | ascii_downcase) end) ]
+         | unique
+       else null end) as $policy_slugs
+    | (if ($st|type) == "object" then $st else default_state end) as $state_obj
+    | ($state_obj.refresh // {}) as $rf
+    | (($rf.startedAt | if is_ts then . else null end) // null) as $started
+    | (($rf.finishedAt | if is_ts then . else null end) // null) as $finished
+    | ($rf.trigger | if . == "request" or . == "daily" then . else null end) as $trigger
+    | (($rf.outcome | if . == "ok" or . == "partial" or . == "failed" or . == "timeout" or . == "stopped" then . else null end) // null) as $out0
+    | (if $is_running then null elif $out0 == null and $started != null then "stopped" else $out0 end) as $outcome
+    | {
+        refresh:{running:$is_running, startedAt:$started, finishedAt:(if $is_running then null else $finished end), trigger:$trigger, outcome:$outcome},
+        slowReports:(if $state_bad then "unavailable"
+          else
+            ($state_obj.reports.tokens // {}) as $t
+            | ($state_obj.reports.conversationSize // {}) as $c
+            | ($state_obj.reports.mergeTimes // {}) as $mt
+            | ($mt.repositories // []) as $mr
+            | ($mt.problem | if (type == "string") and allowed_problem then . else null end) as $mp
+            | {
+                tokens:(norm_report($t; $is_running; $now_epoch) | if .data != null then .data |= clean_tokens($home) else . end),
+                conversationSize:norm_report($c; $is_running; $now_epoch),
+                mergeTimes:{problem:$mp, repositories:[$mr[]? | select(type == "object") | select($policy_slugs == null or ((.repository|type) == "string" and (.repository as $r | ($policy_slugs | index($r)) != null))) | norm_merge_row(. ; $is_running; $now_epoch; $home)]}
+              }
+          end),
+        history:(
+          (($now_epoch | floor | todateiso8601 | split("T")[0]) + "T00:00:00Z" | fromdateiso8601) as $today_ep
+          | day_list($days; $today_ep) as $days_list
+          | (reduce $days_list[] as $d ({}; .[$d] = true)) as $wanted_days
+          | ([$hist.factory[]? | select(type == "object" and (.day|type) == "string" and ($wanted_days[.day] // false))]
+             | reduce .[] as $e ({}; .[$e.day] = $e)) as $hf_index
+          | ([$hist.repositories[]? | select(type == "object" and (.day|type) == "string" and (.repository|type) == "string" and ($wanted_days[.day] // false))]
+             | reduce .[] as $e ({}; .[$e.day][$e.repository] = $e)) as $hr_index
+          | (if ($st|type) == "object" then ($st.reports.mergeTimes.repositories // []) else [] end) as $sr
+          | ([
+               ($hist.repositories[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository}),
+               ($sr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository})
+             ] | sort_by([.repository, (.project // "")]) | unique_by(.repository)) as $repos
+          | {
+              factory:[ $days_list[] as $day | factory_entry($hf_index; $day) ],
+              repositories:[
+                $days_list[] as $day
+                | $repos[] as $repo
+                | ($hr_index[$day][$repo.repository] // null) as $e
+                | if $e != null and ($e|type) == "object" then
+                    {day:$day,
+                     project:(($e.project // $repo.project // null) | clean_name($home)),
+                     repository:(($e.repository // $repo.repository) | clean_name($home)),
+                     missing:false,
+                     mergeTimes:($e.mergeTimes // $e.data // null)}
+                  else
+                    {day:$day,
+                     project:($repo.project | clean_name($home)),
+                     repository:($repo.repository | clean_name($home)),
+                     missing:true,
+                     mergeTimes:null}
+                  end
+              ]
+            }
+        )
+      }
+  '
+  SLOW_JSON=$LIMIT_OUT
+  if [ "$LIMIT_RC" != 0 ] || ! printf '%s' "$SLOW_JSON" | jq -e 'type == "object" and has("refresh") and has("slowReports") and has("history")' >/dev/null 2>&1; then
+    SLOW_JSON=""
+  fi
+fi
+if [ -z "$SLOW_JSON" ]; then
+  if [ "$RUNNING" = 1 ]; then RUN_JSON=true; else RUN_JSON=false; fi
+  SLOW_JSON=$(printf '{"refresh":{"running":%s,"startedAt":null,"finishedAt":null,"trigger":null,"outcome":null},"slowReports":"unavailable","history":{"factory":[],"repositories":[]}}' "$RUN_JSON")
+fi
+
+START_SECS=$(date +%s 2>/dev/null)
+case "${START_SECS:-}" in ''|*[!0-9]*) START_SECS=0;; esac
 WORKER_SCRIPT="$DIR/worker-report.sh"
 SCORE_SCRIPT="$DIR/score-summary.sh"
 
@@ -493,207 +699,6 @@ else
   fi
   S_FROM=${S_CUTOFF:-$FALLBACK_CUTOFF}
   SCORES_REPORT=$(emit_report "$S_STATE" "$SCORE_DONE_AT" "$S_FROM" "$S_DATA")
-fi
-
-STATE_DIR="$SF/state/reports"
-STATE_PATH="$STATE_DIR/state.json"
-HISTORY_PATH="$STATE_DIR/history.json"
-LOCK_PATH="$STATE_DIR/refresh.lock"
-RUNNING=0
-if [ -f "$LOCK_PATH" ] && command -v perl >/dev/null 2>&1; then
-  PROBE=$(perl -e '
-use strict; use warnings;
-use Fcntl qw(:flock O_RDONLY);
-my $f = shift @ARGV;
-sysopen(my $fh, $f, O_RDONLY) or exit 0;
-if (flock($fh, LOCK_SH | LOCK_NB)) { print "0"; } else { print "1"; }
-' "$LOCK_PATH" 2>/dev/null) || PROBE=0
-  [ "$PROBE" = 1 ] && RUNNING=1
-fi
-if [ "$RUNNING" = 1 ]; then RUN_BOOL=true; else RUN_BOOL=false; fi
-STATE_MODE=missing
-STATE_READ_PATH=/dev/null
-if [ -e "$STATE_PATH" ] || [ -L "$STATE_PATH" ]; then
-  if [ -f "$STATE_PATH" ] && [ -r "$STATE_PATH" ]; then
-    STATE_MODE="file"
-    STATE_READ_PATH="$STATE_PATH"
-  else
-    STATE_MODE=unreadable
-  fi
-fi
-HISTORY_MODE=missing
-HISTORY_READ_PATH=/dev/null
-if [ -e "$HISTORY_PATH" ] || [ -L "$HISTORY_PATH" ]; then
-  if [ -f "$HISTORY_PATH" ] && [ -r "$HISTORY_PATH" ]; then
-    HISTORY_MODE="file"
-    HISTORY_READ_PATH="$HISTORY_PATH"
-  else
-    HISTORY_MODE=unreadable
-  fi
-fi
-POLICY_MODE=missing
-POLICY_READ_PATH=/dev/null
-if [ -f "$POL" ] && [ -r "$POL" ]; then
-  POLICY_MODE="file"
-  POLICY_READ_PATH="$POL"
-fi
-NOW_EPOCH=$(date -u +%s 2>/dev/null)
-case "${NOW_EPOCH:-}" in ''|*[!0-9]*) NOW_EPOCH="$START_SECS";; esac
-SLOW_JSON=""
-SLOW_MS=$(budget_ms 1000 1000)
-if [ "$SLOW_MS" -gt 0 ]; then
-  run_limited "$(ms_secs "$SLOW_MS")" jq -c -n --arg home "$HOME" --argjson days "$DAYS" \
-    --argjson now_epoch "$NOW_EPOCH" --argjson is_running "$RUN_BOOL" \
-    --arg state_mode "$STATE_MODE" --arg history_mode "$HISTORY_MODE" \
-    --arg policy_mode "$POLICY_MODE" \
-    --rawfile state_raw "$STATE_READ_PATH" --rawfile history_raw "$HISTORY_READ_PATH" \
-    --rawfile policy_raw "$POLICY_READ_PATH" "$JQ_DEFS"'
-    def is_int: (type == "number") and (. == floor) and (. >= 0);
-    def is_ts: (type == "string") and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
-    def is_day: (type == "string") and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
-    def allowed_problem:
-      . == "report failed" or . == "report took too long" or . == "refresh stopped before it finished"
-      or . == "GitHub limit is low" or . == "report script not installed";
-    def clean_tokens($home):
-      if type == "object" and (.rows|type) == "array" then
-        .rows = [.rows[] | if type == "object" then
-          . + {stage:((.stage // null) | clean_name($home)), model:((.model // null) | clean_name($home))}
-        else . end]
-      else . end;
-    def norm_report($r; $running; $now):
-      ($r // {}) as $x
-      | ($x.good | if (type == "object") and (.calculatedAt|is_ts) and (.data|type) == "object" and (.period|type) == "object" then . else null end) as $good
-      | ($x.attemptAt | if is_ts then . else null end) as $attempt
-      | ($x.outcome // null) as $rawout
-      | (if ($attempt != null) and ($rawout == null) and (($running|not)) then "stopped"
-         elif $rawout == null then null
-         else $rawout end) as $out
-      | (if $out == "ok" then null
-         elif $out == "failed" then (if (($x.problem|type) == "string") and ($x.problem|allowed_problem) then $x.problem else "report failed" end)
-         elif $out == "timeout" then "report took too long"
-         elif $out == "stopped" then "refresh stopped before it finished"
-         elif $out == "skipped" then (if (($x.problem|type) == "string") and ($x.problem|allowed_problem) then $x.problem else "GitHub limit is low" end)
-         elif ($rawout == null) and ($attempt == null) and (($x.problem|type) == "string") and ($x.problem|allowed_problem) then $x.problem
-         else null end) as $problem
-      | ($good != null) as $hasgood
-      | (if $hasgood then "ok" elif ($attempt != null or $problem != null) then "unavailable" else "no-data" end) as $state
-      | {
-          state:$state,
-          message:(if $state == "ok" then null elif $state == "no-data" then "no data" else "report unavailable" end),
-          calculatedAt:(if $hasgood then $good.calculatedAt else null end),
-          ageSeconds:(if $hasgood then ((($now - ($good.calculatedAt | fromdateiso8601)) | if . < 0 then 0 else . end)) else null end),
-          lastAttemptAt:$attempt,
-          problem:$problem,
-          period:(if $hasgood then $good.period else null end),
-          data:(if $hasgood then $good.data else null end)
-        };
-    def norm_merge_row($row; $running; $now; $home):
-      norm_report($row; $running; $now)
-      + {project:(($row.project // null) | clean_name($home)),
-         repository:(($row.repository // null) | clean_name($home))};
-    def day_list($days; $today_ep):
-      [range(0; $days) as $i | (($today_ep - (($days - 1 - $i) * 86400)) | strftime("%Y-%m-%d"))];
-    def factory_entry($hf_index; $day):
-      ($hf_index[$day] // null) as $e
-      | if $e != null and ($e|type) == "object" then
-          {day:$day, missing:false,
-           tokens:($e.tokens // null),
-           cost:(if ($e.cost|type) == "object" then {
-             totalUsd:($e.cost.totalUsd // null),
-             perMergedPullRequestUsd:($e.cost.perMergedPullRequestUsd // null),
-             unpricedTokens:($e.cost.unpricedTokens // null)
-           } else null end),
-           conversationSize:($e.conversationSize // null)}
-        else {day:$day, missing:true, tokens:null, cost:null, conversationSize:null} end;
-    def default_state:
-      {schemaVersion:1, lastDailyDay:null, refresh:{},
-       reports:{tokens:{}, conversationSize:{}, mergeTimes:{repositories:[]}}};
-    ($state_raw | try fromjson catch null) as $ps
-    | ($history_raw | try fromjson catch null) as $ph
-    | (if $state_mode == "missing" then default_state
-       elif $state_mode == "file" and (($ps|type) == "object") and (($ps.reports|type) == "object") then $ps
-       else null end) as $st
-    | (if $state_mode != "missing" and $st == null then true else false end) as $state_bad
-    | (if ($ph|type) == "object" and (($ph.factory // [])|type) == "array" and (($ph.repositories // [])|type) == "array" then $ph
-       else {factory:[], repositories:[]} end) as $hist
-    | ($policy_raw | try fromjson catch null) as $pol_raw
-    | (if $policy_mode == "file" and ($pol_raw|type) == "object" and ($pol_raw.repositories|type) == "object" then
-         $pol_raw as $p
-         | ($p.linear.excludedProjects // []) as $ex
-         | [ $p.repositories | keys_unsorted[]
-             | select(. as $name | ($ex | index($name)) == null)
-             | . as $name | $p.repositories[$name] as $r
-             | ($r.forge // "github") as $f
-             | (if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
-                elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
-                else (($r.github // "") | split("/") | last | ascii_downcase) end) ]
-         | unique
-       else null end) as $policy_slugs
-    | (if ($st|type) == "object" then $st else default_state end) as $state_obj
-    | ($state_obj.refresh // {}) as $rf
-    | (($rf.startedAt | if is_ts then . else null end) // null) as $started
-    | (($rf.finishedAt | if is_ts then . else null end) // null) as $finished
-    | ($rf.trigger | if . == "request" or . == "daily" then . else null end) as $trigger
-    | (($rf.outcome | if . == "ok" or . == "partial" or . == "failed" or . == "timeout" or . == "stopped" then . else null end) // null) as $out0
-    | (if $is_running then null elif $out0 == null and $started != null then "stopped" else $out0 end) as $outcome
-    | {
-        refresh:{running:$is_running, startedAt:$started, finishedAt:(if $is_running then null else $finished end), trigger:$trigger, outcome:$outcome},
-        slowReports:(if $state_bad then "unavailable"
-          else
-            ($state_obj.reports.tokens // {}) as $t
-            | ($state_obj.reports.conversationSize // {}) as $c
-            | ($state_obj.reports.mergeTimes.repositories // []) as $mr
-            | {
-                tokens:(norm_report($t; $is_running; $now_epoch) | if .data != null then .data |= clean_tokens($home) else . end),
-                conversationSize:norm_report($c; $is_running; $now_epoch),
-                mergeTimes:{repositories:[$mr[]? | select(type == "object") | select($policy_slugs == null or ((.repository|type) == "string" and (.repository as $r | ($policy_slugs | index($r)) != null))) | norm_merge_row(. ; $is_running; $now_epoch; $home)]}
-              }
-          end),
-        history:(
-          (($now_epoch | floor | todateiso8601 | split("T")[0]) + "T00:00:00Z" | fromdateiso8601) as $today_ep
-          | day_list($days; $today_ep) as $days_list
-          | (reduce $days_list[] as $d ({}; .[$d] = true)) as $wanted_days
-          | ([$hist.factory[]? | select(type == "object" and (.day|type) == "string" and ($wanted_days[.day] // false))]
-             | reduce .[] as $e ({}; .[$e.day] = $e)) as $hf_index
-          | ([$hist.repositories[]? | select(type == "object" and (.day|type) == "string" and (.repository|type) == "string" and ($wanted_days[.day] // false))]
-             | reduce .[] as $e ({}; .[$e.day][$e.repository] = $e)) as $hr_index
-          | (if ($st|type) == "object" then ($st.reports.mergeTimes.repositories // []) else [] end) as $sr
-          | ([
-               ($hist.repositories[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository}),
-               ($sr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository})
-             ] | sort_by([.repository, (.project // "")]) | unique_by(.repository)) as $repos
-          | {
-              factory:[ $days_list[] as $day | factory_entry($hf_index; $day) ],
-              repositories:[
-                $days_list[] as $day
-                | $repos[] as $repo
-                | ($hr_index[$day][$repo.repository] // null) as $e
-                | if $e != null and ($e|type) == "object" then
-                    {day:$day,
-                     project:(($e.project // $repo.project // null) | clean_name($home)),
-                     repository:(($e.repository // $repo.repository) | clean_name($home)),
-                     missing:false,
-                     mergeTimes:($e.mergeTimes // $e.data // null)}
-                  else
-                    {day:$day,
-                     project:($repo.project | clean_name($home)),
-                     repository:($repo.repository | clean_name($home)),
-                     missing:true,
-                     mergeTimes:null}
-                  end
-              ]
-            }
-        )
-      }
-  '
-  SLOW_JSON=$LIMIT_OUT
-  if [ "$LIMIT_RC" != 0 ] || ! printf '%s' "$SLOW_JSON" | jq -e 'type == "object" and has("refresh") and has("slowReports") and has("history")' >/dev/null 2>&1; then
-    SLOW_JSON=""
-  fi
-fi
-if [ -z "$SLOW_JSON" ]; then
-  if [ "$RUNNING" = 1 ]; then RUN_JSON=true; else RUN_JSON=false; fi
-  SLOW_JSON=$(printf '{"refresh":{"running":%s,"startedAt":null,"finishedAt":null,"trigger":null,"outcome":null},"slowReports":"unavailable","history":{"factory":[],"repositories":[]}}' "$RUN_JSON")
 fi
 
 GENERATED_AT=$(date -u +%FT%TZ)

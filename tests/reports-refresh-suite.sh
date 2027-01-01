@@ -221,13 +221,17 @@ refresh_req --json; wait_done
 jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
 show_req
 ok "show hides merge rows for repositories no longer in the policy" "jq -e '.slowReports.mergeTimes.repositories | length == 1 and .[0].repository == \"storefront\"' '$T/show.out' >/dev/null 2>&1"
+STATE_SHA=$(shasum "$SF/state/reports/state.json" | cut -d' ' -f1)
 refresh_req --json
-ok "a fresh refresh request still removes stale merge rows from state" "jq -e '.result == \"fresh\"' '$T/ref.out' >/dev/null 2>&1 && jq -e '.reports.mergeTimes.repositories | length == 1 and .[0].repository == \"storefront\"' '$SF/state/reports/state.json' >/dev/null 2>&1"
+STATE_SHA_AFTER=$(shasum "$SF/state/reports/state.json" | cut -d' ' -f1)
+ok "a fresh refresh request leaves state.json byte-identical" "jq -e '.result == \"fresh\"' '$T/ref.out' >/dev/null 2>&1 && [ \"$STATE_SHA\" = \"$STATE_SHA_AFTER\" ] && jq -e '.reports.mergeTimes.repositories | length == 2' '$SF/state/reports/state.json' >/dev/null 2>&1"
 jq -n '{enabled:true,linear:{excludedProjects:["Acme Storefront"]},repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
 show_req
 ok "show hides merge rows for projects added to excludedProjects" "jq -e '.slowReports.mergeTimes.repositories | length == 0' '$T/show.out' >/dev/null 2>&1"
+STATE_SHA=$(shasum "$SF/state/reports/state.json" | cut -d' ' -f1)
 refresh_req --json
-ok "a fresh refresh request removes excluded project rows from state" "jq -e '.result == \"fresh\"' '$T/ref.out' >/dev/null 2>&1 && jq -e '.reports.mergeTimes.repositories | length == 0' '$SF/state/reports/state.json' >/dev/null 2>&1"
+STATE_SHA_AFTER=$(shasum "$SF/state/reports/state.json" | cut -d' ' -f1)
+ok "a fresh refresh request leaves excluded project rows in state.json" "jq -e '.result == \"fresh\"' '$T/ref.out' >/dev/null 2>&1 && [ \"$STATE_SHA\" = \"$STATE_SHA_AFTER\" ] && jq -e '.reports.mergeTimes.repositories | length == 2' '$SF/state/reports/state.json' >/dev/null 2>&1"
 
 echo "--- 5. failures keep the last good result"
 reset_env
@@ -569,6 +573,28 @@ ok "unknown, repeated, missing and extra flags exit 2 with empty stdout" "[ $bad
 out=$(env -u FACTORY_REPORTS_RUN -u FACTORY_REPORTS_LOCK_FD "$T/bin/reports-refresh.sh" run 2> "$T/runbad.err")
 rc=$?
 ok "the internal runner refuses to work without the launcher" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+
+echo "--- 17. unreadable policy is a merge-time problem"
+reset_env
+refresh_req --json; wait_done
+ok "a valid policy starts a clean refresh" "jq -e '.refresh.outcome == \"ok\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && jq -e '.reports.mergeTimes.problem == null' '$SF/state/reports/state.json' >/dev/null 2>&1"
+printf '{"broken":' > "$SF/intake-policy.json"
+backdate_reports 90
+: > "$STUB_LOG"
+refresh_req --json; wait_done
+show_req
+ok "a broken policy refreshes tokens and conversation size but never ends ok" "jq -e '.refresh.outcome == \"partial\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && [ \"$(calls usage)\" = 1 ] && [ \"$(calls context)\" = 1 ] && [ \"$(calls merge)\" = 0 ]"
+ok "a broken policy records the merge-time problem and keeps existing rows" "jq -e '.slowReports.mergeTimes.problem == \"policy could not be read\" and (.slowReports.mergeTimes.repositories | length) == 1 and .slowReports.mergeTimes.repositories[0].repository == \"storefront\"' '$T/show.out' >/dev/null 2>&1"
+backdate_reports 90
+: > "$STUB_LOG"
+refresh_req --json; wait_done
+show_req
+ok "the merge-time problem stays while the policy is broken" "jq -e '.refresh.outcome == \"partial\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && jq -e '.slowReports.mergeTimes.problem == \"policy could not be read\" and (.slowReports.mergeTimes.repositories | length) == 1' '$T/show.out' >/dev/null 2>&1"
+jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
+backdate_reports 90
+: > "$STUB_LOG"
+refresh_req --json; wait_done
+ok "a valid policy clears the merge-time problem" "jq -e '.refresh.outcome == \"ok\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && jq -e '.reports.mergeTimes.problem == null' '$SF/state/reports/state.json' >/dev/null 2>&1"
 
 echo
 echo "RESULT: $pass passed, $fail failed"

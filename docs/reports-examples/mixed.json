@@ -242,6 +242,7 @@
       }
     },
     "mergeTimes": {
+      "problem": null,
       "repositories": [
         {
           "project": "Acme Storefront",
