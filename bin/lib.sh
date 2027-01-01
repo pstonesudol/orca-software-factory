@@ -546,6 +546,9 @@ max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m
 # Base branch clash repair limit: limits.maxClashRounds when it is a whole number of at least 1,
 # otherwise 10 (missing, non-numeric, fractional or below 1).
 max_clash_rounds() { policy '(.limits.maxClashRounds // 10) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 10 end'; }
+# Plan size split limit: limits.planSplitLines when it is a whole number of at least 1,
+# otherwise 800 (missing, non-numeric, fractional or below 1).
+plan_split_lines() { policy '(.limits.planSplitLines // 800) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 800 end'; }
 # Shared local check limit: limits.maxConcurrentChecks when it is a whole number of at least 1,
 # otherwise 4 (missing, invalid or unreadable policy).
 max_concurrent_checks() {
@@ -2464,6 +2467,39 @@ issue_comment_present() {
 }
 # Backwards-compatible name for the idea lane callers.
 idea_comment_present() { issue_comment_present "$@"; }
+# plan_dev_started STATE_FILE: true when a developer already ran for this claim. Reads .dispatchStage,
+# or .stage when there is a dispatchId but no dispatchStage, and also treats a claim already at dev
+# or later stages as started. A bare .stage of dev without a dispatch is not started on its own.
+plan_dev_started() { # STATE_FILE
+  local f=$1
+  [ -f "$f" ] && jq -e '
+    (if (.dispatchStage // "") != "" then .dispatchStage
+     elif (.dispatchId // "") != "" then (.stage // "")
+     else "" end) as $d
+    | (($d == "dev" or $d == "qa" or $d == "review" or $d == "fix" or $d == "root-cause")
+       or ((.stage // "") == "qa" or (.stage // "") == "review" or (.stage // "") == "fix"
+           or (.stage // "") == "ci-wait" or (.stage // "") == "pr-maintenance"
+           or (.stage // "") == "merge-queue" or (.stage // "") == "merging"
+           or (.stage // "") == "awaiting-approval"))
+  ' "$f" >/dev/null 2>&1
+}
+# plan_hold KEY BODY_FILE REASON: post the hold comment once, add needs-human, set the ticket to
+# $RESET_STATE, release the claim as released with REASON and log one line. Returns 1 before the
+# release when the comment or the label fails, so a later sweep retries.
+plan_hold() { # KEY BODY_FILE REASON
+  local key=$1 body_file=$2 reason=$3 body found
+  [ -f "$body_file" ] && [ -r "$body_file" ] || { echo "$key: plan hold body file unreadable: $body_file" >&2; return 1; }
+  body=$(cat "$body_file" 2>/dev/null) || { echo "$key: cannot read plan hold body file: $body_file" >&2; return 1; }
+  found=$(issue_comment_present "$key" "$body") || { echo "$key: cannot read complete ticket comments for the plan hold" >&2; return 1; }
+  if [ "$found" != true ]; then
+    retry orca linear comment add "$key" --body-file "$body_file" >/dev/null || { log "$key" plan-size "plan hold comment failed"; echo "$key: plan hold comment failed" >&2; return 1; }
+  fi
+  retry orca linear label add "$key" --label needs-human >/dev/null || { log "$key" plan-size "plan hold needs-human label failed"; echo "$key: plan hold needs-human label failed" >&2; return 1; }
+  retry orca linear status set "$key" --to "$RESET_STATE" >/dev/null 2>&1 || true
+  "$SF/bin/claimctl.sh" release "$key" released "$reason" || { echo "$key: plan hold claim release failed" >&2; return 1; }
+  log "$key" plan-size "held with needs-human: $reason"
+  return 0
+}
 # Print the repo-relative paths listed in FACTORY_PLAN.md under the "## Files to change"
 # heading, one per line inside a fenced code block. An unreadable file returns 1; a
 # missing or empty block prints nothing and returns 0.

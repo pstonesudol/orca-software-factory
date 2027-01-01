@@ -83,7 +83,7 @@ is_stage_list() {
 policy_known_limit() {
   case "$1" in
     limits.autoExtraReviewRounds|limits.ciWaitMaxMinutes|limits.hours|limits.maxClashRounds|limits.maxConcurrentChecks|limits.maxConcurrentImplementations|limits.maxContextTokens|limits.maxHeldClaims|\
-    limits.maxRemediationAttempts|limits.maxReviewRounds|limits.stageTimeoutMinutes|\
+    limits.maxRemediationAttempts|limits.maxReviewRounds|limits.planSplitLines|limits.stageTimeoutMinutes|\
     limits.workerHardCapMinutes|limits.workerSilenceMinutes|\
     reconciliation.healthEveryMinutes|reconciliation.intakeEveryMinutes) return 0;;
     *) return 1;;
