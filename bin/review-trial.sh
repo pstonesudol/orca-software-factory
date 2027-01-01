@@ -62,7 +62,7 @@ extract_blocking_texts() { # FILE
 merge_findings() { # OUT COMPANION SHORT_BODY
   local out=$1 comp=$2 short=$3
   : > "$out" || return 1
-  awk -v out="$out" '
+  awk -v ofile="$out" '
     function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
     function norm_key(s) {
       s = tolower(s)
@@ -85,74 +85,112 @@ merge_findings() { # OUT COMPANION SHORT_BODY
       sub(/^.*FINDING[[:space:]]+[0-9]+[[:space:]]+\[(blocking|non-blocking)\][[:space:]]*(\*\*|__)?[[:space:]]*:[[:space:]]*(\*\*|__)?[[:space:]]*/, "", l)
       return l
     }
-    function emit_line(l) {
-      print l >> out
+    function add_out(l) {
+      oc++; oline[oc] = l
       last_blank = (l ~ /^[[:space:]]*$/)
     }
-    function emit_block(src) {
+    function add_block_line(id, raw) {
+      bl[id, ++bn[id]] = raw
+      blseen[id SUBSEP norm_key(raw)] = 1
+    }
+    function new_block(raw, line) {
+      bid++
+      active = 1; active_id = bid; blen_cur = 0
+      isblock = (line ~ /\[blocking\]/)
+      txt = first_text(line)
+      add_block_line(bid, raw)
+      add_out("@@BLOCK:" bid "@@")
+      any_real = 1
+      started = 1
+    }
+    function merge_into(ex, from) {
+      if (isblock_cur && !blblocking[ex]) {
+        bl[ex, 1] = bl[from, 1]
+        blblocking[ex] = 1
+      }
+      for (k = 2; k <= bn[from]; k++) {
+        l = bl[from, k]
+        ek = ex SUBSEP norm_key(l)
+        if (!(ek in blseen)) {
+          bl[ex, ++bn[ex]] = l
+          blseen[ek] = 1
+        }
+      }
+    }
+    function close_block() {
       if (!active) return
       key = norm_key(txt)
-      if (key != "" && !(key in seen)) {
-        seen[key] = 1
-        if (started && !last_blank) emit_line("")
-        for (i = 1; i <= blen; i++) emit_line(blk[i])
-        started = 1
-        any_real = 1
-      }
-      active = 0; blen = 0; txt = ""
-    }
-    function emit_nonblock(src, raw, line) {
-      nline = trim(line)
-      if (nline == "No findings reported." || nline == "No findings reported" || nline == "") {
-        if (src == "comp" && nline == "" && started) emit_line(raw)
-        return
-      }
-      if (nline ~ /^Files:/) {
-        if (src == "short" && comp_files == 1) return
-        comp_files = 1
-        if (started && !last_blank && src == "short") emit_line("")
-        emit_line(raw)
-        started = 1
-        return
-      }
-      if (src == "short") {
-        nline = norm_key(nline)
-        if (nline in seen_line) return
-        seen_line[nline] = 1
-        if (started && !last_blank) emit_line("")
+      if (key == "") key = norm_key(bl[active_id, 1])
+      if (key in seen_block) {
+        ex = seen_block[key]
+        blhidden[active_id] = 1
+        isblock_cur = isblock
+        merge_into(ex, active_id)
       } else {
-        if (!(norm_key(nline) in seen_line)) seen_line[norm_key(nline)] = 1
+        seen_block[key] = active_id
+        blblocking[active_id] = isblock
       }
-      emit_line(raw)
-      started = 1
-      any_real = 1
+      active = 0
+      blen_cur = 0
+      txt = ""
+    }
+    function is_placeholder(l) {
+      return l == "No findings reported." || l == "No findings reported" || l == ""
     }
     {
       src = (FILENAME == ARGV[1] ? "comp" : "short")
       raw = $0
       line = raw
       sub(/[[:space:]]+$/, "", line); sub(/^[[:space:]]+/, "", line)
+      if (src == "short" && !short_seen) {
+        short_seen = 1
+        if (started && !last_blank) add_out("")
+      }
       if (is_start(line)) {
-        emit_block(src)
-        active = 1; blen = 1; blk[1] = raw; txt = first_text(line)
+        close_block()
+        new_block(raw, line)
         next
       }
       if (active) {
-        if (line == "") { emit_block(src); emit_nonblock(src, raw, line); next }
-        if (is_cont(raw, line)) {
-          blen++; blk[blen] = raw
+        if (line == "") {
+          close_block()
+        } else if (is_cont(raw, line)) {
+          add_block_line(active_id, raw)
           if (!is_meta(line)) txt = txt " " line
           next
+        } else {
+          close_block()
         }
-        emit_block(src)
       }
-      emit_nonblock(src, raw, line)
+      if (line ~ /^Files:/) {
+        if (src == "comp" || !comp_files) {
+          if (src == "comp") comp_files = 1
+          add_out(raw); started = 1; any_real = 1
+        }
+        next
+      }
+      if (is_placeholder(line)) {
+        if (line == "" && started) add_out(raw)
+        next
+      }
+      add_out(raw)
+      started = 1
+      any_real = 1
     }
     END {
-      emit_block("")
+      close_block()
       if (!any_real) {
-        if (started && !last_blank) emit_line("")
-        print "No findings reported." >> out
+        if (started && !last_blank) add_out("")
+        add_out("No findings reported.")
+      }
+      for (i = 1; i <= oc; i++) {
+        if (oline[i] ~ /^@@BLOCK:[0-9]+@@$/) {
+          id = oline[i]; sub(/^@@BLOCK:/, "", id); sub(/@@$/, "", id)
+          if (blhidden[id]) continue
+          for (k = 1; k <= bn[id]; k++) print bl[id, k] >> ofile
+        } else {
+          print oline[i] >> ofile
+        }
       }
     }
   ' "$comp" "$short" || return 1
@@ -330,27 +368,85 @@ apply_short_miss_marks() { # FILE MARK_JSON
     "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"
 }
 
-# off_cycle_scan KEY PR STATE_JSON: with the state lock held, match the latest recorded review
-# round's blocking findings against every unpruned scope for this repository and pull request.
+# extract_blocking_records FILE: print one normalized blocking finding text per line from a
+# findings file, skipping findings whose in-short-scope line says no. Unmarked findings fail closed.
+extract_blocking_records() { # FILE
+  awk '
+    function flush() {
+      if (active && isblock && scope != "no") {
+        gsub(/[[:space:]]+/, " ", txt); sub(/^ /, "", txt); sub(/ $/, "", txt)
+        txt = tolower(txt)
+        if (txt != "") print txt
+      }
+      active = 0; txt = ""; isblock = 0; scope = ""
+    }
+    function is_start(l) { return l ~ /^[[:space:]]*([-*+][[:space:]]+|[0-9]+[.)][[:space:]]+)?(\*\*|__)?FINDING[[:space:]]+[0-9]+[[:space:]]+\[(blocking|non-blocking)\]/ }
+    function is_cont(raw, line) {
+      if (raw ~ /^[[:space:]]/) return 1
+      if (line ~ /^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:/) return 1
+      if (line ~ /^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]:/) return 1
+      if (line ~ /^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:/) return 1
+      return 0
+    }
+    function is_meta(line) {
+      return line ~ /^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:/ || line ~ /^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]:/ || line ~ /^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:/
+    }
+    {
+      raw = $0; line = $0
+      sub(/[[:space:]]+$/, "", line); sub(/^[[:space:]]+/, "", line)
+      if (is_start(line)) {
+        flush()
+        active = 1; isblock = (line ~ /\[blocking\]/); scope = ""
+        txt = line
+        sub(/^.*FINDING[[:space:]]+[0-9]+[[:space:]]+\[(blocking|non-blocking)\][[:space:]]*(\*\*|__)?[[:space:]]*:[[:space:]]*(\*\*|__)?[[:space:]]*/, "", txt)
+        next
+      }
+      if (!active) next
+      if (line == "") { flush(); next }
+      if (line ~ /^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:/) {
+        s = line; sub(/^[^:]*:[[:space:]]*/, "", s); scope = tolower(s); next
+      }
+      if (is_cont(raw, line)) { if (!is_meta(line)) txt = txt " " line; next }
+      flush()
+    }
+    END { flush() }
+  ' "$1"
+}
+
+# off_cycle_scan KEY PR STATE_JSON [REPO] [SOURCE_FILE]: with the state lock held, match blocking
+# findings from SOURCE_FILE (or the latest recorded review round when no file is given) against
+# every unpruned scope for this repository and pull request.
 # Sets OFF_FOUND (0 or 1), OFF_HASHES and OFF_TEXTS (newly counted miss findings) and OFF_MARK_JSON
 # (scope keys to mark as counted on the claim).
 off_cycle_scan() {
-  local key=$1 pr=$2 st=$3 f scopes_json scope_count idx scope_json scope_head scope_base scope_key prior_json sh_json
-  local latest_ids dup h hh text
+  local key=$1 pr=$2 st=$3 repo=${4:-$REPO_GH} src=${5:-} f scopes_json scope_count idx scope_json scope_head scope_base scope_key prior_json sh_json
+  local latest_ids dup h hh text texts_file
   local scope_hashes=() mark_json='{}'
   OFF_FOUND=0; OFF_HASHES=(); OFF_TEXTS=(); OFF_MARK_JSON='{}'
   f="$(claim_dir "$key")/state.json"
   jq -e '.reviewRounds | type=="object" and (.rounds|type)=="array" and (.rounds|length)>0 and (.findings|type)=="array"' "$f" >/dev/null 2>&1 || return 0
   latest_ids=$(jq -c '.reviewRounds.rounds[-1].ids // []' "$f" 2>/dev/null) || latest_ids='[]'
-  scopes_json=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" '[(.scopes // [])[] | select(((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))]' 2>/dev/null) || return 0
+  scopes_json=$(printf '%s' "$st" | jq -c --arg repo "$repo" --arg pr "$pr" '[(.scopes // [])[] | select(((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr))]' 2>/dev/null) || return 0
   scope_count=$(printf '%s' "$scopes_json" | jq 'length' 2>/dev/null) || scope_count=0
   [ "$scope_count" -gt 0 ] || return 0
+  texts_file=$(mktemp "$TMP/review-off-texts.XXXXXX") || return 0
+  if [ -n "$src" ]; then
+    extract_blocking_records "$src" > "$texts_file" 2>/dev/null
+  else
+    jq -r --argjson ids "$latest_ids" '
+      .reviewRounds.findings[]
+      | select(.blocking == true and ((.id as $id | $ids | index($id)) != null))
+      | select(.inShortScope == false | not)
+      | .text
+      | ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "")
+    ' "$f" > "$texts_file" 2>/dev/null
+  fi
   idx=0
   while [ "$idx" -lt "$scope_count" ]; do
     scope_json=$(printf '%s' "$scopes_json" | jq -c --argjson i "$idx" '.[$i]' 2>/dev/null) || { idx=$((idx+1)); continue; }
     scope_head=$(printf '%s' "$scope_json" | jq -r '.head // ""' 2>/dev/null) || scope_head=""
     scope_base=$(printf '%s' "$scope_json" | jq -r '.approvedBase // ""' 2>/dev/null) || scope_base=""
-    scope_key="${REPO_GH}|${scope_head}|${scope_base}"
+    scope_key="${repo}|${scope_head}|${scope_base}"
     prior_json=$(jq -c --arg sk "$scope_key" '(.reviewRounds.shortMissCounted // {})[$sk] // []' "$f" 2>/dev/null) || prior_json='[]'
     scope_hashes=()
     while IFS= read -r text; do
@@ -375,19 +471,14 @@ off_cycle_scan() {
         OFF_HASHES[${#OFF_HASHES[@]}]="$h"
         OFF_TEXTS[${#OFF_TEXTS[@]}]="$text"
       fi
-    done < <(jq -r --argjson ids "$latest_ids" '
-      .reviewRounds.findings[]
-      | select(.blocking == true and ((.id as $id | $ids | index($id)) != null))
-      | select(.inShortScope == false | not)
-      | .text
-      | ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "")
-    ' "$f" 2>/dev/null)
+    done < "$texts_file"
     if [ "${#scope_hashes[@]}" -gt 0 ]; then
       sh_json=$(printf '%s\n' "${scope_hashes[@]}" | jq -R . | jq -sc 'unique') || sh_json='[]'
       mark_json=$(printf '%s' "$mark_json" | jq -c --arg sk "$scope_key" --argjson hs "$sh_json" '.[$sk] = (((.[$sk] // []) + $hs) | unique)') || mark_json='{}'
     fi
     idx=$((idx+1))
   done
+  rm -f "$texts_file"
   OFF_MARK_JSON=$mark_json
   if [ "${#OFF_HASHES[@]}" -gt 0 ]; then OFF_FOUND=1; fi
   return 0
@@ -548,7 +639,7 @@ complete_cmd() {
   if [ "$state_ok" = 1 ] && printf '%s' "$st" | jq -e '.stopped == true' >/dev/null 2>&1; then was_stopped=1; fi
   off_found=0
   if [ "$state_ok" = 1 ]; then
-    off_cycle_scan "$key" "$pr" "$st"
+    off_cycle_scan "$key" "$pr" "$st" "$REPO_GH" "$findings"
     off_found=$OFF_FOUND
     if [ "$off_found" = 1 ]; then
       off_hashes=("${OFF_HASHES[@]}")
@@ -720,7 +811,7 @@ record_off_cycle_cmd() {
   fi
   effective=$(jq -r '.reviewRounds.rounds[-1].verdict // empty' "$f" 2>/dev/null) || effective=""
   latest_head=$(jq -r '.reviewRounds.rounds[-1].head // "unknown"' "$f" 2>/dev/null) || latest_head=unknown
-  off_cycle_scan "$key" "$pr" "$st"
+  off_cycle_scan "$key" "$pr" "$st" "$REPO_GH"
   off_found=$OFF_FOUND
   if [ "$off_found" = 1 ]; then
     hashes=("${OFF_HASHES[@]}")

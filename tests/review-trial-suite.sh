@@ -150,6 +150,29 @@ DUP_M2=$(grep -c 'Duplicate finding text' "$BODY_M2" || true)
 ok "complete deduplicates the same finding with a different number and severity prefix" "[ $rc = 0 ] && [ '$DUP_M2' = 1 ] && grep -qxF 'FINDING 1 [blocking]: Duplicate finding text' '$BODY_M2'"
 ok "complete adds a short-only finding to the companion findings" "grep -qxF 'FINDING 3 [blocking]: Short only finding' '$BODY_M2'"
 
+reset_state
+new_claim MERGE3
+printf 'Files: 1 of 1 accounted for, 0 skipped.\n\nFINDING 1 [non-blocking]: Shared bug\n' > "$T/comp-m3.md"
+printf 'Files: 1 of 1 accounted for, 0 skipped.\n\nFINDING 2 [blocking]: Shared bug\n  owner-choice: pick one\n' > "$T/short-m3.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MERGE3 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/short-m3.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MERGE3 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/comp-m3.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+BODY_M3="$SF/tmp/review-comment-MERGE3-9.md"
+DUP_M3=$(grep -c 'Shared bug' "$BODY_M3" || true)
+ok "complete keeps the blocking severity and owner choice when a duplicate finding is non-blocking on the other side" "[ $rc = 3 ] && [ '$DUP_M3' = 1 ] && grep -qxF 'FINDING 2 [blocking]: Shared bug' '$BODY_M3' && grep -qxF '  owner-choice: pick one' '$BODY_M3'"
+
+reset_state
+new_claim MERGE4
+printf 'Files: 1 of 1 accounted for, 0 skipped.\n\n```sh\nif true; then\n  echo comp\n}\n```\n' > "$T/comp-m4.md"
+printf 'Files: 1 of 1 accounted for, 0 skipped.\n\nShort intro line.\n\n```sh\nif true; then\n  echo short\n}\n```\n\nTail after block.\n' > "$T/short-m4.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MERGE4 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/short-m4.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MERGE4 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/comp-m4.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+BODY_M4="$SF/tmp/review-comment-MERGE4-9.md"
+FENCES_M4=$(grep -c '^```sh$' "$BODY_M4" || true)
+BLANK_M4=$(awk '/^Short intro line\.$/{getline; print; exit}' "$BODY_M4")
+ok "complete preserves the short reply prose, its blank lines and repeated fence lines" "[ $rc = 3 ] && [ '$FENCES_M4' = 2 ] && [ -z '$BLANK_M4' ] && grep -qxF 'Tail after block.' '$BODY_M4' && grep -qxF '  echo short' '$BODY_M4'"
+
 
 echo "--- complete releases the state lock while posting and records concurrent misses"
 reset_state
@@ -261,6 +284,17 @@ printf 'FINDING 1 [blocking]: Earlier short scope blocker\n  in-short-scope: yes
 rc=0; "$SF/bin/review-trial.sh" complete EARLY1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-earlier.md" "$T/qa.md" reviewer qa > "$T/complete-early.out" 2>&1 || rc=$?
 ok "a companion full review finding a blocker in an earlier short scope records one miss" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.stopped')\" = false ] && grep -qi 'Earlier short scope blocker' '$SF/tmp/EARLY1-short-review-miss.md'"
 ok "the earlier-scope companion miss is reported to the owner and named in the output" "grep -q '^orca linear comment add EARLY1 --body-file ' '$STUB_LOG' && grep -q '^MISS: later full review' '$T/complete-early.out' && grep -q '^MISS:' '$T/complete-early.out'"
+
+echo "--- an APPROVED companion does not count the short reviewer's own blocker as an earlier-scope miss"
+rm -f "$SF/tmp/COMPAPP-short-review-miss.md"
+reset_state
+write_state '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"cccccccccccccccccccccccccccccccccccccccc","approvedBase":"dddddddddddddddddddddddddddddddddddddddd","paths":["old.sh"],"at":"2026-01-01T00:00:00Z"}]}'
+new_claim COMPAPP
+"$SF/bin/review-trial.sh" hold COMPAPP 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-short-cr.md" >/dev/null 2>&1 || true
+printf 'No findings.\n' > "$T/comp-clean.md"
+: > "$STUB_LOG"
+rc=0; "$SF/bin/review-trial.sh" complete COMPAPP 9 "$CLAIM_HEAD" APPROVED "$T/comp-clean.md" "$T/qa.md" reviewer qa > "$T/complete-compapp.out" 2>&1 || rc=$?
+ok "an APPROVED companion with no findings counts no earlier-scope miss for the short reviewer's blocker" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(state_field '.stopped')\" = false ] && [ ! -e '$SF/tmp/COMPAPP-short-review-miss.md' ] && ! grep -q '^MISS:' '$T/complete-compapp.out'"
 
 echo "--- a repeated still open finding in a later full review counts one miss"
 set_scope_state
