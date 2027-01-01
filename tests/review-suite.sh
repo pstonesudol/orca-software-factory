@@ -1091,7 +1091,7 @@ printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\
 : > "$STUB_LOG"
 rc=0; out=$(STUB_PR_HEAD="$H91" "$SFT/bin/review-stage.sh" worker-finish ENG-91 12 "$T/reply91" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
 ok "short verdict after the trial posts an APPROVED mode=short marker and increments the count" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && grep -q '^<!-- factory-review:v1 head=$H91 .* verdict=APPROVED mode=short -->$' '$SFT/tmp/review-comment-ENG-91-12.md' && [ \"\$(jq -r '.shortReviewsUsed' '$STATE')\" = 11 ]"
-ok "short approval records its scope in the claim and the state file" "jq -e --arg h '$H91' --arg b '$B91' '(.reviewRounds.shortScopes[-1].repo==\"acme/test-app\" and .reviewRounds.shortScopes[-1].head==\$h and .reviewRounds.shortScopes[-1].approvedBase==\$b)' '$SFT/state/claims/test-app/ENG-91/state.json' >/dev/null && jq -e '.scopes|length==1 and .scopes[0].repo==\"acme/test-app\"' '$STATE' >/dev/null"
+ok "short approval records its scope in the claim and the state file" "jq -e --arg h '$H91' --arg b '$B91' '(.reviewRounds.shortScopes[-1].repo==\"acme/test-app\" and .reviewRounds.shortScopes[-1].head==\$h and .reviewRounds.shortScopes[-1].approvedBase==\$b)' '$SFT/state/claims/test-app/ENG-91/state.json' >/dev/null && jq -e '(.scopes|length)==1 and .scopes[0].repo==\"acme/test-app\"' '$STATE' >/dev/null"
 
 printf '{"shortReviewsUsed":11,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}\n' > "$STATE"
 W92=$(prep_bot_repo ENG-92); H92=$(git -C "$W92" rev-parse HEAD); B92=$(git -C "$W92" rev-parse HEAD~1)
