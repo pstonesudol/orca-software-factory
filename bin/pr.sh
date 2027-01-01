@@ -185,12 +185,12 @@ if [ "$MODE" != --draft ]; then
           fi
         else
           REASON=$(head -n 1 "$SHOT_ERR" 2>/dev/null | tr '\r\n' '  ' | sed -E \
+            -e 's/[`<>@]//g' -e 's/[][]//g' \
             -e 's/[[:space:]]{1,}/ /g' \
             -e 's/^ //' -e 's/ $//' \
             -e 's#file:///[^[:space:]]+#a local file#g' \
             -e "s#(['\"])/[^'\"]*#\1a local path#g" \
-            -e 's#(^|[[:space:]():=])/[^[:space:]]+#\1a local path#g' \
-            -e 's/[`<>@]//g' -e 's/[][]//g')
+            -e 's#(^|[[:space:]():=,])/[^[:space:]]+#\1a local path#g')
           [ -n "$REASON" ] || REASON="exit code $SHOT_RC"
           REASON=${REASON:0:160}
           log "$K" pr "screenshots failed: $REASON"
