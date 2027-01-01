@@ -28,6 +28,7 @@ extract_blocking_texts() { # FILE
     function flush() {
       if (active && isblock) {
         gsub(/[[:space:]]+/, " ", txt); sub(/^ /, "", txt); sub(/ $/, "", txt)
+        txt = tolower(txt)
         if (txt != "") print txt
       }
       block=""; txt=""; active=0; isblock=0
@@ -39,6 +40,9 @@ extract_blocking_texts() { # FILE
       if (line ~ /^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]:/) return 1
       if (line ~ /^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:/) return 1
       return 0
+    }
+    function is_meta(line) {
+      return line ~ /^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:/ || line ~ /^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]:/ || line ~ /^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:/
     }
     {
       raw=$0; line=$0
@@ -52,7 +56,7 @@ extract_blocking_texts() { # FILE
       }
       if (!active) next
       if (line == "") { flush(); next }
-      if (is_cont(raw, line)) { txt = txt " " line; next }
+      if (is_cont(raw, line)) { if (!is_meta(line)) txt = txt " " line; next }
       flush()
     }
     END { flush() }
@@ -255,15 +259,37 @@ queue_pending_report() {
   return 0
 }
 
-# deliver_owner_report KEY KIND FILE PR HEAD: post one owner report on the Linear ticket as a comment.
-# A failed delivery is queued in the short review state so it is retried and short reviews stay full.
-deliver_owner_report() {
-  local key=$1 kind=$2 file=$3 pr=$4 head=$5
-  [ -s "$file" ] || return 1
-  if retry orca linear comment add "$key" --body-file "$file" >/dev/null 2>&1; then
+# remove_pending_report KEY KIND FILE: drop a queued owner report that was delivered.
+remove_pending_report() {
+  local key=$1 kind=$2 file=$3 st new locked=0
+  if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then short_review_lock || return 1; locked=1; fi
+  if ! st=$(short_review_state_read); then [ "$locked" = 1 ] && short_review_unlock; return 1; fi
+  if ! printf '%s' "$st" | jq -e '((.pendingReports // []) | length) > 0' >/dev/null 2>&1; then
+    [ "$locked" = 1 ] && short_review_unlock
     return 0
   fi
-  queue_pending_report "$key" "$kind" "$file" "$pr" "$head" >/dev/null 2>&1 || true
+  new=$(printf '%s' "$st" | jq -c --arg k "$key" --arg kind "$kind" --arg file "$file" '
+    .pendingReports = [ (.pendingReports // [])[] | select(.key != $k or .kind != $kind or .file != $file) ]
+    | if (.pendingReports|length) == 0 then del(.pendingReports) else . end') || new=""
+  if [ -z "$new" ] || ! short_review_state_write "$new"; then
+    [ "$locked" = 1 ] && short_review_unlock
+    return 1
+  fi
+  [ "$locked" = 1 ] && short_review_unlock
+  return 0
+}
+
+# deliver_owner_report KEY KIND FILE PR HEAD [QUEUED]: post one owner report on the Linear ticket as a comment.
+# A failed delivery is queued in the short review state so it is retried and short reviews stay full.
+# When QUEUED=1 the entry was already queued under the state lock and is dropped only after a successful delivery.
+deliver_owner_report() {
+  local key=$1 kind=$2 file=$3 pr=$4 head=$5 queued=${6:-0}
+  [ -s "$file" ] || return 1
+  if retry orca linear comment add "$key" --body-file "$file" >/dev/null 2>&1; then
+    remove_pending_report "$key" "$kind" "$file" >/dev/null 2>&1 || true
+    return 0
+  fi
+  [ "$queued" = 1 ] || queue_pending_report "$key" "$kind" "$file" "$pr" "$head" >/dev/null 2>&1 || true
   return 1
 }
 
@@ -316,7 +342,8 @@ retry_pending_reports() {
       if st=$(short_review_state_read); then
         new=$(printf '%s' "$st" | jq -c --argjson d "$delivered" '
           .pendingReports = [ (.pendingReports // [])[] as $e
-            | select(($d | map(select(.key == $e.key and .kind == $e.kind and .file == $e.file and ((.pr // "")|tostring) == (($e.pr // "")|tostring) and (.head // "") == ($e.head // ""))) | length) == 0) ]
+            | select(($d | map(select(.key == $e.key and .kind == $e.kind and .file == $e.file and ((.pr // "")|tostring) == (($e.pr // "")|tostring) and (.head // "") == ($e.head // ""))) | length) == 0)
+            | $e ]
           | if (.pendingReports|length) == 0 then del(.pendingReports) else . end') || new=""
         if [ -z "$new" ] || ! short_review_state_write "$new"; then rc=1; fi
       else
@@ -331,11 +358,11 @@ retry_pending_reports() {
 }
 # notify_stop_report KEY PR HEAD: write the stop question, deliver it to the owner, and print the STOP line.
 notify_stop_report() {
-  local key=$1 pr=$2 head=${3:-} file="$TMP/$1-short-review-stop.md" st reason rel
+  local key=$1 pr=$2 head=${3:-} queued=${4:-0} file="$TMP/$1-short-review-stop.md" st reason rel
   write_stop_report "$key"
   st=$(short_review_state_read 2>/dev/null) || st=""
   reason=$(printf '%s' "$st" | jq -r '.stoppedReason // "unknown"' 2>/dev/null) || reason="unknown"
-  if deliver_owner_report "$key" stop "$file" "$pr" "$head"; then rel=delivered; else rel=pending; fi
+  if deliver_owner_report "$key" stop "$file" "$pr" "$head" "$queued"; then rel=delivered; else rel=pending; fi
   printf 'STOP: short reviews stopped factory wide (%s); owner question %s (%s)\n' "$reason" "$rel" "$file"
   log "$key" review "short reviews stopped factory wide: $reason; owner question $rel" "$(jq -nc --arg r "$reason" --arg d "$rel" '{event:"short_review_stop",reason:$r,ownerQuestion:$d}')"
 }
@@ -424,7 +451,7 @@ extract_blocking_records() { # FILE
 # Sets OFF_FOUND (0 or 1), OFF_HASHES and OFF_TEXTS (newly counted miss findings) and OFF_MARK_JSON
 # (scope keys to mark as counted on the claim).
 off_cycle_scan() {
-  local key=$1 pr=$2 st=$3 repo=${4:-$REPO_GH} src=${5:-} claim_file=${6:-}
+  local key=$1 pr=$2 st=$3 repo=${4:-$REPO_GH} src=${5:-} claim_file=${6:-} texts_json=${7:-}
   local f scopes_json scope_count idx scope_json scope_head scope_base scope_key prior_json sh_json
   local latest_ids dup h hh text texts_file
   local scope_hashes=() mark_json='{}'
@@ -436,7 +463,11 @@ off_cycle_scan() {
   scope_count=$(printf '%s' "$scopes_json" | jq 'length' 2>/dev/null) || scope_count=0
   [ "$scope_count" -gt 0 ] || return 0
   texts_file=$(mktemp "$TMP/review-off-texts.XXXXXX") || return 0
-  if [ -n "$src" ]; then
+  if [ -n "$texts_json" ]; then
+    if ! printf '%s' "$texts_json" | jq -r '.[]? // empty' > "$texts_file" 2>/dev/null; then
+      rm -f "$texts_file"; return 0
+    fi
+  elif [ -n "$src" ]; then
     extract_blocking_records "$src" > "$texts_file" 2>/dev/null
   else
     jq -r --argjson ids "$latest_ids" '
@@ -581,7 +612,7 @@ journal_apply_complete() { # ENTRY_FILE ENTRY_JSON
     stop_file="$TMP/$key-short-review-stop.md"
   fi
   if [ "$miss" = 1 ] || [ "$notify_stop" = 1 ]; then
-    new=$(state_add_pending_reports "$new" "$key" "$now" "$pr" "$head" "$miss" "$miss_kind" "$miss_file" "$notify_stop" "$stop_file") || return 1
+    new=$(state_add_pending_reports "$new" "$key" "$now" "$pr" "$head" "$miss" "miss" "$miss_file" "$notify_stop" "$stop_file") || return 1
   fi
   short_review_state_write "$new" || return 1
   if [ -n "$claim_file" ] && [ -f "$claim_file" ]; then
@@ -599,7 +630,7 @@ journal_apply_complete() { # ENTRY_FILE ENTRY_JSON
 }
 
 journal_apply_off_cycle() { # ENTRY_FILE ENTRY_JSON
-  local e=$2 key pr head repo claim_file effective st now was_stopped=0 off_found=0 off_mark hashes_json report_texts new notify_stop=0 miss_file stop_file scopes_json scope_count
+  local e=$2 key pr head repo claim_file effective st now was_stopped=0 off_found=0 off_mark hashes_json report_texts new notify_stop=0 miss_file stop_file scopes_json scope_count texts_json
   key=$(printf '%s' "$e" | jq -r '.key // ""' 2>/dev/null) || return 1
   pr=$(printf '%s' "$e" | jq -r '.pr // ""' 2>/dev/null) || return 1
   head=$(printf '%s' "$e" | jq -r 'if (.head // "") == "" then "unknown" else .head end' 2>/dev/null) || head=unknown
@@ -611,9 +642,10 @@ journal_apply_off_cycle() { # ENTRY_FILE ENTRY_JSON
   scope_count=$(printf '%s' "$scopes_json" | jq 'length' 2>/dev/null) || scope_count=0
   [ "$scope_count" -gt 0 ] || return 0
   effective=$(printf '%s' "$e" | jq -r '.effective // ""' 2>/dev/null) || effective=""
+  texts_json=$(printf '%s' "$e" | jq -c 'if (.texts|type)=="array" then .texts else [] end' 2>/dev/null) || texts_json='[]'
   now=$(date -u +%FT%TZ)
   was_stopped=$(printf '%s' "$st" | jq -r 'if .stopped == true then 1 else 0 end')
-  off_cycle_scan "$key" "$pr" "$st" "$repo" "" "$claim_file"
+  off_cycle_scan "$key" "$pr" "$st" "$repo" "" "$claim_file" "$texts_json"
   off_found=$OFF_FOUND; off_mark=$OFF_MARK_JSON
   if [ "$off_found" = 1 ]; then
     hashes_json='[]'
@@ -630,7 +662,7 @@ journal_apply_off_cycle() { # ENTRY_FILE ENTRY_JSON
       write_stop_report_json "$key" "$new" || return 1
       stop_file="$TMP/$key-short-review-stop.md"
     fi
-    new=$(state_add_pending_reports "$new" "$key" "$now" "$pr" "$head" 1 off-cycle "$miss_file" "$notify_stop" "$stop_file") || return 1
+    new=$(state_add_pending_reports "$new" "$key" "$now" "$pr" "$head" 1 "miss" "$miss_file" "$notify_stop" "$stop_file") || return 1
     short_review_state_write "$new" || return 1
     [ -n "$claim_file" ] && [ -f "$claim_file" ] && { apply_short_miss_marks "$claim_file" "$off_mark" || true; }
   elif [ "$effective" = APPROVED ]; then
@@ -665,39 +697,76 @@ journal_apply_count() { # ENTRY_FILE ENTRY_JSON
   return 0
 }
 
-journal_apply_entry() { # ENTRY_FILE ENTRY_JSON
-  local ef=$1 e=$2 kind
+# A journal drain must not write another ticket's claim state without that claim's lock.
+rt_claim_lock() { # KEY
+  local key=$1
+  RT_CLAIM_OWNER=""
+  [ -n "$key" ] || return 1
+  case "$key" in *[!A-Za-z0-9-]*) return 1;; esac
+  RT_CLAIM_OWNER="review-trial-$$-$(now_epoch)-${RANDOM:-0}"
+  if CLAIM_LOCK_OWNER="$RT_CLAIM_OWNER" "$SF/bin/claimctl.sh" lock "$key" >/dev/null 2>&1; then
+    return 0
+  fi
+  RT_CLAIM_OWNER=""
+  return 1
+}
+rt_claim_unlock() { # KEY
+  local key=$1
+  [ -n "${RT_CLAIM_OWNER:-}" ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$key" "$RT_CLAIM_OWNER" >/dev/null 2>&1 || true
+  RT_CLAIM_OWNER=""
+}
+
+journal_apply_entry() { # ENTRY_FILE ENTRY_JSON [HELD_KEY]
+  local ef=$1 e=$2 held_key=${3:-} kind key claim_file rc=0
+  RT_CLAIM_OWNER=""
   kind=$(printf '%s' "$e" | jq -r '.kind // ""' 2>/dev/null) || return 1
   case "$kind" in
-    complete) journal_apply_complete "$ef" "$e" || return 1;;
-    off-cycle) journal_apply_off_cycle "$ef" "$e" || return 1;;
-    count) journal_apply_count "$ef" "$e" || return 1;;
-    *) return 1;;
+    complete|off-cycle)
+      key=$(printf '%s' "$e" | jq -r '.key // ""' 2>/dev/null) || return 1
+      claim_file=$(printf '%s' "$e" | jq -r '.claimFile // ""' 2>/dev/null) || return 1
+      if [ -n "$key" ] && [ -n "$claim_file" ] && [ -f "$claim_file" ] \
+        && { [ -z "$held_key" ] || [ "$held_key" != "$key" ]; }; then
+        rt_claim_lock "$key" || return 2
+      fi;;
   esac
+  case "$kind" in
+    complete) journal_apply_complete "$ef" "$e" || rc=$?;;
+    off-cycle) journal_apply_off_cycle "$ef" "$e" || rc=$?;;
+    count) journal_apply_count "$ef" "$e" || rc=$?;;
+    *) rc=1;;
+  esac
+  rt_claim_unlock "$key"
+  [ "$rc" = 0 ] || return "$rc"
   rm -f "$ef" "${ef%.json}.findings" 2>/dev/null || true
   return 0
 }
 
-drain_journal_locked() {
-  local d f e
+drain_journal_locked() { # [HELD_KEY]
+  local d f e held_key=${1:-} rc=0 r
   d=$(short_review_journal_dir)
   [ -d "$d" ] || return 0
   for f in "$d"/*.json; do
     [ -f "$f" ] || continue
-    e=$(cat "$f" 2>/dev/null) || return 1
-    journal_apply_entry "$f" "$e" || return 1
+    e=$(cat "$f" 2>/dev/null) || { rc=1; continue; }
+    r=0; journal_apply_entry "$f" "$e" "$held_key" || r=$?
+    case "$r" in
+      0) ;;
+      2) [ "$rc" = 0 ] && rc=2;;
+      *) rc=1;;
+    esac
   done
-  return 0
+  return "$rc"
 }
 
 drain_journal_best_effort() {
-  local locked=0 rc=0
+  local held_key=${1:-} locked=0 rc=0
   short_review_journal_pending || return 0
   if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then
     short_review_lock || return 1
     locked=1
   fi
-  drain_journal_locked || rc=1
+  drain_journal_locked "$held_key" || rc=$?
   [ "$locked" = 1 ] && short_review_unlock
   return "$rc"
 }
@@ -712,10 +781,26 @@ journal_add_count() { # KEY PR HEAD REPO BASE PATHS_JSON
 }
 
 journal_add_off_cycle() { # KEY PR HEAD REPO CLAIM_FILE EFFECTIVE
-  local entry
+  local entry texts_json='[]'
+  if [ -f "$5" ]; then
+    texts_json=$(jq -c '
+      if (.reviewRounds|type)=="object" and (.reviewRounds.findings|type)=="array"
+        and (.reviewRounds.rounds|type)=="array" and (.reviewRounds.rounds|length)>0 then
+        (.reviewRounds.rounds[-1].ids // []) as $ids
+        | [ .reviewRounds.findings[]
+            | select(type=="object")
+            | select(.blocking == true and (((.id // "") as $id | ($ids|index($id))) != null))
+            | select(.inShortScope == false | not)
+            | (.text // "")
+            | ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "")
+            | select(length > 0) ]
+      else [] end
+    ' "$5" 2>/dev/null) || texts_json='[]'
+    if ! printf '%s' "$texts_json" | jq -e 'type=="array"' >/dev/null 2>&1; then texts_json='[]'; fi
+  fi
   entry=$(jq -nc --arg kind off-cycle --arg key "$1" --arg pr "$2" --arg head "$3" \
-    --arg repo "$4" --arg claimFile "$5" --arg effective "$6" \
-    '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,claimFile:$claimFile,effective:$effective}') || return 1
+    --arg repo "$4" --arg claimFile "$5" --arg effective "$6" --argjson texts "$texts_json" \
+    '{kind:$kind,key:$key,pr:$pr,head:$head,repo:$repo,claimFile:$claimFile,effective:$effective,texts:$texts}') || return 1
   [ -n "$entry" ] || return 1
   short_review_journal_add "$entry" >/dev/null
 }
@@ -725,7 +810,7 @@ gate_cmd() {
   if [ -n "$scope" ] && [ -f "$scope" ]; then
     scope=$(sed -n -E 's/^SCOPE:[[:space:]]*(.*)$/\1/p' "$scope" 2>/dev/null | head -1)
   fi
-  drain_journal_best_effort >/dev/null 2>&1 || true
+  drain_journal_best_effort "$key" >/dev/null 2>&1 || true
   retry_pending_reports >/dev/null 2>&1 || true
   if ! trial_lock; then
     printf 'discard\n'; return 0
@@ -804,14 +889,14 @@ discard_cmd() {
 
 complete_cmd() {
   local key=$1 pr=$2 head=$3 verdict=$4 findings=$5 qa=$6 rm=${7:-unknown} qm=${8:-unknown}
-  local f vfile short_verdict short_base effective merged work hashes blocked_texts h hh
+  local f vfile short_verdict short_base effective merged work hashes blocked_texts h hh hashes_json
   local locked=0 state_ok=0 st stopped=0 was_stopped=0 pending_left=0 post_mode=full direct_miss=0 miss=0 rc=0
-  local paths_json tmp_short now new miss_report miss_delivery miss_kind line
-  local off_found=0 off_mark='{}' report_texts='' notify_stop=0 dup
+  local paths_json tmp_short now new miss_report miss_file stop_file miss_delivery miss_kind line
+  local off_found=0 off_mark='{}' report_texts='' notify_stop=0 dup queued_miss=0 queued_stop=0
   local off_hashes=() off_texts=() direct_texts_json='[]' journal_path='' journal_entry='' keep_pending=0 sidecar=''
   f="$(claim_dir "$key")/state.json"
   if [ ! -f "$f" ]; then echo "review-trial: no claim $key" >&2; exit 2; fi
-  drain_journal_best_effort >/dev/null 2>&1 || true
+  drain_journal_best_effort "$key" >/dev/null 2>&1 || true
   vfile=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.findingsFile // "") else "" end' "$f" 2>/dev/null) || vfile=""
   short_verdict=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.verdict // "") else "" end' "$f" 2>/dev/null) || short_verdict=""
   short_base=$(jq -r 'if (.shortReviewPending|type)=="object" then (.shortReviewPending.shortBase // "") else "" end' "$f" 2>/dev/null) || short_base=""
@@ -848,7 +933,7 @@ complete_cmd() {
   # Read state without holding its lock across the forge comment post below.
   retry_pending_reports >/dev/null 2>&1 || true
   if trial_lock; then
-    drain_journal_locked >/dev/null 2>&1 || true
+    drain_journal_locked "$key" >/dev/null 2>&1 || true
     if st=$(short_review_state_read); then state_ok=1; else state_ok=0; fi
     short_review_unlock
   else
@@ -872,7 +957,7 @@ complete_cmd() {
   # Reacquire the state lock for the short updates and the earlier-scope miss check.
   if trial_lock; then
     locked=1
-    drain_journal_locked >/dev/null 2>&1 || true
+    drain_journal_locked "$key" >/dev/null 2>&1 || true
   fi
   if [ "$locked" = 1 ]; then
     if st=$(short_review_state_read); then state_ok=1; else state_ok=0; fi
@@ -934,42 +1019,65 @@ complete_cmd() {
         fi
       done
     fi
+    now=$(date -u +%FT%TZ)
+    new=$st
+    miss_file=""
     if [ "$miss" = 1 ]; then
       if [ "$direct_miss" = 1 ]; then miss_kind=companion; else miss_kind=off-cycle; fi
-      write_miss_report "$key" "$pr" "$head" "$report_texts"
+      write_miss_report "$key" "$pr" "$head" "$report_texts" || new=""
+      miss_file="$TMP/$key-short-review-miss.md"
       if [ "$off_found" = 1 ]; then apply_short_miss_marks "$f" "$off_mark" || true; fi
+      hashes_json='[]'
       if [ "${#hashes[@]}" -gt 0 ]; then
-        short_review_record_miss "${hashes[@]}" || echo "review-trial: could not record short review miss for head $head" >&2
-      else
-        short_review_record_miss || echo "review-trial: could not record short review miss for head $head" >&2
+        hashes_json=$(printf '%s\n' "${hashes[@]}" | jq -R 'select(length>0)' | jq -sc 'unique') || hashes_json='[]'
       fi
+      if [ -n "$new" ]; then new=$(state_apply_miss "$st" "$now" "$hashes_json") || new=""; fi
     fi
-    if st=$(short_review_state_read); then state_ok=1; else state_ok=0; fi
-    if [ "$state_ok" = 1 ]; then
+    if [ -n "$new" ]; then
       if [ "$post_mode" = short ]; then
-        now=$(date -u +%FT%TZ)
         paths_json=$(claim_scope_paths_json "$key" "$pr" "$head" "$short_base")
-        new=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg eff "$effective" --arg pr "$pr" --arg head "$head" --arg base "$short_base" --arg now "$now" --argjson paths "$paths_json" '
+        new=$(printf '%s' "$new" | jq -c --arg repo "$REPO_GH" --arg eff "$effective" --arg pr "$pr" --arg head "$head" --arg base "$short_base" --arg now "$now" --argjson paths "$paths_json" '
           .shortReviewsUsed = ((.shortReviewsUsed // 0) + 1)
           | (if $eff == "APPROVED" then
                .scopes = (((.scopes // []) | map(select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr))))
                  + [{repo:$repo, pr:($pr|tonumber? // $pr), head:$head, approvedBase:$base, paths:$paths, at:$now}])
              else . end)') || new=""
-        if [ -n "$new" ]; then short_review_state_write "$new" || true; fi
-        if [ "$effective" = APPROVED ]; then
-          jq --arg repo "$REPO_GH" --arg pr "$pr" --arg head "$head" --arg base "$short_base" '
-            if (.reviewRounds|type)=="object" then
-              .reviewRounds.shortScopes = [ (.reviewRounds.shortScopes // [])[] | select(((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr) and (.head // "") == $head and (.approvedBase // "") == $base) ]
-            else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || true
-        fi
       elif [ "$effective" = APPROVED ]; then
-        new=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" '
+        new=$(printf '%s' "$new" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" '
           .scopes = [ (.scopes // [])[] | select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr)) ]') || new=""
-        if [ -n "$new" ]; then short_review_state_write "$new" || true; fi
-        jq 'if (.reviewRounds|type)=="object" then del(.reviewRounds.shortMissCounted) else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || true
       fi
-      if [ "$was_stopped" = 0 ]; then
-        if st=$(short_review_state_read) && printf '%s' "$st" | jq -e '.stopped == true' >/dev/null 2>&1; then notify_stop=1; fi
+    fi
+    if [ -n "$new" ]; then
+      if [ "$was_stopped" = 0 ] && printf '%s' "$new" | jq -e '.stopped == true' >/dev/null 2>&1; then
+        notify_stop=1
+        stop_file="$TMP/$key-short-review-stop.md"
+        write_stop_report_json "$key" "$new" || new=""
+      fi
+    fi
+    if [ -n "$new" ] && { [ "$miss" = 1 ] || [ "$notify_stop" = 1 ]; }; then
+      new=$(state_add_pending_reports "$new" "$key" "$now" "$pr" "$head" "$miss" "miss" "$miss_file" "$notify_stop" "$stop_file") || new=""
+    fi
+    if [ -n "$new" ]; then
+      if [ "$new" != "$st" ] || [ "$miss" = 1 ] || [ "$notify_stop" = 1 ]; then
+        if short_review_state_write "$new"; then
+          [ "$miss" = 1 ] && queued_miss=1
+          [ "$notify_stop" = 1 ] && queued_stop=1
+        else
+          echo "review-trial: could not write short review state for head $head" >&2
+          state_ok=0
+        fi
+      fi
+    else
+      state_ok=0
+    fi
+    if [ "$state_ok" = 1 ]; then
+      if [ "$post_mode" = short ] && [ "$effective" = APPROVED ]; then
+        jq --arg repo "$REPO_GH" --arg pr "$pr" --arg head "$head" --arg base "$short_base" '
+          if (.reviewRounds|type)=="object" then
+            .reviewRounds.shortScopes = [ (.reviewRounds.shortScopes // [])[] | select(((.repo // "") == $repo) and (((.pr // "")|tostring) == $pr) and (.head // "") == $head and (.approvedBase // "") == $base) ]
+          else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || true
+      elif [ "$effective" = APPROVED ]; then
+        jq 'if (.reviewRounds|type)=="object" then del(.reviewRounds.shortMissCounted) else . end' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f" || true
       fi
     fi
   else
@@ -1006,7 +1114,7 @@ complete_cmd() {
   if [ "$state_ok" = 1 ]; then
     if [ "$miss" = 1 ]; then
       miss_report="$TMP/$key-short-review-miss.md"
-      if deliver_owner_report "$key" miss "$miss_report" "$pr" "$head"; then miss_delivery=delivered; else miss_delivery=pending; fi
+      if deliver_owner_report "$key" miss "$miss_report" "$pr" "$head" "$queued_miss"; then miss_delivery=delivered; else miss_delivery=pending; fi
       if [ "$miss_kind" = companion ]; then
         printf 'MISS: short review approved head %s but the companion full review requested changes; missed blocking finding(s) recorded; owner report %s (%s)\n' "${head:0:7}" "$miss_delivery" "$miss_report"
         log "$key" review "short review miss: companion full review requested changes; owner report $miss_delivery" "$(jq -nc --arg d "$miss_delivery" '{event:"short_review_miss",kind:"companion",ownerReport:$d}')"
@@ -1015,7 +1123,7 @@ complete_cmd() {
         log "$key" review "short review miss: later full review found a blocking finding in the approved scope; owner report $miss_delivery" "$(jq -nc --arg d "$miss_delivery" '{event:"short_review_miss",kind:"off-cycle",ownerReport:$d}')"
       fi
     fi
-    if [ "$notify_stop" = 1 ]; then notify_stop_report "$key" "$pr" "$head"; fi
+    if [ "$notify_stop" = 1 ]; then notify_stop_report "$key" "$pr" "$head" "$queued_stop"; fi
   fi
   rm -rf "$work"
   if [ "$keep_pending" != 1 ]; then
@@ -1027,7 +1135,7 @@ complete_cmd() {
 count_cmd() {
   local key=$1 pr=$2 head=$3 f locked=0 st base paths_json now new approved=0 use_base=""
   f="$(claim_dir "$key")/state.json"
-  drain_journal_best_effort >/dev/null 2>&1 || true
+  drain_journal_best_effort "$key" >/dev/null 2>&1 || true
   base=""
   if [ -f "$f" ]; then base=$(jq -r '.reviewShortBase // empty' "$f" 2>/dev/null) || base=""; fi
   paths_json="[]"
@@ -1072,11 +1180,11 @@ count_cmd() {
 
 record_off_cycle_cmd() {
   local key=$1 pr=$2 f locked=0 st effective latest_head was_stopped=0
-  local off_found=0 off_mark='{}' hashes=() texts=() h miss_report miss_delivery notify_stop=0
-  local scopes_json scope_count new
+  local off_found=0 off_mark='{}' hashes=() texts=() h hashes_json now new miss_report miss_file stop_file miss_delivery notify_stop=0 queued_miss=0 queued_stop=0
+  local scopes_json scope_count
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || exit 0
-  drain_journal_best_effort >/dev/null 2>&1 || true
+  drain_journal_best_effort "$key" >/dev/null 2>&1 || true
   effective=$(jq -r '.reviewRounds.rounds[-1].verdict // empty' "$f" 2>/dev/null) || effective=""
   latest_head=$(jq -r '.reviewRounds.rounds[-1].head // "unknown"' "$f" 2>/dev/null) || latest_head=unknown
   [ -n "$latest_head" ] || latest_head=unknown
@@ -1118,12 +1226,27 @@ record_off_cycle_cmd() {
     off_mark=$OFF_MARK_JSON
     write_miss_report "$key" "$pr" "$latest_head" "$(printf '%s\n' "${texts[@]}")"
     apply_short_miss_marks "$f" "$off_mark" || true
+    hashes_json='[]'
     if [ "${#hashes[@]}" -gt 0 ]; then
-      short_review_record_miss "${hashes[@]}" || true
-    else
-      short_review_record_miss || true
+      hashes_json=$(printf '%s\n' "${hashes[@]}" | jq -R 'select(length>0)' | jq -sc 'unique') || hashes_json='[]'
     fi
-    if [ "$was_stopped" = 0 ] && [ "$SHORT_REVIEW_LAST_STOPPED" = 1 ]; then notify_stop=1; fi
+    now=$(date -u +%FT%TZ)
+    new=$(state_apply_miss "$st" "$now" "$hashes_json") || new=""
+    miss_file="$TMP/$key-short-review-miss.md"
+    if [ -n "$new" ] && [ "$was_stopped" = 0 ] && printf '%s' "$new" | jq -e '.stopped == true' >/dev/null 2>&1; then
+      notify_stop=1
+      stop_file="$TMP/$key-short-review-stop.md"
+      write_stop_report_json "$key" "$new" || new=""
+    fi
+    if [ -n "$new" ]; then
+      new=$(state_add_pending_reports "$new" "$key" "$now" "$pr" "$latest_head" 1 "miss" "$miss_file" "$notify_stop" "$stop_file") || new=""
+    fi
+    if [ -n "$new" ] && short_review_state_write "$new"; then
+      queued_miss=1
+      [ "$notify_stop" = 1 ] && queued_stop=1
+    else
+      echo "review-trial: could not record short review miss for PR $pr" >&2
+    fi
   elif [ "$effective" = APPROVED ]; then
     new=$(printf '%s' "$st" | jq -c --arg repo "$REPO_GH" --arg pr "$pr" '
       .scopes = [ (.scopes // [])[] | select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr)) ]') || new=""
@@ -1133,10 +1256,10 @@ record_off_cycle_cmd() {
   [ "$locked" = 1 ] && short_review_unlock
   if [ "$off_found" = 1 ]; then
     miss_report="$TMP/$key-short-review-miss.md"
-    if deliver_owner_report "$key" miss "$miss_report" "$pr" "$latest_head"; then miss_delivery=delivered; else miss_delivery=pending; fi
+    if deliver_owner_report "$key" miss "$miss_report" "$pr" "$latest_head" "$queued_miss"; then miss_delivery=delivered; else miss_delivery=pending; fi
     printf 'MISS: later full review on %s PR %s found blocking finding(s) the short review approved; owner report %s (%s)\n' "$key" "$pr" "$miss_delivery" "$miss_report"
     log "$key" review "short review miss: later full review found a blocking finding in the approved scope; owner report $miss_delivery" "$(jq -nc --arg d "$miss_delivery" '{event:"short_review_miss",kind:"off-cycle",ownerReport:$d}')"
-    if [ "$notify_stop" = 1 ]; then notify_stop_report "$key" "$pr" "$latest_head"; fi
+    if [ "$notify_stop" = 1 ]; then notify_stop_report "$key" "$pr" "$latest_head" "$queued_stop"; fi
   fi
   exit 0
 }
@@ -1202,6 +1325,6 @@ case "$CMD" in
   count) count_cmd "${2:-}" "${3:-}" "${4:-}";;
   record-off-cycle) record_off_cycle_cmd "${2:-}" "${3:-}";;
   resume) resume_cmd;;
-  drain) drain_journal_best_effort >/dev/null 2>&1; exit $?;;
+  drain) drain_journal_best_effort "${2:-}" >/dev/null 2>&1; exit $?;;
   *) echo "usage: review-trial.sh gate|hold|discard|complete|count|record-off-cycle|resume|drain ..." >&2; exit 1;;
 esac

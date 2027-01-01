@@ -30,6 +30,7 @@ EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
+if [ -n "${STUB_LINEAR_MARK:-}" ] && [ "$1 $2" = "linear comment" ]; then : > "$STUB_LINEAR_MARK"; fi
 if [ -n "${STUB_LINEAR_LOCK_LOG:-}" ] && [ "$1 $2" = "linear comment" ]; then
   if [ -d "$HOME/.orca/software-factory/state/short-review.lock" ]; then
     echo held >> "$STUB_LINEAR_LOCK_LOG"
@@ -37,6 +38,7 @@ if [ -n "${STUB_LINEAR_LOCK_LOG:-}" ] && [ "$1 $2" = "linear comment" ]; then
     echo free >> "$STUB_LINEAR_LOCK_LOG"
   fi
 fi
+if [ -n "${STUB_LINEAR_SLEEP:-}" ] && [ "$1 $2" = "linear comment" ]; then sleep "$STUB_LINEAR_SLEEP"; fi
 [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
 exit 0
 EOS
@@ -317,26 +319,26 @@ ok "the same still open finding in two full reviews of one scope counts one miss
 echo "--- a miss that cannot get the state lock is journaled and applied later"
 reset_state
 write_state '{"shortReviewsUsed":1,"missesTotal":1,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}'
-new_claim JCOMP
-"$SF/bin/review-trial.sh" hold JCOMP 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+new_claim DEV-41
+"$SF/bin/review-trial.sh" hold DEV-41 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
 mkdir -p "$SF/state/short-review.lock"
 printf '{"owner":"live-test","since":"%s","pid":%s}\n' "$(date -u +%FT%TZ)" "$$" > "$SF/state/short-review.lock/owner.json"
 : > "$STUB_LOG"
-rc=0; SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" complete JCOMP 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-blocking.md" "$T/qa.md" reviewer qa > "$T/complete-jcomp.out" 2>&1 || rc=$?
-ok "complete with the state lock busy posts full and journals the miss instead of losing it" "[ $rc = 3 ] && [ \"\$(comment_count)\" = 1 ] && grep -q 'mode=full' '$SF/tmp/review-comment-JCOMP-9.md' && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && grep -q 'journaled' '$T/complete-jcomp.out'"
-ok "the journaled completion still keeps pending reports from blocking short reviews only until applied" "grep -q '^review-trial: short review state lock unavailable; completion' '$T/complete-jcomp.out' && jq -e '(has(\"shortReviewPending\")|not)' \"\$(cf JCOMP)\" >/dev/null"
+rc=0; SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" complete DEV-41 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-blocking.md" "$T/qa.md" reviewer qa > "$T/complete-jcomp.out" 2>&1 || rc=$?
+ok "complete with the state lock busy posts full and journals the miss instead of losing it" "[ $rc = 3 ] && [ \"\$(comment_count)\" = 1 ] && grep -q 'mode=full' '$SF/tmp/review-comment-DEV-41-9.md' && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && grep -q 'journaled' '$T/complete-jcomp.out'"
+ok "the journaled completion still keeps pending reports from blocking short reviews only until applied" "grep -q '^review-trial: short review state lock unavailable; completion' '$T/complete-jcomp.out' && jq -e '(has(\"shortReviewPending\")|not)' \"\$(cf DEV-41)\" >/dev/null"
 rm -rf "$SF/state/short-review.lock"
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
-ok "draining the journal records the second miss, stops short reviews and queues the owner reports" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 2 ] && [ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.pendingReports|length')\" = 2 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ] && [ -s '$SF/tmp/JCOMP-short-review-miss.md' ] && [ -s '$SF/tmp/JCOMP-short-review-stop.md' ]"
-out=$("$SF/bin/review-trial.sh" gate JCOMP "$CLAIM_HEAD" 2>&1)
-ok "gate then delivers the journaled owner report and still discards short reviews" "[ \"\$out\" = discard ] && grep -q '^orca linear comment add JCOMP --body-file ' '$STUB_LOG' && [ \"\$(state_field '.pendingReports // [] | length')\" = 0 ]"
+ok "draining the journal records the second miss, stops short reviews and queues the owner reports" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 2 ] && [ \"\$(state_field '.stopped')\" = true ] && [ \"\$(state_field '.pendingReports|length')\" = 2 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ] && [ -s '$SF/tmp/DEV-41-short-review-miss.md' ] && [ -s '$SF/tmp/DEV-41-short-review-stop.md' ]"
+out=$("$SF/bin/review-trial.sh" gate DEV-41 "$CLAIM_HEAD" 2>&1)
+ok "gate then delivers the journaled owner report and still discards short reviews" "[ \"\$out\" = discard ] && grep -q '^orca linear comment add DEV-41 --body-file ' '$STUB_LOG' && [ \"\$(state_field '.pendingReports // [] | length')\" = 0 ]"
 
 reset_state
-new_claim JCNT
-jq '.reviewApproved=true' "$(cf JCNT)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf JCNT)"
+new_claim DEV-42
+jq '.reviewApproved=true' "$(cf DEV-42)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf DEV-42)"
 mkdir -p "$SF/state/short-review.lock"
 printf '{"owner":"live-test","since":"%s","pid":%s}\n' "$(date -u +%FT%TZ)" "$$" > "$SF/state/short-review.lock/owner.json"
-rc=0; out=$(SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" count JCNT 9 "$CLAIM_HEAD" 2>&1) || rc=$?
+rc=0; out=$(SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" count DEV-42 9 "$CLAIM_HEAD" 2>&1) || rc=$?
 ok "count with the state lock busy journals the count and scope" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q 'journaled' && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ]"
 rm -rf "$SF/state/short-review.lock"
 "$SF/bin/review-trial.sh" drain >/dev/null 2>&1
@@ -344,16 +346,61 @@ ok "draining the count journal increments the count and records the scope" "[ \"
 
 reset_state
 set_scope_state
-new_claim JOFF '.reviewMode="full" | del(.reviewShortBase)'
+new_claim DEV-43 '.reviewMode="full" | del(.reviewShortBase)'
 printf 'FINDING 1 [blocking]: Journaled off cycle finding\n  in-short-scope: yes\n' > "$T/joff-f.md"
-"$SF/bin/findings.sh" record JOFF 9 CHANGES_REQUESTED "$T/joff-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
+"$SF/bin/findings.sh" record DEV-43 9 CHANGES_REQUESTED "$T/joff-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
 mkdir -p "$SF/state/short-review.lock"
 printf '{"owner":"live-test","since":"%s","pid":%s}\n' "$(date -u +%FT%TZ)" "$$" > "$SF/state/short-review.lock/owner.json"
-rc=0; SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" record-off-cycle JOFF 9 > "$T/off-journal.out" 2>&1 || rc=$?
+rc=0; SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" record-off-cycle DEV-43 9 > "$T/off-journal.out" 2>&1 || rc=$?
 ok "record-off-cycle with the state lock busy journals the miss and exits 0" "[ $rc = 0 ] && grep -q 'journaled' '$T/off-journal.out' && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ]"
 rm -rf "$SF/state/short-review.lock"
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
-ok "draining the off-cycle journal records the miss and queues the owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && grep -qi 'Journaled off cycle finding' '$SF/tmp/JOFF-short-review-miss.md'"
+ok "draining the off-cycle journal records the miss and queues the owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && grep -qi 'Journaled off cycle finding' '$SF/tmp/DEV-43-short-review-miss.md'"
+
+echo "--- an off-cycle miss journaled at round N is kept when round N+1 is recorded before the drain"
+reset_state
+set_scope_state
+new_claim DEV-71 '.reviewMode="full" | del(.reviewShortBase)'
+printf 'FINDING 1 [blocking]: Journaled round N missed finding\n  in-short-scope: yes\n' > "$T/joffn-f.md"
+"$SF/bin/findings.sh" record DEV-71 9 CHANGES_REQUESTED "$T/joffn-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
+mkdir -p "$SF/state/short-review.lock"
+printf '{"owner":"live-test","since":"%s","pid":%s}\n' "$(date -u +%FT%TZ)" "$$" > "$SF/state/short-review.lock/owner.json"
+rc=0; SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" record-off-cycle DEV-71 9 > "$T/offn.out" 2>&1 || rc=$?
+ok "off-cycle miss for round N is journaled while the state lock is busy" "[ $rc = 0 ] && grep -q 'journaled' '$T/offn.out' && [ \"\$(state_field '.missesTotal')\" = 0 ]"
+rm -rf "$SF/state/short-review.lock"
+printf 'No findings.\n' > "$T/offn-clean.md"
+"$SF/bin/findings.sh" record DEV-71 9 APPROVED "$T/offn-clean.md" "$CLAIM_HEAD" >/dev/null 2>&1
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "draining after the next round still counts the round N miss and writes its report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && grep -qi 'Journaled round N missed finding' '$SF/tmp/DEV-71-short-review-miss.md'"
+
+echo "--- a companion miss on an earlier scope lists the finding once under one hash"
+reset_state
+set_scope_state
+new_claim DUP16
+"$SF/bin/review-trial.sh" hold DUP16 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+printf 'FINDING 1 [blocking]: Same missed finding text\n  in-short-scope: yes\n' > "$T/f-dup16.md"
+: > "$STUB_LOG"
+rc=0; "$SF/bin/review-trial.sh" complete DUP16 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-dup16.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || rc=$?
+ok "a companion miss on an earlier scope records one hash and lists the finding once" "[ $rc = 3 ] && [ \"\$(state_field '.sameMisses|length')\" = 1 ] && [ \"\$(grep -ci 'Same missed finding text' '$SF/tmp/DUP16-short-review-miss.md')\" = 1 ]"
+
+echo "--- a journal drain leaves another ticket claim alone while its claim lock is held"
+reset_state
+set_scope_state
+new_claim DEV-15
+jq '.reviewMode="short" | .reviewScopeHead="'"$CLAIM_HEAD"'" | .reviewShortBase="'"$CLAIM_BASE"'"' "$(cf DEV-15)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf DEV-15)"
+printf 'FINDING 1 [blocking]: Drain lock race finding\n  in-short-scope: yes\n' > "$T/dr-f.md"
+"$SF/bin/findings.sh" record DEV-15 9 CHANGES_REQUESTED "$T/dr-f.md" "$CLAIM_HEAD" >/dev/null 2>&1
+mkdir -p "$SF/state/short-review.lock"
+printf '{"owner":"live-test","since":"%s","pid":%s}\n' "$(date -u +%FT%TZ)" "$$" > "$SF/state/short-review.lock/owner.json"
+rc=0; SHORT_REVIEW_LOCK_TRIES=2 "$SF/bin/review-trial.sh" record-off-cycle DEV-15 9 > "$T/dr-j.out" 2>&1 || rc=$?
+rm -rf "$SF/state/short-review.lock"
+CLAIM_LOCK_OWNER="test-holder" "$SF/bin/claimctl.sh" lock DEV-15
+jq '.reviewMode="short" | .reviewScopeHead="'"$CLAIM_HEAD"'" | .reviewShortBase="'"$CLAIM_BASE"'"' "$(cf DEV-15)" > "$T/c.tmp" && mv "$T/c.tmp" "$(cf DEV-15)"
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "a journal drain does not touch a claim whose claim lock is held" "[ \"\$(jq -r '.reviewMode // \"\"' \"\$(cf DEV-15)\")\" = short ] && [ -z \"\$(jq -r '.reviewRounds.shortMissCounted // empty' \"\$(cf DEV-15)\")\" ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ]"
+"$SF/bin/claimctl.sh" unlock DEV-15 test-holder
+drc2=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc2=$?
+ok "after the claim lock is released the drain applies the marks and keeps the scope fields" "[ $drc2 = 0 ] && [ \"\$(jq -r '.reviewMode // \"\"' \"\$(cf DEV-15)\")\" = short ] && jq -e '.reviewRounds.shortMissCounted | length == 1' \"\$(cf DEV-15)\" >/dev/null && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 0 ]"
 
 echo "--- an undelivered owner report is queued and keeps reviews full"
 set_scope_state
@@ -370,6 +417,38 @@ ok "gate discards short reviews while an owner report is pending" "[ \"\$out\" =
 out=$(STUB_LINEAR_LOCK_LOG="$T/linear-lock.log" "$SF/bin/review-trial.sh" gate FAIL1 "$CLAIM_HEAD" 2>&1)
 ok "gate retries and delivers the pending owner report before allowing short reviews" "[ \"\$out\" = alone ] && [ \"\$(state_field '.pendingReports // [] | length')\" = 0 ] && grep -q 'orca linear comment add FAIL1 --body-file ' '$STUB_LOG'"
 ok "gate does not hold the short review state lock during the Linear retry" "[ \"\$(cat '$T/linear-lock.log')\" = free ]"
+
+echo "--- a pending owner report with one entry delivered stays valid"
+reset_state
+printf 'miss one\n' > "$T/pend1.md"
+write_state '{"shortReviewsUsed":10,"missesTotal":1,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[],"pendingReports":[{"key":"PEND1","kind":"miss","file":"'"$T/pend1.md"'","pr":"9","head":"a","at":"2026-01-01T00:00:00Z"},{"key":"PEND2","kind":"miss","file":"'"$T/missing-pend2.md"'","pr":"9","head":"b","at":"2026-01-01T00:00:00Z"}]}'
+: > "$STUB_LOG"
+out=$("$SF/bin/review-trial.sh" gate PEND1 "$CLAIM_HEAD" 2>&1)
+ok "one delivered pending report leaves a valid state with only the undelivered entry" "[ \"\$out\" = discard ] && jq -e '.pendingReports|length==1' '$STATE' >/dev/null && [ \"\$(state_field '.pendingReports[0].key')\" = PEND2 ] && FACTORY_SF='$SF' HOME='$HOME' bash -c '. \"\$1/bin/lib.sh\"; short_review_state_read >/dev/null' _ '$SF'"
+
+echo "--- a miss queues its owner report under the state lock before delivery starts"
+set_scope_state
+mk_full_round OFF8 yes CHANGES_REQUESTED
+: > "$STUB_LOG"; rm -f "$T/lin8.mark"
+( STUB_LINEAR_MARK="$T/lin8.mark" STUB_LINEAR_SLEEP=5 "$SF/bin/review-trial.sh" record-off-cycle OFF8 9 >/dev/null 2>&1 ) &
+BG8=$!
+i=0; while [ ! -e "$T/lin8.mark" ] && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done
+ok "the off-cycle miss queues its owner report before delivery starts" "[ -e '$T/lin8.mark' ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && [ \"\$(state_field '.pendingReports[0].kind')\" = miss ] && [ \"\$(state_field '.missesTotal')\" = 1 ]"
+kill -9 "$BG8" 2>/dev/null; wait "$BG8" 2>/dev/null || true
+out=$(STUB_LINEAR_FAIL=1 GH_TRY_FAST=1 "$SF/bin/review-trial.sh" gate OFF8 "$CLAIM_HEAD" 2>&1)
+ok "gate discards short reviews after a killed owner report delivery instead of returning alone" "[ \"\$out\" = discard ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ]"
+
+reset_state
+new_claim COMPQ
+"$SF/bin/review-trial.sh" hold COMPQ 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+: > "$STUB_LOG"; rm -f "$T/linq.mark"
+( STUB_LINEAR_MARK="$T/linq.mark" STUB_LINEAR_SLEEP=5 "$SF/bin/review-trial.sh" complete COMPQ 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-blocking.md" "$T/qa.md" reviewer qa >/dev/null 2>&1 || true ) &
+BGQ=$!
+i=0; while [ ! -e "$T/linq.mark" ] && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done
+ok "a companion miss queues its owner report before delivery starts" "[ -e '$T/linq.mark' ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && [ \"\$(state_field '.pendingReports[0].key')\" = COMPQ ] && [ \"\$(state_field '.missesTotal')\" = 1 ]"
+kill -9 "$BGQ" 2>/dev/null; wait "$BGQ" 2>/dev/null || true
+out=$(STUB_LINEAR_FAIL=1 GH_TRY_FAST=1 "$SF/bin/review-trial.sh" gate COMPQ "$CLAIM_HEAD" 2>&1)
+ok "gate discards short reviews after a killed companion owner report instead of returning alone" "[ \"\$out\" = discard ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ]"
 
 echo "--- prune scopes removes merged or closed pull request scopes"
 write_state '{"shortReviewsUsed":3,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":9,"head":"c","approvedBase":"d","paths":["a.sh"],"at":"2026-01-01T00:00:00Z"},{"repo":"acme/test-app","pr":10,"head":"e","approvedBase":"f","paths":["b.sh"],"at":"2026-01-01T00:00:00Z"}]}'
