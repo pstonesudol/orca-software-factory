@@ -123,22 +123,34 @@ set_bot_reply_fields() { # KEY VERDICT MODEL
 }
 handle_verdict() { # KEY PR CH VERDICT REPLY FIND QA RM QM ROUTE -> exit/return 0 posted APPROVED, 3 posted CHANGES_REQUESTED, or exits 8 held / 9 discarded
   local key=$1 pr=$2 ch=$3 verdict=$4 reply=$5 find=$6 qa=$7 rm=$8 qm=$9 route=${10:-worker}
-  local gate rc reason
+  local gate rc reason held_lock=0
   case "$CHECK_KIND" in
     short|needs-full)
-      gate=$("$SF/bin/review-trial.sh" gate "$key" "$ch" "$CHECK_SCOPE_RAW")
+      if short_review_lock; then
+        held_lock=1
+        gate=$(SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" gate "$key" "$ch" "$CHECK_SCOPE_RAW")
+      else
+        gate=discard
+      fi
       case "$gate" in
         alone)
           REVIEW_MODE=short REVIEW_SHORT_BASE="$CHECK_BASE" REVIEW_SHORT_VERDICT='' REVIEW_FULL_VERDICT='' \
-            "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm" || return 2
-          "$SF/bin/review-trial.sh" count "$key" "$pr" "$ch" >/dev/null 2>&1 || true
+            "$SF/bin/review-comment.sh" "$key" "$pr" "$verdict" "$find" "$qa" "$rm" "$qm"; rc=$?
+          if [ "$rc" != 0 ]; then
+            short_review_unlock
+            return 2
+          fi
+          SHORT_REVIEW_LOCK_HELD=1 "$SF/bin/review-trial.sh" count "$key" "$pr" "$ch" >/dev/null 2>&1 || true
+          short_review_unlock
           [ "$verdict" = APPROVED ] && return 0 || return 3;;
         hold)
+          [ "$held_lock" = 1 ] && short_review_unlock
           if [ "$route" = bot ]; then set_bot_reply_fields "$key" "$verdict" "$rm"; fi
           log "$key" review "short verdict $verdict for head ${ch:0:7} held for a companion full review"
           "$SF/bin/review-trial.sh" hold "$key" "$pr" "$ch" "$verdict" "$find"; rc=$?
           exit "$rc";;
         *)
+          [ "$held_lock" = 1 ] && short_review_unlock
           if [ "$route" = bot ]; then set_bot_reply_fields "$key" "$verdict" "$rm"; fi
           reason="short-review-gate"
           [ "$CHECK_KIND" = needs-full ] && reason="scope-needs-full"
