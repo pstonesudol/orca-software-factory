@@ -1427,3 +1427,5 @@ rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 "$SFT/bin/run.sh" ENG-427 review claude
 ok "unreadable draft status: run.sh exits 5, says it could not tell and starts no worker" "[ $rc = 5 ] && grep -q 'cannot tell whether PR 5 is a draft for ENG-427' '$T/run427.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 ok "unreadable draft status: the claim keeps its stage and records no dispatch" "jq -e '.stage==\"review\" and (has(\"dispatchId\")|not) and (has(\"startInProgress\")|not)' '$F427' >/dev/null"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
