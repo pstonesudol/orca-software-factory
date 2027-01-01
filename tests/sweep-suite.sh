@@ -567,6 +567,21 @@ IDR=$(jq -r .id "$(RJ health)")
 "$SF/bin/sweep.sh" ack health "$IDR" >/dev/null 2>&1; ar=$?
 export STUB_recover_OUT=$'resume of ENG-1 failed\nchanged output line 1\nchanged output line 2'; run health
 ok "DEV-885 stub: the same failed line stays quiet inside the repeat window when other output lines changed" "[ $ar = 0 ] && [ $rc = 1 ] && grep -q '\"reason\":\"repeat-window\"' '$SF/logs/factory.jsonl' && [ ! -f '$(RJ health)' ]"
+cp "$SF/bin/recover.sh" "$T/recover.sh.stub"
+cat > "$SF/bin/recover.sh" <<'EOS'
+#!/bin/bash
+echo "recover $*" >> "$STUB_LOG"
+[ -n "${STUB_recover_OUT:-}" ] && printf '%s\n' "$STUB_recover_OUT"
+[ -n "${STUB_recover_START_FAILURE:-}" ] && [ -n "${FACTORY_START_FAILURES:-}" ] && printf '%s\n' "$STUB_recover_START_FAILURE" >> "$FACTORY_START_FAILURES"
+exit "${STUB_recover_RC:-0}"
+EOS
+chmod +x "$SF/bin/recover.sh"
+reset_status; clear_stubs; export STUB_recover_OUT='resume of ENG-1 failed' STUB_recover_START_FAILURE='ENG-1 dev: worker did not start (run.sh exit 1)'; run health
+ok "DEV-885 stub: a recover resume failure already recorded by run.sh is reported once under run.sh" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and (.decisions|length)==0 and (.failures|length)==1 and .failures[0].script==\"run.sh\" and .failures[0].lines==[\"ENG-1 dev: worker did not start (run.sh exit 1)\"]' '$(RJ health)' >/dev/null"
+reset_status; clear_stubs; export STUB_recover_OUT=$'resume of ENG-1 failed\nresume of ENG-10 failed' STUB_recover_START_FAILURE='ENG-1 dev: worker did not start (run.sh exit 1)'; run health
+ok "DEV-885 stub: recover failures already recorded by run.sh are dropped by whole ticket key" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and (.decisions|length)==0 and (.failures|length)==2 and ([.failures[]|select(.script==\"run.sh\") and .lines==[\"ENG-1 dev: worker did not start (run.sh exit 1)\"]]|length)==1 and ([.failures[]|select(.script==\"recover.sh\") and .lines==[\"resume of ENG-10 failed\"]]|length)==1' '$(RJ health)' >/dev/null"
+cp "$T/recover.sh.stub" "$SF/bin/recover.sh"; chmod +x "$SF/bin/recover.sh"
+unset STUB_recover_START_FAILURE
 # A wake on the first gate must still run the health scripts when a later gate read fails.
 cat > "$SF/precheck-health.sh" <<'EOS'
 #!/bin/bash
