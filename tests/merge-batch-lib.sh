@@ -6,7 +6,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-merge-batch-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/ctrl"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
-export STUB_LOG="$T/calls" STUB_CTRL="$T/ctrl"
+export STUB_LOG="$T/calls" STUB_CTRL="$T/ctrl" STUB_ACTIONS_DIR="$T/actions"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
@@ -141,6 +141,50 @@ case "$*" in
     if [ -f "$(cpath "statuses-$sha.json")" ]; then raw=$(cat "$(cpath "statuses-$sha.json")"); else raw='[]'; fi
     if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
     exit 0;;
+  "api repos/acme/test-app/actions/runs?head_sha="*" --paginate --jq "*)
+    sha=${2#*head_sha=}; sha=${sha%%&*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/runs-$sha.fail" ] && { echo "gh: stub commit runs failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/runs-$sha.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/runs-$sha.raw"; else cat "$STUB_ACTIONS_DIR/runs-$sha.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api repos/acme/test-app/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
+    rest=${2#repos/acme/test-app/actions/runs/}; rid=${rest%%/jobs*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.fail" ] && { echo "gh: stub run jobs failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; else cat "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api --allow-escape-sequences repos/acme/test-app/actions/jobs/"*"/logs")
+    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    exit 0;;
+  "api repos/acme/test-app/actions/jobs/"*"/logs")
+    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    exit 0;;
+  "api -X POST repos/acme/test-app/actions/runs/"*"/rerun-failed-jobs")
+    rest=${4#repos/acme/test-app/actions/runs/}; rid=${rest%/rerun-failed-jobs}
+    echo "$rid" >> "$STUB_LOG.rerun"
+    [ -f "$(cpath fail-rerun)" ] && { echo "gh: stub rerun failure" >&2; exit 1; }
+    echo '{}'; exit 0;;
+  "api repos/acme/test-app/actions/runs/"*)
+    rid=${2#repos/acme/test-app/actions/runs/}; rid=${rid%%/*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -n "$rid" ]; then
+      if [ -f "$STUB_ACTIONS_DIR/run-detail-$rid.fail" ]; then echo "gh: stub run detail failure" >&2; exit 1; fi
+      if compgen -G "$STUB_ACTIONS_DIR/run-detail-$rid*.json" >/dev/null 2>&1; then
+        n=$(cat "$STUB_ACTIONS_DIR/run-detail-$rid.count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ACTIONS_DIR/run-detail-$rid.count"
+        f="$STUB_ACTIONS_DIR/run-detail-$rid-$n.json"; [ -f "$f" ] || f="$STUB_ACTIONS_DIR/run-detail-$rid.json"
+        if [ -f "$f" ]; then cat "$f"; exit 0; fi
+      fi
+    fi
+    exit 0;;
   "api -X POST repos/acme/test-app/actions/runs/"*"/cancel")
     rid="${4#repos/acme/test-app/actions/runs/}"; rid="${rid%/cancel}"
     echo "$rid" >> "$STUB_LOG.cancel"
@@ -152,6 +196,11 @@ case "$*" in
     [ -f "$(cpath status-$sha)" ] && st=$(cat "$(cpath status-$sha)")
     url=""
     [ -f "$(cpath status-url-$sha)" ] && url=$(cat "$(cpath status-url-$sha)")
+    if [ -f "$(cpath status-seq-$sha)" ]; then
+      sqn=$(cat "$(cpath status-seq-count-$sha)" 2>/dev/null || echo 0); sqn=$((sqn+1)); echo "$sqn" > "$(cpath status-seq-count-$sha)"
+      [ -f "$(cpath status-$sha-$sqn)" ] && st=$(cat "$(cpath status-$sha-$sqn)")
+      [ -f "$(cpath status-url-$sha-$sqn)" ] && url=$(cat "$(cpath status-url-$sha-$sqn)")
+    fi
     if [ -n "$url" ] && [ -f "$(cpath url-after-status)" ]; then
       n=$(cat "$(cpath url-after-status)")
       sc=$(cat "$(cpath commit-status-count)" 2>/dev/null || echo 0); sc=$((sc+1)); echo "$sc" > "$(cpath commit-status-count)"
@@ -443,7 +492,8 @@ reset_all() {
     /bin/sleep 0.05; i=$((i+1))
   done
   rm -rf "$STUB_CTRL"; mkdir -p "$STUB_CTRL"
-  rm -f "$STUB_LOG" "$STUB_LOG.cancel" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
+  rm -f "$STUB_LOG" "$STUB_LOG.cancel" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad" "$STUB_LOG.rerun"
+  rm -rf "$T/actions"; mkdir -p "$T/actions"; : > "$STUB_LOG.rerun"
   rm -f "$STUB_CTRL"/single-started-* 2>/dev/null || true
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   find "$SF/state/locks" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
@@ -482,6 +532,28 @@ add_claim() {
   fi
 }
 cand() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$T/candidates"; }
+actions_reset() { rm -rf "$T/actions"; mkdir -p "$T/actions"; : > "$STUB_LOG.rerun"; : > "$STUB_LOG.cancel"; }
+actions_run_obj() { # RID ATTEMPT STATUS CONCLUSION [HEAD]
+  jq -cn --argjson id "$1" --argjson a "$2" --arg st "$3" --arg c "$4" --arg h "${5:-$BUILD_TIP}" '{id:$id,name:"CI",run_attempt:$a,status:$st,conclusion:(if $c=="" then null else $c end),head_sha:$h,created_at:"2026-01-01T00:00:00Z"}'
+}
+actions_set_runs() { # SHA RUN_OBJ...
+  local sha=$1; shift
+  printf '%s\n' "$@" | jq -s '{total_count:length, workflow_runs:.}' > "$T/actions/runs-$sha.raw"
+}
+actions_detail() { # RID ATTEMPT STATUS CONCLUSION [SEQ] [HEAD]
+  local rid=$1 a=$2 st=$3 c=$4 n=${5:-} h=${6:-$BUILD_TIP}
+  actions_run_obj "$rid" "$a" "$st" "$c" "$h" > "$T/actions/run-detail-$rid${n:+-$n}.json"
+}
+actions_job_obj() { # ID NAME STATUS CONCLUSION
+  jq -cn --argjson id "$1" --arg name "$2" --arg st "$3" --arg c "$4" '{id:$id,name:$name,status:$st,conclusion:(if $c=="" then null else $c end)}'
+}
+actions_jobs() { # RID JOB_OBJ...
+  local rid=$1; shift
+  printf '%s\n' "$@" | jq -s '{total_count:length, jobs:.}' > "$T/actions/run-jobs-$rid.raw"
+}
+actions_log() { # JID TEXT
+  printf '%s\n' "$2" > "$T/actions/job-log-$1.txt"
+}
 run_mb() { # [env assignments...]
   local rc=0
   env GH_TRY_FAST=1 "$@" "$SF/bin/merge-batch.sh" < "$T/candidates" > "$T/out" 2>&1 || rc=$?

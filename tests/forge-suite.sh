@@ -55,31 +55,33 @@ case "$*" in
     [ -n "$CRJ" ] || CRJ='{"total_count":1,"workflow_runs":[{"id":11,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"}]}'
     printf '%s' "$CRJ" | jq -c "$JQEXPR"
     exit 0;;
-  "api repos/acme/repo/actions/runs?head_sha=abc123&per_page=100 --paginate --jq "*)
+  "api repos/acme/repo/actions/runs?head_sha="*" --paginate --jq "*)
     if [ "${STUB_COMMIT_RUNS_FAIL:-0}" = 1 ]; then echo "stub commit runs failure" >&2; exit 1; fi
-    if [ -n "${STUB_COMMIT_RUNS_RAW:-}" ]; then printf '%s\n' "$STUB_COMMIT_RUNS_RAW"; exit 0; fi
-    if [ -n "${STUB_COMMIT_RUNS_JSON:-}" ]; then
-      printf '%s' "$STUB_COMMIT_RUNS_JSON" | jq -c '.[] | {id,name,attempt,status,conclusion,headSha:(.headSha//.head_sha),createdAt:(.createdAt//.created_at)}'
-      exit 0
+    if [ -n "${STUB_COMMIT_RUNS_RAW:-}" ]; then CRJ="$STUB_COMMIT_RUNS_RAW"
+    elif [ -n "${STUB_COMMIT_RUNS_JSON:-}" ]; then CRJ="$STUB_COMMIT_RUNS_JSON"
+    elif [ -n "${STUB_CI_RUNS_SHA_JSON:-}" ]; then CRJ="$STUB_CI_RUNS_SHA_JSON"
+    else
+      [ "${STUB_CI_RUNS_FAIL:-0}" = 1 ] && { echo "stub ci runs failure" >&2; exit 1; }
+      CRJ='{"total_count":1,"workflow_runs":[{"id":11,"name":"CI","run_attempt":1,"created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"}]}'
     fi
-    [ "$STUB_CI_RUNS_FAIL" = 1 ] && { echo "stub ci runs failure" >&2; exit 1; }
-    CRJ="$STUB_CI_RUNS_SHA_JSON"
-    [ -n "$CRJ" ] || CRJ='{"total_count":1,"workflow_runs":[{"id":11,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"}]}'
     printf '%s' "$CRJ" | jq -c "$JQEXPR"
-    exit 0;;
+    exit $?;;
   "api repos/acme/repo/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
     _rid=${2#repos/acme/repo/actions/runs/}; _rid=${_rid%%/*}
-    if [ "$_rid" = 4242 ] && [ "${STUB_RUN_JOBS_FAIL:-0}" = 1 ]; then echo "stub run jobs failure" >&2; exit 1; fi
-    if [ "$_rid" = 4242 ] && [ -n "${STUB_RUN_JOBS_RAW:-}" ]; then printf '%s\n' "$STUB_RUN_JOBS_RAW"; exit 0; fi
-    if [ "$_rid" = 4242 ] && [ -n "${STUB_RUN_JOBS_JSON:-}" ]; then
-      printf '%s' "$STUB_RUN_JOBS_JSON" | jq -c '.[] | {id,name,status,conclusion}'
-      exit 0
+    if [ "$_rid" = 4242 ]; then
+      [ "${STUB_RUN_JOBS_FAIL:-0}" = 1 ] && { echo "stub run jobs failure" >&2; exit 1; }
+      if [ -n "${STUB_RUN_JOBS_RAW:-}" ]; then JBJ="$STUB_RUN_JOBS_RAW"
+      elif [ -n "${STUB_RUN_JOBS_JSON:-}" ]; then JBJ="$STUB_RUN_JOBS_JSON"
+      else JBJ='{"total_count":1,"jobs":[{"id":9001,"name":"tests","status":"completed","conclusion":"failure"}]}'
+      fi
+      printf '%s' "$JBJ" | jq -c "$JQEXPR"
+      exit $?;
     fi
-    [ "$STUB_CI_JOBS_FAIL" = 1 ] && { echo "stub ci jobs failure" >&2; exit 1; }
+    [ "${STUB_CI_JOBS_FAIL:-0}" = 1 ] && { echo "stub ci jobs failure" >&2; exit 1; }
     JBJ="$STUB_CI_JOBS_JSON"
     [ -n "$JBJ" ] || JBJ='{"total_count":1,"jobs":[{"id":101,"name":"test","created_at":"2026-01-02T00:00:00Z","started_at":"2026-01-02T00:00:05Z","completed_at":"2026-01-02T00:20:00Z","conclusion":"success"}]}'
     printf '%s' "$JBJ" | jq -c "$JQEXPR"
-    exit 0;;
+    exit $?;;
   "api repos/acme/repo/issues/5/events --paginate --jq "*)
     [ "$STUB_LABEL_EVENTS_FAIL" = 1 ] && { echo "stub label events failure" >&2; exit 1; }
     LEJ="$STUB_LABEL_EVENTS_JSON"
@@ -199,16 +201,6 @@ case "$*" in
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     if [ -n "${STUB_MERGE_OUT:-}" ]; then printf '%s\n' "$STUB_MERGE_OUT" >&2; fi
     exit "${STUB_MERGE_RC:-0}";;
-  "api repos/acme/repo/actions/runs?head_sha="*)
-    [ "${STUB_COMMIT_RUNS_FAIL:-0}" = 1 ] && { echo "stub commit runs failure" >&2; exit 1; }
-    if [ -n "${STUB_COMMIT_RUNS_RAW:-}" ]; then printf '%s\n' "$STUB_COMMIT_RUNS_RAW"; exit 0; fi
-    printf '%s' "${STUB_COMMIT_RUNS_JSON:-[{\"id\":4242,\"name\":\"CI\",\"attempt\":1,\"status\":\"completed\",\"conclusion\":\"failure\",\"head_sha\":\"abc123\",\"created_at\":\"2026-01-01T00:00:00Z\"}]}" | jq -c '.[] | {id,name,attempt,status,conclusion,headSha:(.headSha//.head_sha),createdAt:(.createdAt//.created_at)}'
-    exit 0;;
-  "api repos/acme/repo/actions/runs/4242/jobs?per_page=100 --paginate --jq "*)
-    [ "${STUB_RUN_JOBS_FAIL:-0}" = 1 ] && { echo "stub run jobs failure" >&2; exit 1; }
-    if [ -n "${STUB_RUN_JOBS_RAW:-}" ]; then printf '%s\n' "$STUB_RUN_JOBS_RAW"; exit 0; fi
-    printf '%s' "${STUB_RUN_JOBS_JSON:-[{\"id\":9001,\"name\":\"tests\",\"status\":\"completed\",\"conclusion\":\"failure\"}]}" | jq -c '.[] | {id,name,status,conclusion}'
-    exit 0;;
   "api --allow-escape-sequences repos/acme/repo/actions/jobs/"*"/logs")
     [ "${STUB_JOB_LOG_FAIL:-0}" = 1 ] && { echo "stub job log failure" >&2; exit 1; }
     [ "${STUB_JOB_LOG_FLAG_UNKNOWN:-0}" = 1 ] && { echo "unknown flag: --allow-escape-sequences" >&2; exit 1; }
@@ -225,7 +217,7 @@ case "$*" in
   "api repos/acme/repo/actions/runs/4242")
     [ "${STUB_RUN_STATE_FAIL:-0}" = 1 ] && { echo "stub run state failure" >&2; exit 1; }
     if [ -n "${STUB_RUN_DETAIL_JSON:-}" ]; then printf '%s\n' "$STUB_RUN_DETAIL_JSON"; exit 0; fi
-    printf '{"id":4242,"name":"CI","attempt":1,"status":"%s","conclusion":%s,"head_sha":"abc123","created_at":"2026-01-01T00:00:00Z"}\n' "${STUB_RUN_STATE_STATUS:-in_progress}" "${STUB_RUN_CONCLUSION:-null}"
+    printf '{"id":4242,"name":"CI","run_attempt":1,"status":"%s","conclusion":%s,"head_sha":"abc123","created_at":"2026-01-01T00:00:00Z"}\n' "${STUB_RUN_STATE_STATUS:-in_progress}" "${STUB_RUN_CONCLUSION:-null}"
     exit 0;;
   "api -X POST repos/acme/repo/actions/runs/"*"/cancel")
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
@@ -582,8 +574,10 @@ OUT=$(STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' STUB_UPDATE_ERR='api rejected 
 ok "any other update failure exits nonzero, prints nothing on stdout and reports both streams on stderr" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'forge-github: update of 5 from the base branch failed: HTTP 500; api rejected the update' '$T/err'"
 
 echo "--- DEV-857: GitHub commit runs, run detail, run jobs, job log and failed jobs rerun"
-OUT=$(STUB_COMMIT_RUNS_JSON='[{"id":4242,"name":"CI","attempt":1,"status":"completed","conclusion":"failure","head_sha":"abc123","created_at":"2026-01-01T00:00:00Z"}]' run 'cr_commit_runs acme/repo abc123')
-ok "cr_commit_runs returns the normalised run array" "echo \"\$OUT\" | jq -e '.[0].id==4242 and .[0].name==\"CI\" and .[0].attempt==1 and .[0].headSha==\"abc123\" and .[0].createdAt==\"2026-01-01T00:00:00Z\"' >/dev/null && grep -q 'actions/runs?head_sha=abc123' '$STUB_LOG'"
+OUT=$(STUB_COMMIT_RUNS_JSON='{"total_count":1,"workflow_runs":[{"id":4242,"name":"CI","run_attempt":2,"status":"completed","conclusion":"failure","head_sha":"abc123","created_at":"2026-01-01T00:00:00Z"}]}' run 'cr_commit_runs acme/repo abc123')
+ok "cr_commit_runs returns the normalised run array with run_attempt as attempt" "echo \"\$OUT\" | jq -e '.[0].id==4242 and .[0].name==\"CI\" and .[0].attempt==2 and .[0].headSha==\"abc123\" and .[0].createdAt==\"2026-01-01T00:00:00Z\"' >/dev/null && grep -q 'actions/runs?head_sha=abc123' '$STUB_LOG'"
+rc=0; STUB_COMMIT_RUNS_JSON='{"total_count":1,"workflow_runs":[{"id":4242,"name":"CI","run_attempt":null,"status":"completed","conclusion":"failure","head_sha":"abc123","created_at":"2026-01-01T00:00:00Z"}]}' bash -c ". '$D/bin/forge.sh'; cr_commit_runs acme/repo abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_runs fails as unreadable when run_attempt is not a positive number" "[ $rc -ne 0 ]"
 rc=0; STUB_COMMIT_RUNS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_runs acme/repo abc123" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed commit runs call keeps its nonzero exit" "[ $rc -ne 0 ]"
 rc=0; STUB_COMMIT_RUNS_RAW='not json' bash -c ". '$D/bin/forge.sh'; cr_commit_runs acme/repo abc123" >"$T/out" 2>"$T/err" || rc=$?
@@ -594,7 +588,9 @@ rc=0; STUB_RUN_STATE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_run_detail acme/rep
 ok "a failed run detail read keeps its nonzero exit" "[ $rc -ne 0 ]"
 rc=0; STUB_RUN_DETAIL_JSON='{"message":"Not Found"}' bash -c ". '$D/bin/forge.sh'; cr_run_detail acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
 ok "an unreadable run detail answer fails" "[ $rc -ne 0 ]"
-OUT=$(STUB_RUN_JOBS_JSON='[{"id":9001,"name":"tests","status":"completed","conclusion":"failure"}]' run 'cr_run_jobs acme/repo 4242')
+rc=0; STUB_RUN_DETAIL_JSON='{"id":4242,"name":"CI","run_attempt":0,"status":"completed","conclusion":"failure","head_sha":"abc123","created_at":"2026-01-01T00:00:00Z"}' bash -c ". '$D/bin/forge.sh'; cr_run_detail acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
+ok "run detail fails as unreadable when run_attempt is not a positive number" "[ $rc -ne 0 ]"
+OUT=$(STUB_RUN_JOBS_JSON='{"total_count":1,"jobs":[{"id":9001,"name":"tests","status":"completed","conclusion":"failure"}]}' run 'cr_run_jobs acme/repo 4242')
 ok "cr_run_jobs returns the latest attempt jobs" "echo \"\$OUT\" | jq -e '.[0].id==9001 and .[0].name==\"tests\" and .[0].conclusion==\"failure\"' >/dev/null && grep -q 'actions/runs/4242/jobs?per_page=100' '$STUB_LOG'"
 rc=0; STUB_RUN_JOBS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_run_jobs acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed run jobs read keeps its nonzero exit" "[ $rc -ne 0 ]"

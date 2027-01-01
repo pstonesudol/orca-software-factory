@@ -43,6 +43,11 @@ if [ "$1" = pr ] && [ "$2" = view ]; then
 fi
 if [ "$1" = api ]; then
   case "$2" in
+    repos/acme/test-app/actions/runs/*)
+      rid=${2#repos/acme/test-app/actions/runs/}; rid=${rid%%/*}
+      if [ -f "$T/actions/run-detail-$rid.fail" ]; then echo "gh: simulated run detail failure" >&2; exit 1; fi
+      if [ -f "$T/actions/run-detail-$rid.json" ]; then cat "$T/actions/run-detail-$rid.json"; exit 0; fi
+      echo "gh: run not found" >&2; exit 1;;
     repos/*/activity*)
       if [ "${STUB_ACTIVITY_FAIL:-0}" = 1 ] || [ "${STUB_PUSHED_FAIL:-0}" = 1 ]; then echo "gh: simulated activity read failure" >&2; exit 1; fi
       printf '%s\n' "${STUB_PUSHED_AT:-}"; exit 0;;
@@ -1315,6 +1320,40 @@ ok "gitlab CI switched off (cr_checks exit 3) wakes the sweep instead of exiting
 gl_healthy
 run STUB_GL_JOBS_FAIL=1
 ok "transient gitlab checks read failure still exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err'"
+
+echo "--- DEV-857: health precheck stays quiet while a test rerun run is live"
+mkdir -p "$T/actions"
+rerun_claim() { # KEY RUN_ID PHASE RESULT JSON
+  claim "$1" '{"issue":"'"$1"'","repo":"acme/test-app","stage":"fix","testReruns":{"abc123":{"test":{"runId":'"$2"',"attempt":1,"phase":"'"$3"'","at":"'"$(now)"'","jobs":[],"result":'"$4"'}}}}'
+}
+rerun_setup() {
+  defaults; claims_reset
+  open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+  printf '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]\n' > "$T/checks-4.json"
+  rm -f "$T"/actions/*
+}
+rerun_detail() { # RID STATUS CONCLUSION
+  jq -cn --argjson id "$1" --arg st "$2" --arg c "$3" '{id:$id,name:"CI",run_attempt:2,status:$st,conclusion:(if $c=="" then null else $c end),head_sha:"abc123",created_at:"2026-01-01T00:00:00Z"}' > "$T/actions/run-detail-$1.json"
+}
+rerun_setup; rerun_claim ENG-4 1001 requested null; rerun_detail 1001 in_progress ""
+run
+ok "a failing test check with a live rerun run keeps the health precheck quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'pr-ci-fail' '$T/out' && grep -q '/actions/runs/1001' '$STUB_LOG'"
+
+rerun_setup; rerun_claim ENG-4 1001 requested null; rerun_detail 1001 completed success
+run
+ok "the health precheck wakes once the rerun run has ended" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-ci-fail 4 acme/test-app' '$T/out'"
+
+rerun_setup; rerun_claim ENG-4 1001 requested null; rerun_detail 1001 in_progress ""; touch "$T/actions/run-detail-1001.fail"
+run
+ok "the health precheck wakes when the rerun run cannot be read" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-ci-fail 4 acme/test-app' '$T/out'"
+
+rerun_setup; rerun_claim ENG-4 1001 requested null; rerun_detail 1001 in_progress ""
+run STUB_HEAD_SHA=other123
+ok "the health precheck wakes when the rerun entry belongs to another head" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-ci-fail 4 acme/test-app' '$T/out'"
+
+rerun_setup; rerun_claim ENG-4 1001 stopping null; rerun_detail 1001 completed cancelled
+run
+ok "a stopping rerun run that already ended wakes the health precheck" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr-ci-fail 4 acme/test-app' '$T/out'"
 
 ok "every exit 0 in this suite printed exactly one wake reason and no other exit printed on stdout (DEV-816)" "[ \"\$WAKES\" -gt 5 ] && [ -z \"\$WAKE_BAD\" ] || { echo \"\$WAKE_BAD\"; false; }"
 

@@ -15,6 +15,7 @@ cat > "$T/sf/bin/claimctl.sh" <<'EOS'
 #!/bin/bash
 [ -f "$FAILCTL" ] && { echo "claimctl stub failure" >&2; exit 2; }
 cmd=$1; key=$2; name=$3; val=$4
+[ -f "$FAILCTL-$key" ] && { echo "claimctl stub failure for $key" >&2; exit 2; }
 f="$CLAIM_BASE/$key/state.json"
 [ -f "$f" ] || exit 1
 printf '%s' "$val" | jq -e 'type' >/dev/null 2>&1 || exit 2
@@ -36,6 +37,7 @@ iso_to_epoch() {
 }
 pre_merge_status() { printf '%s\n' "${TEST_PM_CTX:-tests macOS}"; }
 checks_re_names() { printf '%s\n' "${TEST_CHECKS_NAMES:-tests}"; }
+pre_merge_run_id() { printf '%s' "$1" | sed -nE 's#.*/actions/runs/([0-9]+).*#\1#p'; }
 REQUIRED_COUNT=2
 # shellcheck disable=SC2034 # read by bin/checks.sh
 CHECKS_RE='^(tests|lint|PR title|PR description)$'
@@ -336,6 +338,101 @@ test_rerun_precheck_live "$CLAIM_BASE/DEV-14/state.json" acme/repo othersha test
 ok "precheck wakes when no entry exists for the head" "[ $rc = 1 ]"
 test_rerun_precheck_live "$CLAIM_BASE/NOPE/state.json" acme/repo "$SHA" tests; rc=$?
 ok "precheck wakes when the claim state is unreadable" "[ $rc = 1 ]"
+
+echo "--- apply_test_rerun_poll compares names exactly and handles multi-name rows"
+lines=$'pass\ttests\nfail\ttests macOS'
+poll=$'inflight\ttests macOS'
+adj=$(apply_test_rerun_poll "$lines" "$poll")
+ok "an in-flight Mac check becomes pending while Linux keeps its own state" "printf '%s\n' '$adj' | grep -qx $'pass\ttests' && printf '%s\n' '$adj' | grep -qx $'pending\ttests macOS'"
+adj2=$(apply_test_rerun_poll $'pass\ttestsXlinux' $'failed\ttests.linux')
+ok "a check name is compared exactly, never as a grep pattern" "printf '%s\n' '$adj2' | grep -qx $'pass\ttestsXlinux' && printf '%s\n' '$adj2' | grep -qx $'fail\ttests.linux'"
+adj3=$(apply_test_rerun_poll $'fail\ttests macOS' $'passed\ttests macOS')
+ok "a saved pass whose row is still failed stays pending" "printf '%s\n' '$adj3' | grep -qx $'pending\ttests macOS'"
+
+echo "--- full Mac path with context tests macOS"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-15"; mkstate DEV-15
+put_run 140 1 completed failure 1
+put_run 140 2 in_progress none 2
+put_run 140 2 completed success 3
+put_jobs 140 '[{"id":141,"name":"macOS suites 1","status":"completed","conclusion":"failure"}]'
+printf '2026-01-02T00:00:01.0000000Z FAILED: tests/mac-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  mac test one\n' > "$STUB/log-141.txt"
+printf 'https://github.com/acme/repo/actions/runs/140\n' > "$STUB/status-url"
+printf '%s\n' "$SHA" > "$STUB/head"
+TEST_PM_CTX='tests macOS'; TR_BATCH=0; TR_PRS_JSON='[7]'; TR_PR=7
+out=$(test_rerun_offer DEV-15 acme/repo "$SHA" pm "" 7 'tests macOS')
+ok "a failed Mac test group is recorded under tests macOS and never as split tests or macOS entries" "[ '$out' = requested ] && [ \$(wc -l < '$POSTS' | tr -d ' ') = 1 ] && jq -e --arg s '$SHA' '.testReruns[\$s][\"tests macOS\"] | (.runId==140 and .jobs[0].name==\"macOS suites 1\" and .jobs[0].suites==[\"tests/mac-suite.sh\"])' '$CLAIM_BASE/DEV-15/state.json' >/dev/null && jq -e --arg s '$SHA' '(.testReruns[\$s].tests == null) and (.testReruns[\$s].macOS == null)' '$CLAIM_BASE/DEV-15/state.json' >/dev/null"
+ok "the Mac rerun request log names the tests macOS context" "grep -q 'test rerun requested: tests macOS on sha111111111: run 140' '$T/log/factory.log'"
+p1=$(test_rerun_poll DEV-15 acme/repo "$SHA" pm)
+ok "the Mac rerun entry is followed in flight under tests macOS" "printf '%s\n' '$p1' | grep -qx $'inflight\ttests macOS'"
+p2=$(test_rerun_poll DEV-15 acme/repo "$SHA" pm)
+p3=$(test_rerun_poll DEV-15 acme/repo "$SHA" pm)
+ok "a Mac pass on the second try is logged once with suite and test names" "printf '%s\n' '$p2' | grep -qx $'passed\ttests macOS' && [ -z '$p3' ] && [ \$(grep -c 'test_rerun_pass' '$T/log/factory.log') = 1 ] && grep -q 'test rerun passed: tests macOS on sha111111111: macOS suites 1: suites tests/mac-suite.sh; tests mac test one' '$T/log/factory.log' && jq -e --arg s '$SHA' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$CLAIM_BASE/DEV-15/state.json' >/dev/null"
+TEST_PM_CTX='tests macOS'
+
+echo "--- two Linux checks in one run"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-16"; mkstate DEV-16
+put_run 150 1 completed failure 1
+put_run 150 2 completed success 2
+put_run 150 2 completed success 3
+put_jobs 150 '[{"id":151,"name":"tests Linux 1","status":"completed","conclusion":"failure"},{"id":152,"name":"tests Linux 2","status":"completed","conclusion":"failure"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  linux one test\n' > "$STUB/log-151.txt"
+printf '2026-01-02T00:00:01.0000000Z FAIL  linux two test\n' > "$STUB/log-152.txt"
+printf '%s\n' "$SHA" > "$STUB/head"
+TR_BATCH=0; TR_PRS_JSON='[7]'
+out=$(test_rerun_offer DEV-16 acme/repo "$SHA" ci $'tests Linux 1\ntests Linux 2' 7)
+ok "two failing Linux checks in one run are both saved with one POST" "[ '$out' = requested ] && [ \$(wc -l < '$POSTS' | tr -d ' ') = 1 ] && jq -e --arg s '$SHA' '(.testReruns[\$s][\"tests Linux 1\"].runId==150) and (.testReruns[\$s][\"tests Linux 2\"].runId==150) and (.testReruns[\$s][\"tests Linux 1, tests Linux 2\"] == null)' '$CLAIM_BASE/DEV-16/state.json' >/dev/null"
+p1=$(test_rerun_poll DEV-16 acme/repo "$SHA" ci)
+ok "both Linux checks pass on the rerun and each logs one line" "printf '%s\n' '$p1' | grep -qx $'passed\ttests Linux 1' && printf '%s\n' '$p1' | grep -qx $'passed\ttests Linux 2' && [ \$(grep -c 'test_rerun_pass' '$T/log/factory.log') = 2 ] && grep -q 'test rerun passed: tests Linux 1 on sha111111111: tests Linux 1: tests linux one test; tests Linux 2: tests linux two test' '$T/log/factory.log' && grep -q 'test rerun passed: tests Linux 2 on sha111111111: tests Linux 1: tests linux one test; tests Linux 2: tests linux two test' '$T/log/factory.log'"
+
+echo "--- a failed tests job next to cancelled suites is not rerun"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-17"; mkstate DEV-17
+put_run 160 1 completed failure
+put_jobs 160 '[{"id":161,"name":"tests","status":"completed","conclusion":"failure"},{"id":162,"name":"suites 1","status":"completed","conclusion":"cancelled"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  cancelled suite test\n' > "$STUB/log-161.txt"
+printf '%s\n' "$SHA" > "$STUB/head"
+TR_BATCH=0
+out=$(test_rerun_offer DEV-17 acme/repo "$SHA" ci tests 7)
+ok "a cancelled job in the run blocks the rerun even when tests failed" "[ '$out' = none ] && [ ! -s '$POSTS' ] && jq -e '.testReruns == null' '$CLAIM_BASE/DEV-17/state.json' >/dev/null"
+out=$(test_rerun_offer DEV-17 acme/repo "$SHA" ci 'suites 1' 7)
+ok "a cancelled test job itself is not rerun either" "[ '$out' = none ] && [ ! -s '$POSTS' ]"
+
+echo "--- a saved pass only waits while its own run still passed"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-18"; mkstate DEV-18
+put_run 170 2 completed success
+put_jobs 170 '[{"id":171,"name":"tests","status":"completed","conclusion":"success"}]'
+jq -n --arg s "$SHA" '{testReruns:{($s):{tests:{runId:170,attempt:1,phase:"requested",at:"2026-01-01T00:00:00Z",jobs:[],result:"pass"}}}}' > "$CLAIM_BASE/DEV-18/state.json"
+printf '%s\n' "$SHA" > "$STUB/head"
+TR_BATCH=0
+out=$(test_rerun_offer DEV-18 acme/repo "$SHA" ci tests 7)
+ok "a saved pass whose own run is still successful and is the newest run waits for the fresh row" "[ '$out' = wait ] && [ ! -s '$POSTS' ]"
+put_run 171 1 completed failure
+jq '.createdAt="2026-01-02T00:00:00Z"' "$STUB/run-171.json" > "$STUB/run-171.tmp" && mv "$STUB/run-171.tmp" "$STUB/run-171.json"
+put_jobs 171 '[{"id":172,"name":"tests","status":"completed","conclusion":"failure"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  newer failure\n' > "$STUB/log-172.txt"
+out=$(test_rerun_offer DEV-18 acme/repo "$SHA" ci tests 7)
+ok "a saved pass followed by a newer failure answers none instead of waiting" "[ '$out' = none ] && [ ! -s '$POSTS' ]"
+
+echo "--- a requested rerun whose attempt never rose is a lost request"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-19"; mkstate DEV-19
+put_run 180 1 completed failure
+put_jobs 180 '[{"id":181,"name":"tests","status":"completed","conclusion":"failure"}]'
+jq -n --arg s "$SHA" '{testReruns:{($s):{tests:{runId:180,attempt:1,phase:"requested",at:"2020-01-01T00:00:00Z",jobs:[],result:null}}}}' > "$CLAIM_BASE/DEV-19/state.json"
+p1=$(test_rerun_poll DEV-19 acme/repo "$SHA" ci)
+ok "a requested rerun over 5 minutes old with no raised attempt is saved as fail" "printf '%s\n' '$p1' | grep -qx $'failed\ttests' && jq -e --arg s '$SHA' '.testReruns[\$s].tests.result==\"fail\"' '$CLAIM_BASE/DEV-19/state.json' >/dev/null"
+p2=$(test_rerun_poll DEV-19 acme/repo "$SHA" ci)
+ok "the lost request is not retried and the offer follows today's path" "[ -z '$p2' ] && [ ! -s '$POSTS' ] && [ \$(test_rerun_offer DEV-19 acme/repo '$SHA' ci tests 7) = none ] && [ ! -s '$POSTS' ]"
+
+echo "--- a partial state write marks the entries already written as fail and sends no POST"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-31" "$CLAIM_BASE/DEV-32"; mkstate DEV-31; mkstate DEV-32
+put_run 190 1 completed failure
+put_jobs 190 '[{"id":191,"name":"tests","status":"completed","conclusion":"failure"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  partial write test\n' > "$STUB/log-191.txt"
+printf '%s\n' "$SHA" > "$STUB/head"
+touch "$FAILCTL-DEV-32"
+TR_BATCH=1 TR_PRS_JSON='[7,8]'
+out=$(test_rerun_offer 'DEV-31 DEV-32' acme/repo "$SHA" ci tests '')
+rm -f "$FAILCTL-DEV-32"
+ok "a partial batch write marks the written member fail best effort and sends no POST" "[ '$out' = none ] && [ ! -s '$POSTS' ] && jq -e --arg s '$SHA' '.testReruns[\$s].tests.result==\"fail\"' '$CLAIM_BASE/DEV-31/state.json' >/dev/null && jq -e '.testReruns == null' '$CLAIM_BASE/DEV-32/state.json' >/dev/null"
 
 echo "test-rerun-suite: $pass passed, $fail failed"
 [ "$fail" = 0 ]

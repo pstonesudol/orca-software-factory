@@ -16,10 +16,55 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+JQEXPR=""; _prev=""
+for _a in "$@"; do [ "$_prev" = "--jq" ] && JQEXPR="$_a"; _prev="$_a"; done
 lbl_init() { [ -f "$STUB_LABELS_FILE" ] || : > "$STUB_LABELS_FILE"; }
 case "$*" in
   "auth status") exit 0;;
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api repos/acme/test-app/actions/runs?head_sha="*" --paginate --jq "*)
+    sha=${2#*head_sha=}; sha=${sha%%&*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/runs-$sha.fail" ] && { echo "gh: stub commit runs failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/runs-$sha.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/runs-$sha.raw"; else cat "$STUB_ACTIONS_DIR/runs-$sha.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api repos/acme/test-app/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
+    rest=${2#repos/acme/test-app/actions/runs/}; rid=${rest%%/jobs*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.fail" ] && { echo "gh: stub run jobs failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; else cat "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api --allow-escape-sequences repos/acme/test-app/actions/jobs/"*"/logs")
+    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    exit 0;;
+  "api repos/acme/test-app/actions/jobs/"*"/logs")
+    rest=${2#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    exit 0;;
+  "api -X POST repos/acme/test-app/actions/runs/"*"/rerun-failed-jobs")
+    rest=${4#repos/acme/test-app/actions/runs/}; rid=${rest%/rerun-failed-jobs}
+    echo "$rid" >> "$STUB_RERUN_LOG"
+    echo '{}'; exit 0;;
+  "api repos/acme/test-app/actions/runs/"*)
+    rid=${2#repos/acme/test-app/actions/runs/}; rid=${rid%%/*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -n "$rid" ]; then
+      if [ -f "$STUB_ACTIONS_DIR/run-detail-$rid.fail" ]; then echo "gh: stub run detail failure" >&2; exit 1; fi
+      if compgen -G "$STUB_ACTIONS_DIR/run-detail-$rid*.json" >/dev/null 2>&1; then
+        n=$(cat "$STUB_ACTIONS_DIR/run-detail-$rid.count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ACTIONS_DIR/run-detail-$rid.count"
+        f="$STUB_ACTIONS_DIR/run-detail-$rid-$n.json"; [ -f "$f" ] || f="$STUB_ACTIONS_DIR/run-detail-$rid.json"
+        if [ -f "$f" ]; then cat "$f"; exit 0; fi
+      fi
+    fi
+    exit 0;;
   "pr list --repo "*)
     [ "${STUB_PRLIST_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
     [ "${STUB_PRLIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
@@ -230,7 +275,7 @@ esac
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments" STUB_FAIL_ONCE_DIR="$T/once"
+export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments" STUB_FAIL_ONCE_DIR="$T/once" STUB_ACTIONS_DIR="$T/actions" STUB_RERUN_LOG="$T/log/rerun"
 mkdir -p "$STUB_FAIL_ONCE_DIR"
 
 git_init_fast "$T/co"
@@ -265,6 +310,25 @@ reset_env() {
   rm -f "$STUB_WORKER_STARTED_FILE"
   rm -rf "$STUB_FAIL_ONCE_DIR"; mkdir -p "$STUB_FAIL_ONCE_DIR"
 }
+actions_run_obj() { # RID ATTEMPT STATUS CONCLUSION [HEAD]
+  jq -cn --argjson id "$1" --argjson a "$2" --arg st "$3" --arg c "$4" --arg h "${5:-def456}" '{id:$id,name:"CI",run_attempt:$a,status:$st,conclusion:(if $c=="" then null else $c end),head_sha:$h,created_at:"2026-01-01T00:00:00Z"}'
+}
+actions_set_runs() { # SHA RUN_OBJ...
+  local sha=$1; shift
+  printf '%s\n' "$@" | jq -s '{total_count:length, workflow_runs:.}' > "$STUB_ACTIONS_DIR/runs-$sha.raw"
+}
+actions_detail() { # RID ATTEMPT STATUS CONCLUSION [SEQ] [HEAD]
+  local rid=$1 a=$2 st=$3 c=$4 n=${5:-} h=${6:-def456}
+  actions_run_obj "$rid" "$a" "$st" "$c" "$h" > "$STUB_ACTIONS_DIR/run-detail-$rid${n:+-$n}.json"
+}
+actions_job_obj() { # ID NAME STATUS CONCLUSION
+  jq -cn --argjson id "$1" --arg name "$2" --arg st "$3" --arg c "$4" '{id:$id,name:$name,status:$st,conclusion:(if $c=="" then null else $c end)}'
+}
+actions_jobs() { # RID JOB_OBJ...
+  local rid=$1; shift
+  printf '%s\n' "$@" | jq -s '{total_count:length, jobs:.}' > "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"
+}
+actions_log() { printf '%s\n' "$2" > "$STUB_ACTIONS_DIR/job-log-$1.txt"; }
 run() { reset_env; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/out" 2>&1 </dev/null; echo $?; }
 run_dry() { reset_env; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" --dry > "$T/log/out" 2>&1 </dev/null; echo $?; }
 run_keep_comments() { : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; rm -f "$STUB_WORKER_STARTED_FILE"; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/out" 2>&1 </dev/null; echo $?; }
@@ -4072,5 +4136,72 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_IS_DRAFT_FAIL=1 STUB_UNRESOLVED_THREADS=1 run)
 ok "unreadable draft status: remediate skips the claim with no worker, attempt or blocker scan" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: could not read whether the pull request is a draft' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^gh api graphql' '$STUB_LOG' && jq -e '.attempts==0 and .stage==\"qa\"' '$F' >/dev/null"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+echo "--- DEV-857: one automatic test rerun before a repair round in bin/remediate.sh"
+actions_reset() { rm -rf "$STUB_ACTIONS_DIR"; mkdir -p "$STUB_ACTIONS_DIR"; : > "$STUB_RERUN_LOG"; }
+jq '.limits.maxRemediationAttempts=2 | .repositories["Test App"].requiredCheckCount=1 | .repositories["Test App"].checksRe="^(build|test)" | del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 900 1 completed failure)"
+actions_detail 900 1 completed failure 1
+actions_detail 900 2 in_progress none 2
+actions_detail 900 2 completed failure 3
+actions_jobs 900 "$(actions_job_obj 901 test completed failure)"
+actions_log 901 $'2026-01-02T00:00:01.0000000Z FAILED: tests/remediate-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  remediate flake'
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "a failing test check requests the rerun before any round, skips with no worker and charges no attempt" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 1 ] && grep -qx 900 '$STUB_RERUN_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: test rerun in progress for test' '$T/log/out' && jq -e '.attempts==0 and .testReruns.def456.test.phase==\"requested\" and .testReruns.def456.test.result==null' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "a later sweep while the rerun is in flight skips again with no new POST and no worker" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 1 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: test rerun in progress for test' '$T/log/out' && jq -e '.attempts==0' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "a second failure starts today's fix round, charges one attempt and sends no second POST" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 1 ] && [ \"\$(grep -c '^orca orchestration worker-start' '$STUB_LOG')\" = 1 ] && jq -e '.attempts==1 and .testReruns.def456.test.result==\"fail\"' '$F' >/dev/null && grep -q 'failing required checks: test' '$SFT/tmp/ENG-1-fix.md'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# A later green sweep logs the pass and continues as today.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+jq '.testReruns={def456:{test:{runId:910,attempt:1,phase:"requested",at:"'"$(date -u +%FT%TZ)"'",jobs:[{name:"test",suites:["tests/remediate-suite.sh"],tests:["remediate flake"],readable:true}],result:null}}}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+actions_detail 910 2 completed success 1
+actions_detail 910 2 completed success
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]' run)
+ok "a later green sweep logs the rerun pass once and saves result pass" "[ $rc = 0 ] && [ \"\$(grep -c 'test_rerun_pass' '$SFT/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: test on def456: test: suites tests/remediate-suite.sh; tests remediate flake' '$SFT/logs/factory.jsonl' && jq -e '.testReruns.def456.test.result==\"pass\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# Another blocker present means no rerun.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "another blocker beside the failing test check means no rerun, today's fix round starts" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start' '$STUB_LOG')\" = 1 ] && jq -e '.attempts==1 and (.testReruns == null)' '$F' >/dev/null && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# --dry prints WOULD and writes nothing.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/dry-rerun.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run_dry)
+ok "--dry prints WOULD rerun failed tests and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun failed tests for ENG-1 PR 5: test' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/dry-rerun.before'"
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' run_dry)
+ok "--dry does not rerun a non-test check name either" "[ $rc = 0 ] && ! grep -q 'WOULD rerun failed tests' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ]"
+
+# A stale in-flight entry follows today's path and still sends no POST.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+jq '.testReruns={def456:{test:{runId:920,attempt:1,phase:"requested",at:"2020-01-01T00:00:00Z",jobs:[],result:null}}}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "a stale in-flight entry follows today's path, starts the fix round and never sends a POST" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start' '$STUB_LOG')\" = 1 ] && jq -e '.attempts==1 and .testReruns.def456.test.phase==\"requested\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
