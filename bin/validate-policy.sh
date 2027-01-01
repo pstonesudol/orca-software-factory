@@ -83,6 +83,7 @@ while IFS= read -r project; do
   chk FAIL "$project: requiredCheckCount is a positive integer" "$prefix"'.requiredCheckCount | type=="number" and .>=1 and .==floor'
   chk FAIL "$project: optional mergeMode is auto or onApproval" "$prefix"'(has("mergeMode")|not) or .mergeMode=="auto" or .mergeMode=="onApproval"'
   chk FAIL "$project: optional allowBotMerge is true or false" "$prefix"'(has("allowBotMerge")|not) or (.allowBotMerge|type=="boolean")'
+  chk FAIL "$project: optional draftDuringQa is true or false" "$prefix"'(has("draftDuringQa")|not) or (.draftDuringQa|type=="boolean")'
   chk FAIL "$project: optional allowBotMergeLocked is true or false" "$prefix"'((has("allowBotMergeLocked")|not) or (.allowBotMergeLocked|type=="boolean"))'
   chk FAIL "$project: allowBotMergeLocked true needs an explicit allowBotMerge false" "$prefix"'if (has("allowBotMergeLocked") and .allowBotMergeLocked == true) then (has("allowBotMerge") and .allowBotMerge == false) else true end'
   chk FAIL "$project: optional testCommands is a list of strings" "$prefix"'(has("testCommands")|not) or (.testCommands|type=="array" and all(.[]; type=="string" and length>0))'

@@ -131,12 +131,26 @@ env PROJECT_NAME="Widgets" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=w 
 SF="$HOME/.orca/software-factory"
 jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets",preMergeStatus:"tests macOS"}) | .merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 mkdir -p "$SF/state/claims/widgets/ENG-9"; echo '{"issue":"ENG-9","stage":"review","reviewApproved":false}' > "$SF/state/claims/widgets/ENG-9/state.json"
-mkdir -p "$HOME/orca/workspaces/widgets/eng-9-test"
+git init -q --bare -b main "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
+git -C "$T/co" push -q -u origin main
+git -C "$T/co" branch factory/ENG-9 main
+mkdir -p "$HOME/orca/workspaces/widgets"
+git -C "$T/co" worktree add -q "$HOME/orca/workspaces/widgets/eng-9-test" factory/ENG-9
 
 echo "--- open: bin/pr.sh creates the merge request through the API (POST .../merge_requests), not gh"
 : > "$STUB_LOG"
 "$SF/bin/pr.sh" ENG-9 "feat: widgets (ENG-9)" <(echo body) > "$T/pr.out" 2>&1
 ok "pr.sh calls glab api ... merge_requests -X POST, never gh" "grep -q 'merge_requests -X POST' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG'"
+
+echo "--- draft create flag is ignored and mark ready is unsupported"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.body"
+printf 'body\n' > "$T/pr-draft-body"
+rc=0; bash -c "FORGE=gitlab; . '$SF/bin/forge.sh'; cr_create https://gitlab.example.com/acme/widgets main factory/ENG-9 'feat: normal' '$T/pr-draft-body' --draft" > "$T/pr-draft.out" 2>&1 || rc=$?
+ok "GitLab cr_create with --draft still posts a normal merge request" "[ $rc = 0 ] && grep -q 'merge_requests -X POST' '$STUB_LOG' && ! grep -q '\"draft\"' '$STUB_LOG.body'"
+rc=0; bash -c "FORGE=gitlab; . '$SF/bin/forge.sh'; cr_mark_ready https://gitlab.example.com/acme/widgets 9" > "$T/mark-ready.out" 2>&1 || rc=$?
+ok "GitLab cr_mark_ready exits FG_UNSUPPORTED with a clear message" "[ $rc = 5 ] && grep -q 'not supported on GitLab (cr_mark_ready)' '$T/mark-ready.out'"
 
 echo "--- review comment: posted as a plain note (POST .../notes), never a discussion"
 : > "$STUB_LOG"
