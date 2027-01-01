@@ -362,7 +362,11 @@ job_main() {
   }
   # record_failed_lines NAME FILE: bin/recover.sh and bin/release-holds.sh print a failed resume
   # or hold clear line and still exit 0, so record matching whole lines as a failure for the
-  # health report. Any other script name does nothing.
+  # health report. Any other script name does nothing. For recover.sh, drop a line when
+  # FACTORY_START_FAILURES already names that ticket: bin/run.sh records the failed start better
+  # with stage, exit code and reason, while the recover line stays the fallback for a start that
+  # failed without a record. release-holds.sh lines are never dropped because a failed hold clear
+  # happens before any worker start.
   record_failed_lines() { # NAME FILE
     local name=$1 file=$2 pattern matched
     case "$name" in
@@ -372,6 +376,10 @@ job_main() {
     esac
     matched="$work/failed-lines.$$.$name"
     grep -aE -- "$pattern" "$file" > "$matched" 2>/dev/null || return 0
+    if [ "$name" = recover.sh ] && [ -s "${FACTORY_START_FAILURES:-}" ]; then
+      awk 'NR==FNR{seen[$1]=1;next} !($3 in seen)' "$FACTORY_START_FAILURES" "$matched" > "$matched.new" 2>/dev/null \
+        && mv "$matched.new" "$matched"
+    fi
     [ -s "$matched" ] || return 0
     record_failure "$name" 1 "$matched"
   }
