@@ -3,9 +3,11 @@
 # Usage: affected-suites.sh [--base REF]
 # Changed files are those that differ from the merge base with REF (default origin/main)
 # plus uncommitted and untracked files. Prints one repo-relative suite path per line on
-# stdout and a summary on stderr. Selects only; runs no suite. When more than 12 suites
-# are selected it prints only the changed or new suites and the ones matched by name.
-# Bash 3.2 safe (macOS /bin/bash).
+# stdout and a summary on stderr. Selects only; runs no suite. A wrapper suite (one with
+# a "# suite-parts:" line) is never printed; a changed or name-matched wrapper expands to
+# its parts. A changed tests/*-lib.sh selects every suite that sources it. When more than
+# 12 suites are selected it prints only the changed, new, wrapper-expanded, lib-sourced
+# or name-matched suites. Bash 3.2 safe (macOS /bin/bash).
 set -eo pipefail
 export LC_ALL=C
 
@@ -95,58 +97,152 @@ grep -v -x 'FACTORY_PLAN.md' "$TMP/changed.raw" > "$TMP/changed.keep" || true
 sort -u "$TMP/changed.keep" > "$TMP/changed"
 
 shopt -s nullglob
-suites=("$ROOT"/tests/*-suite.sh)
+all_suite_files=("$ROOT"/tests/*-suite.sh)
+lib_files=("$ROOT"/tests/*-lib.sh)
 shopt -u nullglob
+
+# Split suites into wrappers (with a # suite-parts: line) and shardable suites.
+: > "$TMP/wrappers"
 : > "$TMP/suites"
-for s in "${suites[@]}"; do
-  printf '%s\n' "${s#"$ROOT"/}" >> "$TMP/suites"
+for s in "${all_suite_files[@]}"; do
+  rel="${s#"$ROOT"/}"
+  marker=""
+  while IFS= read -r line; do
+    case "$line" in
+      '# suite-parts:'*) marker="$line"; break;;
+    esac
+  done < "$s"
+  if [ -n "$marker" ]; then
+    list="${marker#*suite-parts:}"
+    set -f
+    parts_line=""
+    for p in $list; do
+      if [ -z "$parts_line" ]; then
+        parts_line="tests/$p"
+      else
+        parts_line="$parts_line tests/$p"
+      fi
+    done
+    set +f
+    printf '%s\t%s\n' "$rel" "$parts_line" >> "$TMP/wrappers"
+  else
+    printf '%s\n' "$rel" >> "$TMP/suites"
+  fi
 done
+sort -o "$TMP/wrappers" "$TMP/wrappers"
 sort -o "$TMP/suites" "$TMP/suites"
+: > "$TMP/libs"
+for l in "${lib_files[@]}"; do
+  printf '%s\n' "${l#"$ROOT"/}" >> "$TMP/libs"
+done
+sort -o "$TMP/libs" "$TMP/libs"
 
-# Rule 1: changed or new suites that still exist on disk.
-comm -12 "$TMP/changed" "$TMP/suites" > "$TMP/rule1"
-
-# Rule 2: tests/<name>-suite.sh for a changed <name>.sh (any directory).
-awk -F/ '
-  {
-    n = $NF
-    if (n ~ /\.sh$/) {
-      sub(/\.sh$/, "", n)
-      print "tests/" n "-suite.sh"
-    }
-  }
-' "$TMP/changed" | sort -u > "$TMP/rule2.cand"
-comm -12 "$TMP/rule2.cand" "$TMP/suites" > "$TMP/rule2"
-sort -u "$TMP/rule1" "$TMP/rule2" > "$TMP/rule12"
-
-# Rule 3: suites whose text contains the basename of a changed file.
-: > "$TMP/rule3.abs"
-: > "$TMP/unmatched"
-if [ "${#suites[@]}" -gt 0 ]; then
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    base="${f##*/}"
-    matches="$(grep -F -l -e "$base" "${suites[@]}" 2>/dev/null || true)"
-    if [ -n "$matches" ]; then
-      printf '%s\n' "$matches" >> "$TMP/rule3.abs"
-    else
-      printf '%s\n' "$f" >> "$TMP/unmatched"
+wrapper_parts() { # WRAPPER_REL -> prints one part path per line
+  awk -F '\t' -v w="$1" '$1 == w { n = split($2, a, " "); for (i = 1; i <= n; i++) print a[i] }' "$TMP/wrappers"
+}
+is_wrapper() { # PATH_REL
+  awk -F '\t' -v w="$1" '$1 == w { found = 1 } END { exit !found }' "$TMP/wrappers"
+}
+suite_exists() { # PATH_REL
+  grep -Fxq -- "$1" "$TMP/suites"
+}
+lib_sources() { # LIB_BASENAME -> prints every non-wrapper suite that sources the lib
+  local libbase="$1" s esc
+  esc="$(printf '%s' "$libbase" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    if grep -Eq "^[[:space:]]*(\\.|source)[[:space:]].*${esc}" "$ROOT/$s"; then
+      printf '%s\n' "$s"
     fi
-  done < "$TMP/changed"
-else
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    printf '%s\n' "$f" >> "$TMP/unmatched"
-  done < "$TMP/changed"
-fi
-: > "$TMP/rule3.raw"
-while IFS= read -r m; do
-  [ -n "$m" ] || continue
-  printf '%s\n' "${m#"$ROOT"/}" >> "$TMP/rule3.raw"
-done < "$TMP/rule3.abs"
-sort -u "$TMP/rule3.raw" > "$TMP/rule3"
-sort -u "$TMP/rule1" "$TMP/rule2" "$TMP/rule3" > "$TMP/all"
+  done < "$TMP/suites"
+}
+append_parts() { # WRAPPER_REL OUTFILE
+  local w="$1" out="$2" p
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if suite_exists "$p"; then
+      printf '%s\n' "$p" >> "$out"
+    fi
+  done < <(wrapper_parts "$w")
+}
 
+# Rule 12 (not subject to the 12 suite limit):
+#  - changed or new non-wrapper suites that exist on disk,
+#  - all parts of a changed wrapper or wrapper matched by name,
+#  - all suites that source a changed tests/*-lib.sh.
+: > "$TMP/rule12.raw"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    tests/*-suite.sh)
+      if is_wrapper "$f"; then
+        append_parts "$f" "$TMP/rule12.raw"
+      elif suite_exists "$f"; then
+        printf '%s\n' "$f" >> "$TMP/rule12.raw"
+      fi
+      ;;
+  esac
+  # Rule 2: tests/<name>-suite.sh for a changed <name>.sh (any directory).
+  base="${f##*/}"
+  case "$base" in
+    *.sh)
+      stem="${base%.sh}"
+      cand="tests/$stem-suite.sh"
+      if is_wrapper "$cand"; then
+        append_parts "$cand" "$TMP/rule12.raw"
+      elif suite_exists "$cand"; then
+        printf '%s\n' "$cand" >> "$TMP/rule12.raw"
+      fi
+      ;;
+  esac
+done < "$TMP/changed"
+
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    tests/*-lib.sh)
+      lib_sources "${f##*/}" >> "$TMP/rule12.raw"
+      ;;
+  esac
+done < "$TMP/changed"
+sort -u "$TMP/rule12.raw" > "$TMP/rule12"
+
+# Rule 3: non-wrapper suites whose own text names a changed file's basename, or that source
+# a lib whose text names that basename. Wrapper files are never text-searched.
+: > "$TMP/rule3.raw"
+: > "$TMP/unmatched"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  base="${f##*/}"
+  found=0
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    if grep -Fq -e "$base" "$ROOT/$s"; then
+      printf '%s\n' "$s" >> "$TMP/rule3.raw"
+      found=1
+    fi
+  done < "$TMP/suites"
+  while IFS= read -r lib; do
+    [ -n "$lib" ] || continue
+    if grep -Fq -e "$base" "$ROOT/$lib"; then
+      hits="$(lib_sources "${lib##*/}")"
+      if [ -n "$hits" ]; then
+        printf '%s\n' "$hits" >> "$TMP/rule3.raw"
+        found=1
+      fi
+    fi
+  done < "$TMP/libs"
+  if [ "$found" -eq 0 ]; then
+    case "$f" in
+      tests/*-suite.sh) ;;
+      *) printf '%s\n' "$f" >> "$TMP/unmatched" ;;
+    esac
+  fi
+done < "$TMP/changed"
+sort -u "$TMP/rule3.raw" > "$TMP/rule3"
+sort -u "$TMP/rule12" "$TMP/rule3" > "$TMP/all"
+
+total="$(wc -l < "$TMP/suites" | tr -d ' ')"
 selected_count="$(wc -l < "$TMP/all" | tr -d ' ')"
 limit_note="limit not used"
 if [ "$selected_count" -gt "$LIMIT" ]; then
@@ -159,7 +255,6 @@ else
 fi
 
 final_count="$(wc -l < "$TMP/selected" | tr -d ' ')"
-total="${#suites[@]}"
 left=$((total - final_count))
 echo "affected-suites: selected $final_count of $total suites, $left left to the pull request checks, $limit_note" >&2
 while IFS= read -r f; do

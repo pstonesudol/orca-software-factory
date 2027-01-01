@@ -613,6 +613,9 @@ run_checks() {
   if [ -e "${suites[0]}" ]; then
     for s in "${suites[@]}"; do
       [ "$(basename "$s")" = "install-fix-suite.sh" ] && continue
+      if grep -q '^# suite-parts:' "$s"; then
+        continue
+      fi
       echo "install-fix: running $(basename "$s")"
       log="$WORK/suite-$(basename "$s").log"
       if ! FACTORY_SF="$TARGET" "$HERE/bin/with-check.sh" -- bash -c 'env -u FACTORY_SF bash "$1" "$2" >"$3" 2>&1' _ "$s" "$HERE" "$log"; then
