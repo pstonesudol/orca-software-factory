@@ -1258,27 +1258,37 @@ while [ "$i" -lt "$COUNT" ]; do
     [ "$DRY" = 1 ] || { test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" ci >/dev/null 2>&1 || true; }
     if [ -n "$CHECKS_FAILED_NAMES" ] && [ "${#BLOCKERS[@]}" -eq 1 ] && [ "${BLOCKERS[0]}" = "failing required checks: $CHECKS_FAILED_NAMES" ]; then
       TR_FAIL_NAMES=$(printf '%s\n' "$CHECKS_FAILED_NAMES" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sed '/^$/d')
-      TR_ACTIVE=$(test_rerun_active_names "$K" "$CUR_HEAD" "$TR_FAIL_NAMES" "$(ci_total_wait_minutes)" 2>/dev/null) || TR_ACTIVE=""
-      TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$TR_FAIL_NAMES" 2>/dev/null) || TR_PRESENT=""
-      if [ -n "$TR_ACTIVE" ]; then
-        TR_NAMES=$(printf '%s\n' "$TR_ACTIVE" | tr '\n' ',' | sed 's/,$//')
-        echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
-        [ "$DRY" = 1 ] || log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
-        unlock_claim; continue
+      TR_ELIGIBLE=0
+      if [ "${FORGE:-github}" = github ]; then
+        TR_ELIGIBLE=1
+        while IFS= read -r TR_CHK; do
+          [ -n "$TR_CHK" ] || continue
+          is_test_check "$TR_CHK" || { TR_ELIGIBLE=0; break; }
+        done <<< "$TR_FAIL_NAMES"
       fi
-      if [ -z "$TR_PRESENT" ]; then
-        if [ "$DRY" = 1 ]; then
-          echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
+      if [ "$TR_ELIGIBLE" = 1 ]; then
+        TR_ACTIVE=$(test_rerun_active_names "$K" "$CUR_HEAD" "$TR_FAIL_NAMES" "$(ci_total_wait_minutes)" 2>/dev/null) || TR_ACTIVE=""
+        TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$TR_FAIL_NAMES" 2>/dev/null) || TR_PRESENT=""
+        if [ -n "$TR_ACTIVE" ]; then
+          TR_NAMES=$(printf '%s\n' "$TR_ACTIVE" | tr '\n' ',' | sed 's/,$//')
+          echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+          [ "$DRY" = 1 ] || log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
           unlock_claim; continue
         fi
-        TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" ci "$TR_FAIL_NAMES" "$PR" 2>/dev/null) || TR_OFFER="none"
-        case "$TR_OFFER" in
-          requested|wait)
-            TR_NAMES=$(printf '%s\n' "$TR_FAIL_NAMES" | tr '\n' ',' | sed 's/,$//')
-            echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
-            log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
-            unlock_claim; continue;;
-        esac
+        if [ -z "$TR_PRESENT" ]; then
+          if [ "$DRY" = 1 ]; then
+            echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
+            unlock_claim; continue
+          fi
+          TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" ci "$TR_FAIL_NAMES" "$PR" 2>/dev/null) || TR_OFFER="none"
+          case "$TR_OFFER" in
+            requested|wait)
+              TR_NAMES=$(printf '%s\n' "$TR_FAIL_NAMES" | tr '\n' ',' | sed 's/,$//')
+              echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+              log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
+              unlock_claim; continue;;
+          esac
+        fi
       fi
     fi
   fi

@@ -175,10 +175,12 @@ forge_github_run_state() { # REPO RUN_ID -> cancelled|completed|live
 forge_github_commit_runs() { # REPO SHA -> [{id,name,attempt,status,conclusion,headSha,createdAt}]
   local out rc
   out=$(gh api "repos/$1/actions/runs?head_sha=$2&per_page=100" --paginate --jq \
-    '.workflow_runs[] | {id, name, attempt, status, conclusion, headSha: .head_sha, createdAt: .created_at}')
+    '.workflow_runs[] | {id, name, attempt: .run_attempt, status, conclusion, headSha: .head_sha, createdAt: .created_at}')
   rc=$?
   [ $rc -eq 0 ] || return $rc
-  printf '%s\n' "$out" | jq -s 'if type == "array" then . else error("unreadable") end' || return 1
+  printf '%s\n' "$out" | jq -s '
+    if type == "array" and all(.[]; type == "object" and ((.attempt | type) == "number") and .attempt > 0) then .
+    else error("unreadable") end' || return 1
 }
 
 forge_github_run_detail() { # REPO RUN_ID -> {id,name,attempt,status,conclusion,headSha,createdAt}
@@ -186,8 +188,9 @@ forge_github_run_detail() { # REPO RUN_ID -> {id,name,attempt,status,conclusion,
   raw=$(gh api "repos/$1/actions/runs/$2"); rc=$?
   [ $rc -eq 0 ] || return $rc
   out=$(printf '%s' "$raw" | jq -c '
-    if type != "object" or (.id // null) == null then error("unreadable") else
-      {id, name, attempt, status, conclusion, headSha: .head_sha, createdAt: .created_at} end') || return 1
+    if type != "object" or (.id // null) == null then error("unreadable")
+    elif ((.run_attempt | type) != "number") or (.run_attempt <= 0) then error("unreadable")
+    else {id, name, attempt: .run_attempt, status, conclusion, headSha: .head_sha, createdAt: .created_at} end') || return 1
   printf '%s\n' "$out"
 }
 

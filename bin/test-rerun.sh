@@ -102,6 +102,11 @@ _tr_parse_log() {
 _tr_run_failed_jobs() { # REPO RUN_ID ALLOW_CANCELLED
   local repo=$1 run_id=$2 allow=${3:-0} jobs
   jobs=$(cr_run_jobs "$repo" "$run_id" 2>/dev/null) || return 1
+  # Any job cancelled by someone else means the run is not eligible: the always() report job can still end as a
+  # failure, which would otherwise hide the cancelled suites. Only our own recorded stop cancels jobs.
+  if [ "$allow" != 1 ] && printf '%s' "$jobs" | jq -e 'any(.[]; .conclusion == "cancelled")' >/dev/null 2>&1; then
+    return 1
+  fi
   printf '%s' "$jobs" | jq -c --argjson allow "$allow" '
     [ .[] | select(
         (.conclusion == "failure" or .conclusion == "timed_out"
@@ -180,10 +185,11 @@ _tr_set_result() { # KEYS SHA CHECK ENTRY RESULT
   return $rc
 }
 
-# _tr_log_request KEYS SHA RUN_ID CHECKS: one factory log line when a rerun is requested.
-_tr_log_request() { # KEYS SHA RUN_ID CHECKS
-  local keys=$1 sha=$2 run_id=$3 checks=$4 text extra issues
-  text="test rerun requested: $checks on ${sha:0:12}: run $run_id"
+# _tr_log_request KEYS SHA RUN_ID CHECKS_JSON: one factory log line when a rerun is requested.
+_tr_log_request() { # KEYS SHA RUN_ID CHECKS_JSON
+  local keys=$1 sha=$2 run_id=$3 checks=$4 text extra issues check_text
+  check_text=$(printf '%s' "$checks" | jq -r 'if type == "array" then join(", ") else tostring end' 2>/dev/null) || check_text="$checks"
+  text="test rerun requested: $check_text on ${sha:0:12}: run $run_id"
   if [ "${TR_BATCH:-0}" = 1 ]; then
     issues=$(printf '%s\n' $keys | jq -R -s -c 'split("\n") | map(select(length>0))') || issues='[]'
     extra=$(jq -cn --arg sha "$sha" --argjson r "$run_id" --argjson prs "$(_tr_prs_json)" --argjson is "$issues" \
@@ -229,7 +235,7 @@ test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
     jobs=$(_tr_collect_jobs "$repo" "$run_id" "$allow") || jobs=$(printf '%s' "$entry" | jq -c '.jobs // []')
     newentry=$(printf '%s' "$entry" | jq -c --argjson j "$jobs" '.jobs=$j | .phase="requested"')
     _tr_set_entry "$key" "$sha" "$chk" "$newentry" || true
-    _tr_log_request "$keys" "$sha" "$run_id" "$chk"
+    _tr_log_request "$keys" "$sha" "$run_id" "$(jq -cn --arg c "$chk" '[$c]')"
     cr_rerun_failed "$repo" "$run_id" >/dev/null 2>&1; post_rc=$?
     if [ $post_rc -ne 0 ]; then
       detail=$(cr_run_detail "$repo" "$run_id" 2>/dev/null) || detail=""
@@ -255,6 +261,25 @@ test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
     printf 'readerr\n%s\n' "$entry"; return 0
   fi
   if ! [[ "$b" =~ ^[0-9]+$ ]] || [ "$b" -le "${attempt:-0}" ]; then
+    # A lost request (the process died before the POST, or only some writes succeeded) stays requested with an attempt
+    # that never goes up. Once the run is completed and the entry is older than 5 minutes, save fail and follow today's
+    # path. The POST is never sent a second time.
+    if [ "$status" = completed ]; then
+      local at ep now
+      at=$(printf '%s' "$entry" | jq -r '.at // empty' 2>/dev/null) || at=""
+      if [ -n "$at" ]; then
+        ep=$(iso_to_epoch "$at" 2>/dev/null) || ep=""
+        if [[ "$ep" =~ ^[0-9]+$ ]]; then
+          now=$(now_epoch)
+          if [ $(( now - ep )) -gt 300 ]; then
+            newentry=$(printf '%s' "$entry" | jq -c '.result="fail"')
+            _tr_set_result "$key" "$sha" "$chk" "$newentry" fail >/dev/null 2>&1 || true
+            log "$key" merge "test rerun request lost: $chk on ${sha:0:12}: run $run_id did not start a new attempt" '{"event":"test_rerun_fail"}'
+            printf 'failed\n%s\n' "$newentry"; return 0
+          fi
+        fi
+      fi
+    fi
     # The POST was accepted (a failed POST already followed today's path when it was sent); GitHub may report the
     # old attempt for a moment, so the rerun is still in flight and the POST is never sent again.
     printf 'inflight\n%s\n' "$entry"; return 0
@@ -328,8 +353,34 @@ _tr_find_run_for_check() { # RUNS_JSON REPO CHECK
   return 1
 }
 
-# _tr_names_list FAILING_NAMES: prints one name per line.
+# _tr_name_lines NAMES: prints one name per line.
 _tr_name_lines() { printf '%s\n' "$1" | sed '/^[[:space:]]*$/d'; }
+
+# apply_test_rerun_poll LINES POLL: adjust per-name check lines for the rerun entries reported by test_rerun_poll.
+# In-flight or unreadable entries and a pass whose check row has not caught up yet (stale fail or vanished row)
+# count as pending, so that side can never be accepted as passed until the fresh row does. Names are compared exactly.
+apply_test_rerun_poll() { # LINES POLL
+  local lines=$1 poll=$2 state chk cur newlines="$1" nl=$'\n' newstate found
+  while IFS=$'\t' read -r state chk; do
+    [ -n "$chk" ] || continue
+    case "$state" in
+      inflight|readerr) newstate=pending;;
+      passed)
+        cur=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" '$2==n{print $1; exit}')
+        [ "$cur" = pass ] && continue
+        newstate=pending;;
+      failed) newstate=fail;;
+      *) continue;;
+    esac
+    found=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" '$2==n{print "yes"; exit}')
+    if [ "$found" = yes ]; then
+      newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" -v st="$newstate" 'BEGIN{OFS="\t"} $2==n{$1=st} {print}')
+    else
+      newlines="${newlines:+$newlines$nl}${newstate}"$'\t'"${chk}"
+    fi
+  done <<< "$poll"
+  printf '%s\n' "$newlines"
+}
 
 # test_rerun_offer KEYS REPO SHA SIDE FAILING_NAMES HEAD_PR [CTX]
 # Offers to request the one rerun for the failed required checks. Prints one token line: requested | wait | none.
@@ -355,20 +406,42 @@ test_rerun_offer() { # KEYS REPO SHA SIDE FAILING_NAMES HEAD_PR [CTX]
   done <<< "$(_tr_name_lines "$names")"
   [ -n "$nlist" ] || { printf 'none\n'; return 0; }
 
-  # Existing entries: unfinished means wait, failed means today's path, pass means wait for the fresh row.
-  local existing action
+  # Existing entries: unfinished means wait, failed means today's path, and a saved pass means wait only while its
+  # own run still reads completed and successful and the failing row or status still belongs to that run.
+  local existing action own_rid own_detail own_url own_status_rid own_runs own_newest existing_wait=0
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     existing=$(printf '%s' "$st" | jq -c --arg s "$sha" --arg c "$name" '.[$s][$c] // empty' 2>/dev/null)
     if [ -n "$existing" ]; then
       action=$(printf '%s' "$existing" | jq -r '
         if (.result // null) == null then "wait"
-        elif .result == "pass" then "wait"
+        elif .result == "pass" then "pass"
         else "none" end')
-      printf '%s\n' "$action"
-      return 0
+      case "$action" in
+        wait) existing_wait=1;;
+        pass)
+          own_rid=$(printf '%s' "$existing" | jq -r '.runId // 0')
+          [[ "$own_rid" =~ ^[0-9]+$ ]] && [ "$own_rid" -gt 0 ] || { printf 'none\n'; return 0; }
+          own_detail=$(cr_run_detail "$repo" "$own_rid" 2>/dev/null) || { printf 'none\n'; return 0; }
+          if ! printf '%s' "$own_detail" | jq -e --arg s "$sha" \
+            '(.status // "") == "completed" and (.conclusion // "") == "success" and (.headSha // "") == $s' >/dev/null 2>&1; then
+            printf 'none\n'; return 0
+          fi
+          if [ "$side" = pm ]; then
+            own_url=$(cr_commit_status_url "$repo" "$sha" "$ctx" 2>/dev/null) || { printf 'none\n'; return 0; }
+            own_status_rid=$(pre_merge_run_id "$own_url" 2>/dev/null) || own_status_rid=""
+            [ "$own_status_rid" = "$own_rid" ] || { printf 'none\n'; return 0; }
+          else
+            own_runs=$(_tr_runs_for_sha "$repo" "$sha") || { printf 'none\n'; return 0; }
+            own_newest=$(_tr_find_run_for_check "$own_runs" "$repo" "$name") || { printf 'none\n'; return 0; }
+            [ "$own_newest" = "$own_rid" ] || { printf 'none\n'; return 0; }
+          fi
+          existing_wait=1;;
+        *) printf 'none\n'; return 0;;
+      esac
     fi
   done <<< "$nlist"
+  if [ "$existing_wait" = 1 ]; then printf 'wait\n'; return 0; fi
 
   # Find the runs to rerun: one per run id, with the check names mapped to it.
   local run_ids="" rid runs="" url
@@ -426,8 +499,10 @@ $rid
     fi
     [ -n "$cnames" ] || { printf 'none\n'; return 0; }
     jobs=$(_tr_collect_jobs "$repo" "$rid" 0) || jobs='[]'
+    local cnames_json
+    cnames_json=$(printf '%s\n' "$cnames" | jq -R -s -c 'split("\n") | map(select(length>0))') || cnames_json='[]'
     plan="${plan}${plan:+
-}${rid}"$'\x1f'"${attempt}"$'\x1f'"${cnames//$'\n'/,}"$'\x1f'"${jobs}"
+}${rid}"$'\x1f'"${attempt}"$'\x1f'"${cnames_json}"$'\x1f'"${jobs}"
   done <<< "$run_ids"
   if [ "$any_wait" = 1 ]; then printf 'wait\n'; return 0; fi
   if [ -z "$plan" ]; then printf 'none\n'; return 0; fi
@@ -440,33 +515,48 @@ $rid
   fi
 
   # Batch pre-check: if any member already has an entry for any check, do not rerun.
-  local k chk
+  local k chk chk_text
   if [ "${TR_BATCH:-0}" = 1 ]; then
     for k in $keys; do
       st=$(_tr_state_json "$k") || { printf 'none\n'; return 0; }
-      for chk in $(printf '%s' "$nlist" | tr '\n' ' '); do
+      while IFS= read -r chk; do
+        [ -n "$chk" ] || continue
         if printf '%s' "$st" | jq -e --arg s "$sha" --arg c "$chk" '.[$s][$c] != null' >/dev/null 2>&1; then
           printf 'none\n'; return 0
         fi
-      done
+      done <<< "$nlist"
     done
   fi
 
   # Record every entry on every key before any POST.
-  local at now rid attempt2 cnames2 jobs2 e entry_json
+  local at now rid attempt2 cnames2 jobs2 e entry_json written="" wk wc
   now=$(_tr_now)
   local to_post=""
   while IFS=$'\x1f' read -r rid attempt2 cnames2 jobs2; do
     [ -n "$rid" ] || continue
     e=0
-    for chk in $(printf '%s' "$cnames2" | tr ',' ' '); do
+    while IFS= read -r chk; do
+      [ -n "$chk" ] || continue
       entry_json=$(jq -cn --argjson r "$rid" --argjson a "$attempt2" --arg at "$now" --argjson j "$jobs2" \
         '{runId:$r, attempt:$a, phase:"requested", at:$at, jobs:$j, result:null}')
       for k in $keys; do
-        _tr_add_entry_new "$k" "$sha" "$chk" "$entry_json" || e=1
+        if _tr_add_entry_new "$k" "$sha" "$chk" "$entry_json"; then
+          written="${written}${written:+
+}${k}"$'\t'"${chk}"
+        else
+          e=1
+        fi
       done
-    done
+    done < <(printf '%s' "$cnames2" | jq -r '.[]' 2>/dev/null)
     if [ "$e" = 1 ]; then
+      # A partial write: mark every entry already written as fail, best effort, and send no POST at all.
+      while IFS=$'\t' read -r wk wc; do
+        [ -n "$wk" ] && [ -n "$wc" ] || continue
+        entry_json=$(_tr_get_entry "$wk" "$sha" "$wc") || entry_json=""
+        [ -n "$entry_json" ] || continue
+        newentry=$(printf '%s' "$entry_json" | jq -c '.result="fail"') || continue
+        _tr_set_entry "$wk" "$sha" "$wc" "$newentry" >/dev/null 2>&1 || true
+      done <<< "$written"
       printf 'none\n'; return 0
     fi
     to_post="${to_post}${to_post:+
@@ -483,13 +573,15 @@ $rid
       r2=""
       [ -n "$detail2" ] && r2=$(printf '%s' "$detail2" | jq -r '.attempt // 0' 2>/dev/null)
       if ! [[ "$r2" =~ ^[0-9]+$ ]] || [ "$r2" -le "${attempt2:-0}" ]; then
-        for chk in $(printf '%s' "$cnames2" | tr ',' ' '); do
+        while IFS= read -r chk; do
+          [ -n "$chk" ] || continue
           entry_json=$(_tr_get_entry "$first" "$sha" "$chk") || entry_json=""
           [ -n "$entry_json" ] || continue
           newentry=$(printf '%s' "$entry_json" | jq -c '.result="fail"') || continue
           _tr_set_entry "$keys" "$sha" "$chk" "$newentry" >/dev/null 2>&1 || true
-        done
-        log "$first" merge "test rerun request failed: $cnames2 on ${sha:0:12}: run $rid" '{"event":"test_rerun_request_failed"}'
+        done < <(printf '%s' "$cnames2" | jq -r '.[]' 2>/dev/null)
+        chk_text=$(printf '%s' "$cnames2" | jq -r 'join(", ")' 2>/dev/null) || chk_text="$cnames2"
+        log "$first" merge "test rerun request failed: $chk_text on ${sha:0:12}: run $rid" '{"event":"test_rerun_request_failed"}'
         continue
       fi
     fi
@@ -607,7 +699,10 @@ test_rerun_stop_check() { # KEYS REPO SHA SIDE CHECKS_LINES [CTX]
   jobs=$(cr_run_jobs "$repo" "$common" 2>/dev/null) || { printf 'none\n'; return 0; }
   while IFS=$'\t' read -r jn jst; do
     [ -n "$jn" ] || continue
-    case "$jst" in success|skipped|neutral) ;; *) is_test_check "$jn" || { printf 'none\n'; return 0; };; esac
+    case "$jst" in
+      success|skipped|neutral) ;;
+      cancelled) printf 'none\n'; return 0;;
+      *) is_test_check "$jn" || { printf 'none\n'; return 0; };; esac
   done < <(printf '%s' "$jobs" | jq -r '.[] | [.name, (.conclusion // "")] | @tsv')
   # Record stopping entries for every unfinished check before the caller cancels the run.
   local at now entry_json e=0 chk
@@ -638,7 +733,8 @@ test_rerun_resume() { # KEY REPO SHA CTX PR
   entry=$(_tr_get_entry "$key" "$sha" "$ctx" 2>/dev/null) || entry=""
   if [ -n "$entry" ]; then
     case "$(printf '%s' "$entry" | jq -r 'if (.result // null) == null then "open" elif .result == "pass" then "pass" else "done" end')" in
-      open|pass) return 0;;
+      open) return 0;;
+      pass) : ;;
       *) return 1;;
     esac
   fi

@@ -176,40 +176,6 @@ check_gate_head() { # CONTEXT MAC_DONE HEAD
   fi
   return 0
 }
-# apply_test_rerun_poll LINES POLL: adjust per-name check lines for the rerun entries reported by test_rerun_poll.
-# In-flight or unreadable entries and a pass whose check row has not caught up yet (stale fail or vanished row)
-# count as pending, so that side can never be accepted as passed until the fresh row does.
-apply_test_rerun_poll() { # LINES POLL
-  local poll=$2 state chk cur newlines="$1"
-  while IFS=$'\t' read -r state chk; do
-    [ -n "$chk" ] || continue
-    case "$state" in
-      inflight|readerr)
-        if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
-          newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="pending"} {print}')
-        else
-          newlines="${newlines:+$newlines$'\n'}pending"$'\t'"$chk"
-        fi;;
-      passed)
-        cur=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" '$2==n{print $1; exit}')
-        if [ "$cur" != pass ]; then
-          if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
-            newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="pending"} {print}')
-          else
-            newlines="${newlines:+$newlines$'\n'}pending"$'\t'"$chk"
-          fi
-        fi;;
-      failed)
-        if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
-          newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="fail"} {print}')
-        else
-          newlines="${newlines:+$newlines$'\n'}fail"$'\t'"$chk"
-        fi;;
-    esac
-  done <<< "$poll"
-  printf '%s\n' "$newlines"
-}
-
 wait_gates() { # [CONTEXT]
   local ctx=${1:-} gated=0
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
@@ -217,7 +183,7 @@ wait_gates() { # [CONTEXT]
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
   local label st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
   local tr_poll="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
-  local st_eff="" nh=""
+  local st_eff="" nh="" pm_offer_inflight=0
   WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
   # shellcheck disable=SC2034 # read by bin/test-rerun.sh
   TR_PRS_JSON="[$PR]"
@@ -335,6 +301,7 @@ wait_gates() { # [CONTEXT]
     fi
     if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
       pm_round=$((pm_round+1))
+      pm_offer_inflight=0
       pm_poll=""
       if [ -n "$head" ]; then pm_poll=$(test_rerun_poll "$K" "$R" "$head" pm 2>/dev/null) || pm_poll=""; fi
       pm_state=$(printf '%s\n' "$pm_poll" | awk -F'\t' -v c="$ctx" '$2==c{print $1; exit}')
@@ -360,7 +327,7 @@ wait_gates() { # [CONTEXT]
             *)
               offer=$(test_rerun_offer "$K" "$R" "$head" pm "" "$PR" "$ctx" 2>/dev/null) || offer="none"
               case "$offer" in
-                requested|wait) st_eff=pending; PM_STARTED=1; pending_streak=0;;
+                requested|wait) st_eff=pending; PM_STARTED=1; pending_streak=0; pm_offer_inflight=1;;
                 *) st_eff=fail;;
               esac;;
           esac;;
@@ -389,7 +356,7 @@ wait_gates() { # [CONTEXT]
             fi
           fi
           # A test rerun in flight never fires the half-wait label restart.
-          if [ -z "$pm_state" ]; then
+          if [ -z "$pm_state" ] && [ "$pm_offer_inflight" = 0 ]; then
             pending_streak=$((pending_streak + 1))
             if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
               restarts=$((restarts + 1)); pending_streak=0

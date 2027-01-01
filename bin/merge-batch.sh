@@ -815,37 +815,6 @@ batch_kept_keys() {
   done
   printf '%s' "$list"
 }
-apply_batch_poll() { # LINES POLL
-  local lines=$1 poll=$2 state chk cur newlines="$1"
-  while IFS=$'\t' read -r state chk; do
-    [ -n "$chk" ] || continue
-    case "$state" in
-      inflight|readerr)
-        if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
-          newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="pending"} {print}')
-        else
-          newlines="${newlines:+$newlines$'\n'}pending"$'\t'"$chk"
-        fi;;
-      passed)
-        cur=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" '$2==n{print $1; exit}')
-        if [ "$cur" != pass ]; then
-          if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
-            newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="pending"} {print}')
-          else
-            newlines="${newlines:+$newlines$'\n'}pending"$'\t'"$chk"
-          fi
-        fi;;
-      failed)
-        if printf '%s\n' "$newlines" | grep -q $'\t'"$chk"$'$'; then
-          newlines=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" 'BEGIN{OFS="\t"} $2==n{$1="fail"} {print}')
-        else
-          newlines="${newlines:+$newlines$'\n'}fail"$'\t'"$chk"
-        fi;;
-    esac
-  done <<< "$poll"
-  printf '%s\n' "$newlines"
-}
-
 wait_batch_gates() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
   local s="" rc out lasterr="" ci_done=0 last_read_ok=0 active_reset_head=""
@@ -894,7 +863,7 @@ wait_batch_gates() {
       if [ "$rc" -eq 0 ]; then
         last_read_ok=1
         s=$(printf '%s' "$out" | checks_by_name)
-        if [ -n "$tr_poll" ]; then s=$(apply_batch_poll "$s" "$tr_poll"); fi
+        if [ -n "$tr_poll" ]; then s=$(apply_test_rerun_poll "$s" "$tr_poll"); fi
         if [ -n "$tr_poll" ] && printf '%s\n' "$tr_poll" | grep -q $'^readerr\t'; then
           lasterr="could not read the test rerun run"
         fi
