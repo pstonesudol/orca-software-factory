@@ -2483,19 +2483,24 @@ plan_dev_started() { # STATE_FILE
            or (.stage // "") == "awaiting-approval"))
   ' "$f" >/dev/null 2>&1
 }
+# plan_hold_comment_once KEY BODY_FILE BODY: post the hold comment when a complete read shows it
+# absent, so a retry after a lost response never posts it twice.
+plan_hold_comment_once() { # KEY BODY_FILE BODY
+  local key=$1 body_file=$2 body=$3 found
+  found=$(issue_comment_present "$key" "$body") || { echo "$key: cannot read complete ticket comments for the plan hold" >&2; return 1; }
+  [ "$found" != true ] || return 0
+  orca linear comment add "$key" --body-file "$body_file" >/dev/null
+}
 # plan_hold KEY BODY_FILE REASON: post the hold comment once, add needs-human, set the ticket to
 # $RESET_STATE, release the claim as released with REASON and log one line. Returns 1 before the
-# release when the comment or the label fails, so a later sweep retries.
+# release when the comment, the label or the state reset fails, so a later sweep retries.
 plan_hold() { # KEY BODY_FILE REASON
-  local key=$1 body_file=$2 reason=$3 body found
+  local key=$1 body_file=$2 reason=$3 body
   [ -f "$body_file" ] && [ -r "$body_file" ] || { echo "$key: plan hold body file unreadable: $body_file" >&2; return 1; }
   body=$(cat "$body_file" 2>/dev/null) || { echo "$key: cannot read plan hold body file: $body_file" >&2; return 1; }
-  found=$(issue_comment_present "$key" "$body") || { echo "$key: cannot read complete ticket comments for the plan hold" >&2; return 1; }
-  if [ "$found" != true ]; then
-    retry orca linear comment add "$key" --body-file "$body_file" >/dev/null || { log "$key" plan-size "plan hold comment failed"; echo "$key: plan hold comment failed" >&2; return 1; }
-  fi
+  retry plan_hold_comment_once "$key" "$body_file" "$body" || { log "$key" plan-size "plan hold comment failed"; echo "$key: plan hold comment failed" >&2; return 1; }
   retry orca linear label add "$key" --label needs-human >/dev/null || { log "$key" plan-size "plan hold needs-human label failed"; echo "$key: plan hold needs-human label failed" >&2; return 1; }
-  retry orca linear status set "$key" --to "$RESET_STATE" >/dev/null 2>&1 || true
+  retry orca linear status set "$key" --to "$RESET_STATE" >/dev/null 2>&1 || { log "$key" plan-size "plan hold state reset failed"; echo "$key: plan hold state reset failed" >&2; return 1; }
   "$SF/bin/claimctl.sh" release "$key" released "$reason" || { echo "$key: plan hold claim release failed" >&2; return 1; }
   log "$key" plan-size "held with needs-human: $reason"
   return 0

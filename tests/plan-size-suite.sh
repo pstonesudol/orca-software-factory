@@ -71,6 +71,7 @@ case "$1 $2" in
       k=$4; flag=$5; val=$6
       if [ "$flag" = --body-file ]; then body=$(cat "$val"); else body=$val; fi
       jq --arg b "$body" '.nextId = ((.nextId // 1) + 1) | .comments += [{id:(.nextId-1), body:$b, bodyTruncated:false, createdAt:"2026-01-01T00:00:00Z"}]' "$T/ticket-$k.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-$k.json"
+      if [ "${LOST_COMMENT_RESPONSE:-0}" = 1 ]; then echo "stub: comment add wrote the comment then lost its response" >&2; exit 1; fi
       exit 0
     fi
     exit 1;;
@@ -276,6 +277,21 @@ ok "first failure posts no ticket comment and adds no needs-human" "jq -e '(.com
 rc=0; "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/sb2.out" 2>&1 || rc=$?
 ok "second failure holds with needs-human and starts no worker" "[ $rc = 10 ] && [ \$(worker_count) = 0 ] && grep -q '^linear label add ENG-1 --label needs-human' '$CALL_LOG' && grep -q 'held with needs-human' '$T/sb2.out'"
 ok "the hold sets Todo, releases the claim as released, and posts one comment" "jq -e '.state==\"Todo\" and (.labels|index(\"needs-human\"))!=null' '$T/ticket-ENG-1.json' >/dev/null && jq -e '.stage==\"released\" and ((.factoryReleaseReason // \"\")|contains(\"plan Size section failed again\"))' '$(claim_file ENG-1)' >/dev/null && jq -e '(.comments|length)==1' '$T/ticket-ENG-1.json' >/dev/null"
+
+echo "--- plan hold retries the comment safely and fails on a state reset"
+reset_policy
+setup_key ENG-1
+write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: one change\n'
+rc=0; "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/lost-first.out" 2>&1 || rc=$?
+rc=0; LOST_COMMENT_RESPONSE=1 "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/lost-second.out" 2>&1 || rc=$?
+ok "a lost hold comment response posts the comment once and releases the claim" "[ $rc = 10 ] && grep -q 'held with needs-human' '$T/lost-second.out' && jq -e '.stage==\"released\"' '$(claim_file ENG-1)' >/dev/null && jq -e '(.comments|length)==1 and .state==\"Todo\" and (.labels|index(\"needs-human\"))!=null' '$T/ticket-ENG-1.json' >/dev/null"
+setup_key ENG-1
+write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: one change\n'
+rc=0; "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/reset-first.out" 2>&1 || rc=$?
+rc=0; FAIL_STATUS=1 "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/reset-fail.out" 2>&1 || rc=$?
+ok "a failed state reset in plan hold exits 1 without releasing the claim" "[ $rc = 1 ] && grep -q 'plan hold state reset failed' '$T/reset-fail.out' && jq -e '.stage==\"architect\" and (has(\"releasedAt\")|not)' '$(claim_file ENG-1)' >/dev/null && jq -e '.state==\"In Progress\" and (.labels|index(\"needs-human\"))!=null and (.comments|length)==1' '$T/ticket-ENG-1.json' >/dev/null"
+rc=0; "$SF/bin/run.sh" ENG-1 dev stub/a > "$T/reset-rerun.out" 2>&1 || rc=$?
+ok "rerun after the failed state reset posts no second comment and completes the hold" "[ $rc = 10 ] && grep -q 'held with needs-human' '$T/reset-rerun.out' && jq -e '.stage==\"released\"' '$(claim_file ENG-1)' >/dev/null && jq -e '.state==\"Todo\" and (.comments|length)==1 and (.labels|index(\"needs-human\"))!=null' '$T/ticket-ENG-1.json' >/dev/null"
 
 echo "--- a spec-validator send-back counts as the first failure"
 reset_policy
