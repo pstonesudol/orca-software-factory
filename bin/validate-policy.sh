@@ -196,6 +196,7 @@ done < <(jq -r '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
 chk FAIL "heldAnswers, when present, is an object" '(has("heldAnswers")|not) or (.heldAnswers|type=="object")'
 chk FAIL "heldAnswers.ownerOnlyTopics, when present, is a non-empty list of plain lowercase words" '(has("heldAnswers")|not) or ((.heldAnswers|type)=="object" and ((.heldAnswers|has("ownerOnlyTopics")|not) or (.heldAnswers.ownerOnlyTopics|type=="array" and length>0 and all(.[]; type=="string" and test("^[a-z][a-z-]*$")))))'
 chk FAIL "scoring.enabled, when present, is true or false" '(.scoring // {}) | (has("enabled")|not) or (.enabled|type=="boolean")'
+chk FAIL "scoring.combineSessions, when present, is true or false" '(.scoring // {}) | (has("combineSessions")|not) or (.combineSessions|type=="boolean")'
 chk FAIL "scoring.repositories, when present, is a list of known repository names" '. as $root | ((.scoring // {}).repositories // []) as $rs | ($rs|type=="array") and ($rs|all(.[]; . as $name | (type=="string") and ($root.repositories|has($name))))'
 chk FAIL "scoring.judgeModels, when present, is a non-empty list of real model ids" '(.scoring|type)!="object" or ((.scoring|has("judgeModels")|not) or (.scoring.judgeModels|'"$STRS"'))'
 chk WARN "every scoring.judgeFor value is listed in scoring.judgeModels when judgeModels is present" '(.scoring|type)!="object" or ((.scoring|has("judgeModels")|not) or (((.scoring.judgeModels|type)=="array") and ((([(.scoring.judgeFor // {})[]] - .scoring.judgeModels) | length) == 0)))'

@@ -252,6 +252,7 @@ Set a role back to `1h` or remove it to switch it back.
 | Key | Type | Default | What it does | Read by | Validated |
 | --- | --- | --- | --- | --- | --- |
 | `scoring.enabled` | boolean | `false` | Turns on the advisory background scorer after a merge for listed repositories, off by default. | `bin/finish.sh`, `setup/validate-policy.sh` | yes |
+| `scoring.combineSessions` | boolean | `false` | Sends `scope-adherence` and `test-and-migration-quality` to one judge session with one copy of the evidence when `true`; absent or any value other than JSON `true` means separate sessions. | `bin/score-pr.sh`, `setup/validate-policy.sh` | yes |
 | `scoring.repositories` | list of strings | `[]` | The repository names whose merges trigger the background scorer; each must match a key under `repositories`. | `bin/finish.sh`, `setup/validate-policy.sh` | yes |
 | `scoring.note` | string | no script fallback; the example ships `Example description` | A free note in the example describing how scoring families and `judgeFor` work. No script reads this. | No script reads this. | no |
 | `scoring.families.<family>` | list of strings | built-in default families when `families` and `judgeFor` are both empty; the example ships a placeholder map | Maps a model family name to substrings of model ids used by `bin/score-pr.sh`; a model belongs to the one family whose substring it contains. | `bin/score-pr.sh` | no |
