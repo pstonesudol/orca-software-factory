@@ -309,6 +309,7 @@ ok "macOS suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" 
 ok "macOS suites job checks out the pull request head sha or the push sha explicitly" 'grep -Fq "ref: \${{ github.event.pull_request.head.sha || github.sha }}" "$T/mac-suites.yml"'
 ok "macOS suites job passes the shard through env SHARD, not run interpolation" 'grep -Fq "SHARD: \${{ matrix.shard }}" "$T/mac-suites.yml" && ! grep -Eq "^ *(run:|- run:).*matrix\.shard" "$T/mac-suites.yml"'
 ok "macOS suites job runs run-suites.sh with four shards, two jobs and the macOS weights" 'grep -Fq "scripts/run-suites.sh --shards 4" "$T/mac-suites.yml" && grep -Fq -- "--jobs 2" "$T/mac-suites.yml" && grep -Fq -- "--weights tests/suite-weights-macos.tsv" "$T/mac-suites.yml"'
+ok "macOS suites job passes a 2100 second suite timeout to run-suites.sh" 'grep -Eq "^[[:space:]]*bash scripts/run-suites\.sh --shards 4 --jobs 2 --timeout 2100([[:space:]]|$)" "$T/mac-suites.yml"'
 ok "ci-macos.yml declares no workflow_dispatch" '! grep -Eq "workflow_dispatch" "$mac"'
 mac_syntax_line="$(grep -n -E "^      - name: Syntax check every script$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
 mac_shard_line="$(grep -n -E "^      - name: Test suites shard$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
