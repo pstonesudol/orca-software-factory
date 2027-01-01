@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2034
+# shellcheck disable=SC2034,SC2154
 # tests/cleanup-workspaces-suite.sh [REPO_DIR]
 # Workspace decisions, pending, two projects and the dash check.
 # Stubbed suite for bin/cleanup.sh; uses the shared stubs and fixture in tests/cleanup-lib.sh.

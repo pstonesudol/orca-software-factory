@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2034
+# shellcheck disable=SC2034,SC2154
 # tests/remediate-holds-suite.sh [REPO_DIR]
 # Factory labels, owner holds and hand-back.
 # Stubbed suite for bin/remediate.sh; uses the shared stubs and fixture in tests/remediate-lib.sh.

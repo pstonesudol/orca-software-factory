@@ -7,7 +7,6 @@
 # Bash 3.2 safe (macOS /bin/bash).
 set -u
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
 WRAPPER="${1:-}"
 [ -n "$WRAPPER" ] || { echo "run-parts: usage: run-parts.sh WRAPPER [REPO_DIR]" >&2; exit 2; }
 shift

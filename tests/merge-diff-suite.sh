@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2034
+# shellcheck disable=SC2034,SC2154
 # tests/merge-diff-suite.sh [REPO_DIR]
 # Diff unit tests and the clean base merge end to end cases.
 # Stubbed suite for bin/merge.sh; uses the shared stubs and fixture in tests/merge-lib.sh.
