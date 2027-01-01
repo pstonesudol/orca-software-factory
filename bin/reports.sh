@@ -445,6 +445,10 @@ if [ "$SLOW_MS" -gt 0 ]; then
                ($hist.repositories[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository}),
                ($sr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository})
              ] | sort_by([.repository, (.project // "")]) | unique_by(.repository)) as $repos
+          | ([ $repos[] | (.project, .repository) ]
+             + [ $hr_index | to_entries[] | .value | (.project, .repository) ]
+             | map(select(type == "string")) | unique) as $hist_names
+          | (reduce $hist_names[] as $n ({}; .[$n] = ($n | clean_name($home)))) as $clean_names
           | {
               factory:[ $days_list[] as $day | factory_entry($hf_index; $day) ],
               repositories:[
@@ -453,14 +457,14 @@ if [ "$SLOW_MS" -gt 0 ]; then
                 | ($hr_index[$day][$repo.repository] // null) as $e
                 | if $e != null and ($e|type) == "object" then
                     {day:$day,
-                     project:(($e.project // $repo.project // null) | clean_name($home)),
-                     repository:(($e.repository // $repo.repository) | clean_name($home)),
+                     project:(($e.project // $repo.project // null) | if type == "string" then $clean_names[.] else null end),
+                     repository:(($e.repository // $repo.repository) | if type == "string" then $clean_names[.] else null end),
                      missing:false,
                      mergeTimes:($e.mergeTimes // $e.data // null)}
                   else
                     {day:$day,
-                     project:($repo.project | clean_name($home)),
-                     repository:($repo.repository | clean_name($home)),
+                     project:($repo.project | if type == "string" then $clean_names[.] else null end),
+                     repository:($repo.repository | if type == "string" then $clean_names[.] else null end),
                      missing:true,
                      mergeTimes:null}
                   end
