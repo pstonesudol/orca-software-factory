@@ -2848,8 +2848,8 @@ plan_kind_for() { # KEY
   if [ "${SF_PLAN_KIND_KEY:-}" = "$key" ]; then printf '%s\n' "${SF_PLAN_KIND:-normal}"; return 0; fi
   SF_PLAN_KIND_KEY=$key
   SF_PLAN_KIND=normal
-  short=$(short_plan_label)
-  normal=$(normal_plan_label)
+  short=$(short_plan_label) || { printf 'normal\n'; return 0; }
+  normal=$(normal_plan_label) || { printf 'normal\n'; return 0; }
   [ -n "$short" ] || [ -n "$normal" ] || { printf 'normal\n'; return 0; }
   out=$(retry orca linear issue "$key" --json 2>/dev/null) || { printf 'normal\n'; return 0; }
   labels=$(linear_issue_labels "$out") || { printf 'normal\n'; return 0; }

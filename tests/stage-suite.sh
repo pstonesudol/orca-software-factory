@@ -167,6 +167,27 @@ ARCH867=$(STUB_LABELS_JSON='[{"name":"short-plan"},{"name":"normal-plan"}]' "$SF
 ok "an empty normalPlanLabel turns the force-normal override off" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT short plan' '$ARCH867'"
 cp "$T/pol868.bak" "$SF/intake-policy.json"
 
+echo "--- DEV-868: a failed policy label read falls back to the normal prompt"
+REAL_JQ=$(command -v jq)
+mkdir -p "$T/jqfail"
+cat > "$T/jqfail/jq" <<EOS
+#!/bin/bash
+for a in "\$@"; do
+  case "\$a" in
+    '.stages.shortPlanLabel '*) [ "\${FAIL_PLAN_LABEL:-}" = short ] && { echo "stub shortPlanLabel read failure" >&2; exit 1; } ;;
+    '.stages.normalPlanLabel '*) [ "\${FAIL_PLAN_LABEL:-}" = normal ] && { echo "stub normalPlanLabel read failure" >&2; exit 1; } ;;
+  esac
+done
+exec "$REAL_JQ" "\$@"
+EOS
+chmod +x "$T/jqfail/jq"
+claim_held ENG-868 '{"issue":"ENG-868","stage":"architect","shortPlan":true}'
+ARCH868=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' PATH="$T/jqfail:$PATH" FAIL_PLAN_LABEL=normal "$SF/bin/stage.sh" ENG-868 architect 2>"$T/err"); rc=$?
+ok "a failed normalPlanLabel read falls back to the normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH868' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH868'"
+claim_held ENG-869 '{"issue":"ENG-869","stage":"architect","shortPlan":true}'
+ARCH869=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' PATH="$T/jqfail:$PATH" FAIL_PLAN_LABEL=short "$SF/bin/stage.sh" ENG-869 architect 2>"$T/err"); rc=$?
+ok "a failed shortPlanLabel read falls back to the normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH869' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH869'"
+
 echo "--- the fix stage spec commits, checks affected suites, pushes and ends at the confirmed push"
 printf 'Extra fix instructions for ENG-1.\n' > "$T/fix-extra.md"
 FIX=$("$SF/bin/stage.sh" ENG-1 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
