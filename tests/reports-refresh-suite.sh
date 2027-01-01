@@ -626,13 +626,26 @@ unset FACTORY_REPORTS_TOTAL_TIMEOUT
 echo "--- 19. conversation size source availability"
 reset_env
 cat > "$T/context-incomplete.json" <<'J'
-{"limit":200000,"limitSource":"default","days":1,"complete":false,"sources":[{"name":"opencode","status":"missing","message":"secret /private/path"},{"name":"claude","status":"unreadable","message":"secret details"}],"workers":[],"leads":[]}
+{"limit":200000,"limitSource":"default","days":1,"complete":false,"sources":[{"name":"opencode","status":"partial","message":"secret /private/path"},{"name":"claude","status":"unreadable","message":"secret details"}],"workers":[],"leads":[]}
 J
 export CONTEXT_OUT_FILE="$T/context-incomplete.json"
 refresh_req --json; wait_done
 show_req
-ok "an incomplete conversation size keeps complete and source statuses without messages" "jq -e '.slowReports.conversationSize.state == \"ok\" and .slowReports.conversationSize.data.complete == false and .slowReports.conversationSize.data.sources == [{\"name\":\"opencode\",\"status\":\"missing\"},{\"name\":\"claude\",\"status\":\"unreadable\"}]' '$T/show.out' >/dev/null 2>&1 && ! grep -Eq 'secret details|/private/path' '$T/show.out'"
+ok "an incomplete conversation size keeps complete and source statuses without messages" "jq -e '.slowReports.conversationSize.state == \"ok\" and .slowReports.conversationSize.data.complete == false and .slowReports.conversationSize.data.sources == [{\"name\":\"opencode\",\"status\":\"partial\"},{\"name\":\"claude\",\"status\":\"unreadable\"}]' '$T/show.out' >/dev/null 2>&1 && ! grep -Eq 'secret details|/private/path' '$T/show.out'"
 ok "history stores the incomplete conversation size statuses" "jq -e --arg d '$(date -u +%Y-%m-%d)' '([.factory[] | select(.day == \$d)][0].conversationSize.complete == false and ([.factory[] | select(.day == \$d)][0].conversationSize.sources | length) == 2)' '$SF/state/reports/history.json' >/dev/null 2>&1"
+unset CONTEXT_OUT_FILE
+reset_env
+refresh_req --json; wait_done
+cat > "$T/context-unreadable.json" <<'J'
+{"limit":200000,"limitSource":"default","days":1,"complete":false,"sources":[{"name":"opencode","status":"missing","message":"secret /private/path"},{"name":"claude","status":"unreadable","message":"secret details"}],"workers":[],"leads":[]}
+J
+export CONTEXT_OUT_FILE="$T/context-unreadable.json"
+backdate_local 15
+OLD_CONV=$(jq -r '.reports.conversationSize.good.calculatedAt' "$SF/state/reports/state.json")
+refresh_req --json; wait_done
+show_req
+ok "a conversation size with no readable source is a failed report and keeps the last good numbers" "jq -e --arg old '$OLD_CONV' '.slowReports.conversationSize.state == \"ok\" and .slowReports.conversationSize.calculatedAt == \$old and .slowReports.conversationSize.problem == \"report failed\" and .slowReports.conversationSize.data.workers.measured == 1' '$T/show.out' >/dev/null 2>&1 && jq -e '.reports.conversationSize.outcome == \"failed\" and .reports.conversationSize.problem == \"report failed\"' '$SF/state/reports/state.json' >/dev/null 2>&1"
+ok "a failed conversation size does not overwrite today's history entry" "jq -e --arg d '$(date -u +%Y-%m-%d)' '([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 1' '$SF/state/reports/history.json' >/dev/null 2>&1"
 unset CONTEXT_OUT_FILE
 
 echo

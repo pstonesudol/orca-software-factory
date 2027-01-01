@@ -624,6 +624,8 @@ def summary($rows):
   elif (($c.complete|type) != "boolean") then error("shape")
   elif (($c.sources|type) != "array") then error("shape")
   elif ([$c.sources[] | source_ok] | all | not) then error("shape")
+  elif (([$c.sources[] | select(.status == "ok" or .status == "partial")] | length) == 0)
+       and (([$c.sources[] | select(.status == "unreadable")] | length) > 0) then error("no source")
   elif (((($c.limit|is_int) and ($c.limit > 0)) | not)) then error("shape")
   elif (($c.workers|type) != "array") or (($c.leads|type) != "array") then error("shape")
   elif ([$c.workers[], $c.leads[] | row_ok] | all | not) then error("shape")
