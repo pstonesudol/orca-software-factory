@@ -1,7 +1,7 @@
 # Playbook: merge
 
-A draft pull request is never merged: `bin/merge.sh` refuses and logs without waiting for checks, requesting the macOS pre-merge status, adding the awaiting-approval label or merging.
-A claim at stage `qa` whose pull request is a draft is skipped by `bin/recover.sh`, `bin/watchdog.sh`, `bin/remediate.sh`, `bin/status.sh` and `bin/cleanup.sh` without starting a repair or counting an attempt, and a finished Done or Canceled ticket with a draft is released without `bin/finish.sh`.
+When `repositories.<project>.draftDuringQa` is on for a GitHub repository, a draft pull request is never merged: `bin/merge.sh` refuses and logs without waiting for checks, requesting the macOS pre-merge status, adding the awaiting-approval label or merging.
+A claim at stage `qa` whose pull request is a draft is relaunched by `bin/recover.sh` like any other QA stage, with the start mark probed first, without counting a repair attempt; `bin/watchdog.sh`, `bin/remediate.sh`, `bin/status.sh` and `bin/cleanup.sh` handle the draft without starting a repair or counting an attempt, and a finished Done or Canceled ticket with a draft is released without `bin/finish.sh`.
 
 ## Merge mode and owner approval
 Use repository mergeMode when set, otherwise policy merge.mode.
