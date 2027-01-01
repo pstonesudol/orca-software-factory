@@ -599,12 +599,15 @@ ok "a valid policy clears the merge-time problem" "jq -e '.refresh.outcome == \"
 echo "--- 18. total limit does not block repositories that were not read"
 reset_env
 jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"},"Acme Billing":{github:"acme/billing",slug:"billing"}}}' > "$SF/intake-policy.json"
-cat > "$T/slow-storefront.sh" <<'S'
+cat > "$T/bin/merge-metrics.sh" <<'S'
+#!/bin/bash
+echo "merge $*" >> "$STUB_LOG"
 case "$*" in
-  *"Acme Storefront"*) sleep 30;;
+  *"--project Acme Storefront"*) sleep 30;;
 esac
+printf '%s' '{"project":"x","repo":"acme/storefront","forge":"github","days":7,"limit":20,"cutoff":"2026-12-24T00:00:00Z","merged":3,"truncated":false,"updates_from_main":{"value":1.5,"max":2},"ci_runs":{"value":2},"runner_queue_wait_seconds":{"mean":10,"median":9,"p90":20},"approvals":{"kept":1,"cancelled":0},"open_to_merge_seconds":{"median":3600,"p90":7200},"approval_to_merge_seconds":{"median":600,"p90":1200}}'
 S
-export MERGE_BEFORE="$T/slow-storefront.sh"
+chmod +x "$T/bin/merge-metrics.sh"
 export FACTORY_REPORTS_TOTAL_TIMEOUT=4
 refresh_req --json; wait_done
 ok "a repository skipped when total time runs out gets no new attempt time" "jq -e '.refresh.outcome == \"timeout\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && [ \"$(calls merge)\" = 1 ] && jq -e '([.reports.mergeTimes.repositories[] | select(.repository == \"billing\")][0] | .attemptAt == null and .outcome == \"timeout\" and .problem == \"report took too long\")' '$SF/state/reports/state.json' >/dev/null 2>&1"
@@ -614,7 +617,7 @@ ok "the skipped repository is due again on the next request" "[ $RC = 0 ] && jq 
 wait_done
 show_req
 ok "the next refresh reads the skipped repository and finishes ok" "grep -q 'merge --project Acme Billing ' '$STUB_LOG' && ! grep -q 'merge --project Acme Storefront ' '$STUB_LOG' && jq -e '.refresh.outcome == \"ok\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && jq -e '([.slowReports.mergeTimes.repositories[] | select(.repository == \"billing\")][0] | .state == \"ok\" and .data.sampled == 3)' '$T/show.out' >/dev/null 2>&1"
-unset FACTORY_REPORTS_TOTAL_TIMEOUT MERGE_BEFORE
+unset FACTORY_REPORTS_TOTAL_TIMEOUT
 
 echo "--- 19. conversation size source availability"
 reset_env
