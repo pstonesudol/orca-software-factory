@@ -178,7 +178,7 @@ if [ "$MODE" != --draft ]; then
       if [ "$RUN_SHOTS" = 1 ]; then
         SHOT_ERR=$(mktemp "${TMPDIR:-/tmp}/pr-shots-err.XXXXXX")
         SHOT_RC=0
-        SHOT_OUT=$("$SF/bin/pr-shots.sh" "$K" "$MANIFEST" 2>"$SHOT_ERR") || SHOT_RC=$?
+        SHOT_OUT=$("$SF/bin/pr-shots.sh" "$K" "$MANIFEST" --reuse 2>"$SHOT_ERR") || SHOT_RC=$?
         if [ "$SHOT_RC" = 0 ]; then
           if [ -n "$SHOT_OUT" ]; then
             SHOT_BLOCK=$(printf '## Screenshots\n%s' "$SHOT_OUT")
@@ -189,10 +189,16 @@ if [ "$MODE" != --draft ]; then
             -e 's/^ //' -e 's/ $//' \
             -e 's#file:///[^[:space:]]+#a local file#g' \
             -e "s#(['\"])/[^'\"]*#\1a local path#g" \
-            -e 's#(^|[[:space:]():=])/[^[:space:]]+#\1a local path#g')
+            -e 's#(^|[[:space:]():=])/[^[:space:]]+#\1a local path#g' \
+            -e 's/[`<>@]//g' -e 's/[][]//g')
           [ -n "$REASON" ] || REASON="exit code $SHOT_RC"
           REASON=${REASON:0:160}
-          SHOT_BLOCK="Screenshots could not be made ($REASON); see the branch link."
+          log "$K" pr "screenshots failed: $REASON"
+          if [ "$SHOT_RC" = 3 ] && [ -n "$SHOT_OUT" ]; then
+            SHOT_BLOCK=$(printf '## Screenshots\n%s\n\nSome screenshots could not be made (%s).' "$SHOT_OUT" "$REASON")
+          else
+            SHOT_BLOCK="Screenshots could not be made ($REASON)."
+          fi
         fi
       fi
     fi
