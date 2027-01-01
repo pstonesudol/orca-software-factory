@@ -540,6 +540,35 @@ printf '%s\n' "$AFTER_MIDNIGHT" > "$T/fake-clock"
 : > "$STUB_LOG"
 refresh_req --json --daily; wait_done
 ok "a daily refresh after midnight fills today from a still fresh result calculated the previous day" "jq -e --arg p '$FILL_PREV_DAY' --arg d '$FILL_NEW_DAY' '([.factory[] | select(.day == \$p)][0].tokens.total) == 999 and ([.repositories[] | select(.day == \$p and .repository == \"storefront\")][0].mergeTimes.sampled) == 7 and ([.factory[] | select(.day == \$d)] | length) == 1 and ([.factory[] | select(.day == \$d)][0].tokens.total) == 100 and ([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 1 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")][0].mergeTimes.sampled) == 3' '$SF/state/reports/history.json' >/dev/null 2>&1 && [ \"\$(calls usage)\" = 0 ] && [ \"\$(calls context)\" = 0 ] && [ \"\$(calls merge)\" = 0 ]"
+# A long merge read after the due check does not age out the fill for the new day.
+reset_env
+mkdir -p "$SF/state/reports"
+jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"},"Acme Billing":{github:"acme/billing",slug:"billing"}}}' > "$SF/intake-policy.json"
+STALE_PREV_DAY="2027-01-01"
+STALE_NEW_DAY="2027-01-02"
+STALE_START=$(iso_epoch "2027-01-01T23:55:00Z")
+STALE_DUE=$(iso_epoch "2027-01-02T00:02:00Z")
+STALE_LATE=$(iso_epoch "2027-01-02T00:05:00Z")
+printf '%s\n' "$STALE_START" > "$T/fake-clock"
+export FAKE_CLOCK_FILE="$T/fake-clock"
+refresh_req --json; wait_done
+jq --arg d "$STALE_PREV_DAY" '(.factory |= map(if .day == $d then .tokens.total = 777 else . end)) | (.repositories |= map(if .day == $d and .repository == "storefront" then .mergeTimes.sampled = 8 else . end))' "$SF/state/reports/history.json" > "$SF/state/reports/history.json.tmp" && mv "$SF/state/reports/history.json.tmp" "$SF/state/reports/history.json"
+jq '
+  .reports.mergeTimes.repositories |= map(
+    if .repository == "storefront" then .attemptAt = "2027-01-01T23:05:00Z" | .good.calculatedAt = "2027-01-01T23:05:00Z"
+    else .attemptAt = "2027-01-01T22:00:00Z" | .good.calculatedAt = "2027-01-01T22:00:00Z" end)
+' "$SF/state/reports/state.json" > "$SF/state/reports/state.json.tmp" && mv "$SF/state/reports/state.json.tmp" "$SF/state/reports/state.json"
+cat > "$T/late-clock.sh" <<EOS
+#!/bin/bash
+printf '%s\n' "$STALE_LATE" > "\$FAKE_CLOCK_FILE"
+EOS
+chmod +x "$T/late-clock.sh"
+export MERGE_BEFORE="$T/late-clock.sh"
+printf '%s\n' "$STALE_DUE" > "$T/fake-clock"
+: > "$STUB_LOG"
+refresh_req --json --daily; wait_done
+ok "a long merge read after the due check still fills the new day from a result that was fresh at the due check" "jq -e --arg p '$STALE_PREV_DAY' --arg d '$STALE_NEW_DAY' '([.factory[] | select(.day == \$p)][0].tokens.total) == 777 and ([.repositories[] | select(.day == \$p and .repository == \"storefront\")][0].mergeTimes.sampled) == 8 and ([.factory[] | select(.day == \$d)] | length) == 1 and ([.factory[] | select(.day == \$d)][0].tokens.total) == 100 and ([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 1 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")][0].mergeTimes.sampled) == 3 and ([.repositories[] | select(.day == \$d and .repository == \"billing\")][0].mergeTimes.sampled) == 3' '$SF/state/reports/history.json' >/dev/null 2>&1 && [ \"\$(calls usage)\" = 0 ] && [ \"\$(calls context)\" = 0 ] && [ \"\$(calls merge)\" = 1 ] && grep -q 'merge --project Acme Billing ' '$STUB_LOG'"
+unset MERGE_BEFORE
 unset USAGE_BEFORE FAKE_CLOCK_FILE
 
 echo "--- 11. cost"

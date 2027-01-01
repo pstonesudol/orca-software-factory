@@ -745,6 +745,7 @@ set_calc_time() {
 }
 
 # ---- tokens ----
+DUE_CHECK_NOW=$(date -u +%s)
 DUE_TOKENS=$(report_due tokens 600)
 DUE_CONTEXT=$(report_due conversationSize 600)
 if [ "$DUE_TOKENS" = "true" ]; then
@@ -836,6 +837,7 @@ SEEN_DONE=$'\n'
 DUE_REPO_LIST=$'\n'
 DUE_SORT=""
 REPO_ORDER=0
+REPO_DUE_NOW=$(date -u +%s)
 while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   [ -n "$r_slug" ] || continue
   case "$SEEN_DONE" in *$'\n'"$r_slug"$'\n'*) continue;; esac
@@ -956,7 +958,7 @@ FILL_CUTOFF=$(history_cutoff "$FILL_DAY")
 if [ "$DUE_TOKENS" != "true" ]; then
   HAS_TOK=$(jq -r --arg day "$FILL_DAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.tokens // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_TOK=yes
   if [ "$HAS_TOK" = "no" ]; then
-    history_update --arg day "$FILL_DAY" --arg cutoff "$FILL_CUTOFF" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
+    history_update --arg day "$FILL_DAY" --arg cutoff "$FILL_CUTOFF" --argjson now "$DUE_CHECK_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
       ($st[0].reports.tokens.good) as $good
       | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
           upsert_factory($day; {
@@ -972,7 +974,7 @@ fi
 if [ "$DUE_CONTEXT" != "true" ]; then
   HAS_CONV=$(jq -r --arg day "$FILL_DAY" '([.factory[]? | select(.day == $day)] | last // {}) | if (.conversationSize // null) == null then "no" else "yes" end' "$HISTORY_FILE" 2>/dev/null) || HAS_CONV=yes
   if [ "$HAS_CONV" = "no" ]; then
-    history_update --arg day "$FILL_DAY" --arg cutoff "$FILL_CUTOFF" --argjson now "$FILL_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
+    history_update --arg day "$FILL_DAY" --arg cutoff "$FILL_CUTOFF" --argjson now "$DUE_CHECK_NOW" --slurpfile st "$STATE_FILE" "$HISTORY_DEFS"'
       ($st[0].reports.conversationSize.good) as $good
       | if ($good|type) == "object" and ($good.data|type) == "object" and fresh_ts($good.calculatedAt; 600; $now) then
           upsert_factory($day; {conversationSize: $good.data}) | prune_history($cutoff)
@@ -986,13 +988,11 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   case "$SEEN_FILL" in *$'\n'"$r_slug"$'\n'*) continue;; esac
   SEEN_FILL="${SEEN_FILL}${r_slug}"$'\n'
   case "$DUE_REPO_LIST" in *$'\n'"$r_slug"$'\n'*) continue;; esac
-  DUE_REPO=$(repo_due "$r_slug")
-  [ "$DUE_REPO" = "true" ] && continue
   HAS_REPO=$(jq -r --arg day "$FILL_DAY" --arg slug "$r_slug" '
     ([.repositories[]? | select(.day == $day and .repository == $slug)] | last // {}) | if (.mergeTimes // null) == null then "no" else "yes" end
   ' "$HISTORY_FILE" 2>/dev/null) || HAS_REPO=yes
   if [ "$HAS_REPO" = "no" ]; then
-    history_update --arg day "$FILL_DAY" --arg cutoff "$FILL_CUTOFF" --argjson now "$FILL_NOW" --arg project "$r_project" --arg repository "$r_slug" --slurpfile st "$STATE_FILE" --arg slug "$r_slug" "$HISTORY_DEFS"'
+    history_update --arg day "$FILL_DAY" --arg cutoff "$FILL_CUTOFF" --argjson now "$REPO_DUE_NOW" --arg project "$r_project" --arg repository "$r_slug" --slurpfile st "$STATE_FILE" --arg slug "$r_slug" "$HISTORY_DEFS"'
       ((($st[0].reports.mergeTimes.repositories // []) | map(select(type == "object" and .repository == $slug)) | first) // null) as $row
       | if $row != null and ($row.good|type) == "object" and ($row.good.data|type) == "object" and fresh_ts($row.good.calculatedAt; 3600; $now) then
           upsert_repo($day; $project; $repository; $row.good.data) | prune_history($cutoff)
