@@ -105,7 +105,9 @@ PERIOD_FROM=$(utc_ago 7 d)
       }},
       conversationSize:{attemptAt:$at, outcome:"ok", problem:null, good:{
         calculatedAt:$at, period:{days:1, from:$from, to:$at},
-        data:{limit:200000,
+        data:{complete:true,
+          sources:[{name:"opencode",status:"ok"},{name:"claude",status:"ok"}],
+          limit:200000,
           workers:{measured:1, overLimit:0, notMeasured:0, largest:150000},
           leads:{measured:1, overLimit:0, notMeasured:0, largest:120000}}
       }},
@@ -124,7 +126,9 @@ PERIOD_FROM=$(utc_ago 7 d)
     schemaVersion:1, note:"Values are the rolling window as of each UTC day, not that day'"'"'s own total.",
     factory:[{day:$day, tokens:{freshInput:10,cacheWrite:2,cacheRead:5,output:3,total:20},
       cost:{totalUsd:1.25, perMergedPullRequestUsd:0.625, unpricedTokens:5},
-      conversationSize:{limit:200000,
+      conversationSize:{complete:true,
+        sources:[{name:"opencode",status:"ok"},{name:"claude",status:"ok"}],
+        limit:200000,
         workers:{measured:1, overLimit:0, notMeasured:0, largest:150000},
         leads:{measured:1, overLimit:0, notMeasured:0, largest:120000}}}],
     repositories:[{day:$day, project:"Acme Storefront", repository:"storefront", mergeTimes:{

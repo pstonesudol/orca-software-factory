@@ -68,6 +68,17 @@
         "to": "2026-12-21T09:54:30Z"
       },
       "data": {
+        "complete": true,
+        "sources": [
+          {
+            "name": "opencode",
+            "status": "ok"
+          },
+          {
+            "name": "claude",
+            "status": "ok"
+          }
+        ],
         "limit": 200000,
         "workers": {
           "measured": 8,
@@ -119,6 +130,17 @@
           "unpricedTokens": 5
         },
         "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
           "limit": 200000,
           "workers": {
             "measured": 8,
@@ -150,6 +172,17 @@
           "unpricedTokens": 5
         },
         "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
           "limit": 200000,
           "workers": {
             "measured": 8,
@@ -188,6 +221,17 @@
           "unpricedTokens": 5
         },
         "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
           "limit": 200000,
           "workers": {
             "measured": 8,
@@ -219,6 +263,17 @@
           "unpricedTokens": 5
         },
         "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
           "limit": 200000,
           "workers": {
             "measured": 8,
@@ -250,6 +305,17 @@
           "unpricedTokens": 5
         },
         "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
           "limit": 200000,
           "workers": {
             "measured": 8,
@@ -281,6 +347,17 @@
           "unpricedTokens": 5
         },
         "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
           "limit": 200000,
           "workers": {
             "measured": 8,

@@ -61,7 +61,7 @@ STUB
 echo "context $*" >> "$STUB_LOG"
 if [ -n "${CONTEXT_BEFORE:-}" ]; then bash "$CONTEXT_BEFORE"; fi
 if [ -n "${CONTEXT_OUT_FILE:-}" ] && [ -f "$CONTEXT_OUT_FILE" ]; then cat "$CONTEXT_OUT_FILE"; exit "${CONTEXT_RC:-0}"; fi
-printf '%s' '{"limit":200000,"limitSource":"default","days":1,"complete":true,"sources":[],"workers":[{"dispatch":"d1","issue":"ENG-1","stage":"dev","model":"m","source":"opencode","tokens":150000,"peak":150000,"at":"2026-12-31T00:00:00Z","over":false,"reason":null},{"dispatch":"d2","issue":"ENG-2","stage":"dev","model":"m","source":"opencode","tokens":null,"peak":null,"at":null,"over":null,"reason":"no-session"}],"leads":[{"bot":"Factory Lead","session":"s1","model":"m","source":"opencode","tokens":200000,"peak":200000,"at":"2026-12-31T00:00:00Z","over":true,"reason":null}]}'
+printf '%s' '{"limit":200000,"limitSource":"default","days":1,"complete":true,"sources":[{"name":"opencode","status":"ok","message":null},{"name":"claude","status":"ok","message":null}],"workers":[{"dispatch":"d1","issue":"ENG-1","stage":"dev","model":"m","source":"opencode","tokens":150000,"peak":150000,"at":"2026-12-31T00:00:00Z","over":false,"reason":null},{"dispatch":"d2","issue":"ENG-2","stage":"dev","model":"m","source":"opencode","tokens":null,"peak":null,"at":null,"over":null,"reason":"no-session"}],"leads":[{"bot":"Factory Lead","session":"s1","model":"m","source":"opencode","tokens":200000,"peak":200000,"at":"2026-12-31T00:00:00Z","over":true,"reason":null}]}'
 STUB
   cat > "$T/bin/merge-metrics.sh" <<'STUB'
 #!/bin/bash
@@ -595,6 +595,38 @@ backdate_reports 90
 : > "$STUB_LOG"
 refresh_req --json; wait_done
 ok "a valid policy clears the merge-time problem" "jq -e '.refresh.outcome == \"ok\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && jq -e '.reports.mergeTimes.problem == null' '$SF/state/reports/state.json' >/dev/null 2>&1"
+
+echo "--- 18. total limit does not block repositories that were not read"
+reset_env
+jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"},"Acme Billing":{github:"acme/billing",slug:"billing"}}}' > "$SF/intake-policy.json"
+cat > "$T/slow-storefront.sh" <<'S'
+case "$*" in
+  *"Acme Storefront"*) sleep 30;;
+esac
+S
+export MERGE_BEFORE="$T/slow-storefront.sh"
+export FACTORY_REPORTS_TOTAL_TIMEOUT=4
+refresh_req --json; wait_done
+ok "a repository skipped when total time runs out gets no new attempt time" "jq -e '.refresh.outcome == \"timeout\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && [ \"$(calls merge)\" = 1 ] && jq -e '([.reports.mergeTimes.repositories[] | select(.repository == \"billing\")][0] | .attemptAt == null and .outcome == \"timeout\" and .problem == \"report took too long\")' '$SF/state/reports/state.json' >/dev/null 2>&1"
+: > "$STUB_LOG"
+refresh_req --json
+ok "the skipped repository is due again on the next request" "[ $RC = 0 ] && jq -e '.result == \"started\"' '$T/ref.out' >/dev/null 2>&1"
+wait_done
+show_req
+ok "the next refresh reads the skipped repository and finishes ok" "grep -q 'merge --project Acme Billing ' '$STUB_LOG' && ! grep -q 'merge --project Acme Storefront ' '$STUB_LOG' && jq -e '.refresh.outcome == \"ok\"' '$SF/state/reports/state.json' >/dev/null 2>&1 && jq -e '([.slowReports.mergeTimes.repositories[] | select(.repository == \"billing\")][0] | .state == \"ok\" and .data.sampled == 3)' '$T/show.out' >/dev/null 2>&1"
+unset FACTORY_REPORTS_TOTAL_TIMEOUT MERGE_BEFORE
+
+echo "--- 19. conversation size source availability"
+reset_env
+cat > "$T/context-incomplete.json" <<'J'
+{"limit":200000,"limitSource":"default","days":1,"complete":false,"sources":[{"name":"opencode","status":"missing","message":"secret /private/path"},{"name":"claude","status":"unreadable","message":"secret details"}],"workers":[],"leads":[]}
+J
+export CONTEXT_OUT_FILE="$T/context-incomplete.json"
+refresh_req --json; wait_done
+show_req
+ok "an incomplete conversation size keeps complete and source statuses without messages" "jq -e '.slowReports.conversationSize.state == \"ok\" and .slowReports.conversationSize.data.complete == false and .slowReports.conversationSize.data.sources == [{\"name\":\"opencode\",\"status\":\"missing\"},{\"name\":\"claude\",\"status\":\"unreadable\"}]' '$T/show.out' >/dev/null 2>&1 && ! grep -Eq 'secret details|/private/path' '$T/show.out'"
+ok "history stores the incomplete conversation size statuses" "jq -e --arg d '$(date -u +%Y-%m-%d)' '([.factory[] | select(.day == \$d)][0].conversationSize.complete == false and ([.factory[] | select(.day == \$d)][0].conversationSize.sources | length) == 2)' '$SF/state/reports/history.json' >/dev/null 2>&1"
+unset CONTEXT_OUT_FILE
 
 echo
 echo "RESULT: $pass passed, $fail failed"

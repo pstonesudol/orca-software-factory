@@ -604,6 +604,9 @@ def row_ok: (type == "object")
   and ((.tokens == null) or (.tokens|is_num))
   and ((.over == null) or ((.over|type) == "boolean"))
   and ((.reason == null) or ((.reason|type) == "string"));
+def source_ok: (type == "object")
+  and ((.name == "opencode") or (.name == "claude"))
+  and ((.status == "ok") or (.status == "missing") or (.status == "unreadable") or (.status == "partial"));
 def summary($rows):
   ($rows | map(select((.reason // null) == null))) as $m
   | {
@@ -614,13 +617,18 @@ def summary($rows):
     };
 . as $c
 | if ($c|type) != "object" then error("shape")
+  elif (($c.complete|type) != "boolean") then error("shape")
+  elif (($c.sources|type) != "array") then error("shape")
+  elif ([$c.sources[] | source_ok] | all | not) then error("shape")
   elif (((($c.limit|is_int) and ($c.limit > 0)) | not)) then error("shape")
   elif (($c.workers|type) != "array") or (($c.leads|type) != "array") then error("shape")
   elif ([$c.workers[], $c.leads[] | row_ok] | all | not) then error("shape")
   else
     {calculatedAt:$calc,
      period:{days:1, from:$fallback_from, to:$calc},
-     data:{limit:$c.limit, workers:summary($c.workers), leads:summary($c.leads)}}
+     data:{complete:$c.complete,
+           sources:[$c.sources[] | {name:.name, status:.status}],
+           limit:$c.limit, workers:summary($c.workers), leads:summary($c.leads)}}
   end
 '
 
@@ -801,6 +809,8 @@ fi
 # ---- merge times, one repository at a time ----
 SEEN_DONE=$'\n'
 DUE_REPO_LIST=$'\n'
+DUE_SORT=""
+REPO_ORDER=0
 while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   [ -n "$r_slug" ] || continue
   case "$SEEN_DONE" in *$'\n'"$r_slug"$'\n'*) continue;; esac
@@ -808,7 +818,39 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   DUE_REPO=$(repo_due "$r_slug")
   [ "$DUE_REPO" = "true" ] || continue
   DUE_REPO_LIST="${DUE_REPO_LIST}${r_slug}"$'\n'
+  ATTEMPT_TS=$(jq -r --arg slug "$r_slug" '
+    ((.reports.mergeTimes.repositories // []) | map(select(type == "object" and .repository == $slug)) | first // null) as $row
+    | if $row == null then 0
+      elif ($row.attemptAt|type) == "string" then (try ($row.attemptAt | fromdateiso8601) catch 0)
+      else 0 end
+  ' "$STATE_FILE" 2>/dev/null) || ATTEMPT_TS=0
+  case "$ATTEMPT_TS" in ''|*[!0-9]*) ATTEMPT_TS=0;; esac
+  REPO_ORDER=$((REPO_ORDER + 1))
+  DUE_SORT="${DUE_SORT}${ATTEMPT_TS}"$'\t'"${REPO_ORDER}"$'\t'"${r_slug}"$'\t'"${r_project}"$'\t'"${r_forge}"$'\t'"${r_repo}"$'\n'
+done <<EOF
+$REPO_ROWS
+EOF
+DUE_ROWS=""
+if [ -n "$DUE_SORT" ]; then
+  TAB=$(printf '\t')
+  DUE_ROWS=$(printf '%s' "$DUE_SORT" | sort -t "$TAB" -k1,1n -k2,2n | cut -f3-)
+fi
+while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
+  [ -n "$r_slug" ] || continue
   [ "$STOP_SIGNAL" = 1 ] && handle_stop
+  RATE_TIMEOUT=$(effective_timeout 30)
+  if [ "$RATE_TIMEOUT" = 0 ]; then
+    state_update --arg slug "$r_slug" --arg project "$r_project" '
+      .reports.mergeTimes.repositories as $rows
+      | if ([$rows[] | select(.repository == $slug)] | length) == 0 then
+          .reports.mergeTimes.repositories = ($rows + [{project:$project, repository:$slug, attemptAt:null, outcome:"timeout", problem:"report took too long", good:null}])
+        else
+          .reports.mergeTimes.repositories = ($rows | map(if .repository == $slug then .outcome = "timeout" | .problem = "report took too long" else . end))
+        end
+    ' || true
+    ANY_PROBLEM=1; ANY_TIMEOUT=1
+    continue
+  fi
   ATTEMPT_AT=$(now_iso)
   state_update --arg slug "$r_slug" --arg project "$r_project" --arg at "$ATTEMPT_AT" '
     .reports.mergeTimes.repositories as $rows
@@ -818,12 +860,6 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
         .reports.mergeTimes.repositories = ($rows | map(if .repository == $slug then .attemptAt = $at | .outcome = null | .problem = null else . end))
       end
   ' || true
-  RATE_TIMEOUT=$(effective_timeout 30)
-  if [ "$RATE_TIMEOUT" = 0 ]; then
-    state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "timeout" | .problem = "report took too long" else . end)' || true
-    ANY_PROBLEM=1; ANY_TIMEOUT=1
-    continue
-  fi
   SKIP=0
   FORGE="$r_forge"
   export FORGE
@@ -885,7 +921,7 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
     ANY_PROBLEM=1
   fi
 done <<EOF
-$REPO_ROWS
+$DUE_ROWS
 EOF
 
 # Fill today's history from stored results whose good calculatedAt is still fresh (not due) and not already recorded.

@@ -12,11 +12,11 @@ The command is read only. A bounded `jq` step of at most one second first reads 
 
 The refresh state lives in `~/.orca/software-factory/state/reports/` with `refresh.lock`, `state.json`, `history.json` and `work/`. The launcher takes a kernel `flock` exclusive lock through `perl`, retrying up to five times 50 milliseconds apart while `show` probes the lock briefly. It forks a detached child in its own session at nice 19 that keeps the lock descriptor open across `exec` and runs `reports-refresh.sh run`. A second request returns `running`. The runner checks again what is due while it holds the lock, so two requests close together never calculate twice. It sources `bin/lib.sh` with `FACTORY_READONLY=1`, `FORGE_READONLY=1` and `FACTORY_DEFER_PROJECT=1`, writes no `state/running` record, takes no factory lock and no check slot, and never calls Orca or an AI model.
 
-Tokens and conversation size are due when the last good result and the last attempt are both at least 10 minutes old. Merge times are due per repository when the last read started at least 60 minutes ago, and that start time is saved before the first forge call so a failed or stopped read counts too. A time in the future counts as due. Repositories come from the policy projects grouped by repository slug, and two projects that share a slug are read once under the first project. A normal request with nothing due returns `fresh`; `--daily` skips `fresh` so today's history entry is always written.
+Tokens and conversation size are due when the last good result and the last attempt are both at least 10 minutes old. Merge times are due per repository when the last read started at least 60 minutes ago, and that start time is saved before the first forge call so a failed or stopped read counts too. A time in the future counts as due. Repositories come from the policy projects grouped by repository slug, and two projects that share a slug are read once under the first project. Due repositories are attempted oldest attempt first, and a repository skipped because the total time ran out gets no new attempt time, so later repositories are not starved. A normal request with nothing due returns `fresh`; `--daily` skips `fresh` so today's history entry is always written.
 
 One run is limited to 60 minutes and each step gets the smaller of its own limit and the time left: 20 minutes for tokens and cost (`usage.sh --json --days 7`), 20 minutes for conversation size (`context-size.sh --json --days 1`) and 10 minutes per repository for merge times (`merge-metrics.sh --project KEY --days 7 --limit 20 --json`). `FACTORY_REPORTS_STEP_TIMEOUT` and `FACTORY_REPORTS_TOTAL_TIMEOUT` are test hooks in seconds. Steps run one after another and each result is saved as soon as it is ready. The step limiter runs each command in its own process group and kills the whole group on timeout, TERM, INT or HUP and when its parent is gone. `TMPDIR` for the steps is `state/reports/work`, emptied at the start and the end while the lock is held. Before each GitHub repository, `cr_rate_left` reads the remaining core API calls under the same step limiter with a 30 second limit capped by the total time left, and the remaining merge time budget is calculated after that read. Below 2000, when the call cannot be read or when it times out, that repository is skipped with the fixed reason `GitHub limit is low`. On GitLab `cr_rate_left` exits `FG_UNSUPPORTED` and the read goes on.
 
-Every answer is checked for its shape with `jq` before use and a wrong shape is a failure. A tokens answer with `complete: false` and `totals: null` from `usage.sh` is also treated as a failed report, so it keeps the last good result and does not write history. Merge time rows for repositories removed from the policy or added to `excludedProjects` are dropped from `state.json` by the refresh runner while it holds the lock, never by a request that returns `fresh`, and `show` lists only rows for repositories in the current policy. If the policy is missing, unreadable, not valid JSON or has no `repositories` object, the run records the merge-time problem `policy could not be read`, prunes nothing and ends as `partial` or `failed`, never `ok`. `state.json` and `history.json` are written to a temporary file in the same folder, checked that they parse, and moved into place, so a reader sees the old file or the new one and never a half-written file. A leftover temporary file is ignored. An unreadable `state.json` or `history.json` is renamed to `<name>.bad` and a new one is started. Each report keeps `attemptAt`, `outcome` (null while running) and `good` with `calculatedAt`, `period` and `data`; a failed, timed out or stopped attempt changes only the attempt and outcome, never `good`. Stored data keeps numbers and names only and drops free text such as merge metric reasons, source messages, session and dispatch ids and issue lists.
+Every answer is checked for its shape with `jq` before use and a wrong shape is a failure. A tokens answer with `complete: false` and `totals: null` from `usage.sh` is also treated as a failed report, so it keeps the last good result and does not write history. A conversation-size answer keeps its `complete` flag and each source's `name` and `status` in stored data and history, without source messages, so an unreadable or missing source is never shown as a healthy empty report. Merge time rows for repositories removed from the policy or added to `excludedProjects` are dropped from `state.json` by the refresh runner while it holds the lock, never by a request that returns `fresh`, and `show` lists only rows for repositories in the current policy. If the policy is missing, unreadable, not valid JSON or has no `repositories` object, the run records the merge-time problem `policy could not be read`, prunes nothing and ends as `partial` or `failed`, never `ok`. `state.json` and `history.json` are written to a temporary file in the same folder, checked that they parse, and moved into place, so a reader sees the old file or the new one and never a half-written file. A leftover temporary file is ignored. An unreadable `state.json` or `history.json` is renamed to `<name>.bad` and a new one is started. `show` returns `slowReports` as `unavailable` when `state.json` cannot be read or is broken, and `history` as `unavailable` when `history.json` exists but cannot be read or is broken, while the other fields still answer. Each report keeps `attemptAt`, `outcome` (null while running) and `good` with `calculatedAt`, `period` and `data`; a failed, timed out or stopped attempt changes only the attempt and outcome, never `good`. Stored data keeps numbers and names only and drops free text such as merge metric reasons, source messages, session and dispatch ids and issue lists.
 
 `history.json` holds one factory entry per UTC day for tokens, cost and conversation size and one entry per UTC day and repository for merge times. Each value is the rolling window as of that day, not that day's own total. A later refresh on the same day replaces only the sections that succeeded. Today's entry is also filled after the due check from a stored result whose `calculatedAt` is still fresh, so a daily run just after midnight does not leave a gap and a failed recent attempt with old data leaves the day missing. Only days with data are stored, the newest 400 UTC days including today are kept, and `show` adds missing days with `missing: true` and null sections.
 
@@ -81,7 +81,7 @@ Each field table names the field, its JSON type and its meaning. A Type column e
 | `reports` | object | The three quick report objects: `workers`, `mergedPullRequests` and `scores` |
 | `refresh` | object | Status of the last background refresh |
 | `slowReports` | object or string | The stored slow reports, or the string `unavailable` when the state file cannot be read |
-| `history` | object | Short daily history for the requested 7 or 30 UTC days, oldest first |
+| `history` | object or string | Short daily history for the requested 7 or 30 UTC days, oldest first, or the string `unavailable` when the history file cannot be read or is broken |
 
 ### `reports.workers`
 
@@ -352,9 +352,18 @@ When the label is `not available`, `state` is `unavailable` and every number is 
 
 | Field | Type | Meaning |
 | -- | -- | -- |
+| `complete` | boolean | Whether both conversation size sources were read completely |
+| `sources` | array of objects | Read status of each conversation size source |
 | `limit` | integer | Context size limit from policy or the default |
 | `workers` | object | Worker conversation size summary |
 | `leads` | object | Factory Lead conversation size summary |
+
+### `slowReports.conversationSize.data.sources[]`
+
+| Field | Type | Meaning |
+| -- | -- | -- |
+| `name` | string | `opencode` or `claude` |
+| `status` | string | `ok`, `missing`, `unreadable` or `partial` |
 
 ### `slowReports.conversationSize.data.workers`
 
@@ -460,6 +469,8 @@ When the label is `not available`, `state` is `unavailable` and every number is 
 | `slowestTenth` | number or null | Slowest tenth time from approval to merge in seconds |
 
 ### `history`
+
+`history` is the string `unavailable` when `history.json` exists but cannot be read, is not valid JSON or lacks the `factory` and `repositories` arrays. Otherwise it is an object with these fields.
 
 | Field | Type | Meaning |
 | -- | -- | -- |
