@@ -106,7 +106,7 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
       project: (.project | proj_name),
       issues: (if (((.issues // []) | length) > 0) then (.issues | map(tostring))
                elif .issue != null then [.issue | tostring] else [] end),
-      prs: ((.prs // []) | map(tostring)),
+      prs: ((.prs // []) | map(if type == "number" or type == "string" then . else tostring end)),
       check: .check,
       commit: .commit,
       jobs: tr_jobs(.jobs)
