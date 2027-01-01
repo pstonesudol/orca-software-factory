@@ -47,3 +47,5 @@ If the probe itself is missing or broken and gives no verdict, `bin/run.sh` does
 The caller terminal is created under the `sweep-caller` lock and reused while `orca terminal show` reports it live; its handle lives in `state/sweeps/caller.json`.
 The job lock is released by its own job or cleared by the next tick when its pid is dead; an acknowledgement of a report takes an atomic `ack.lock` so one session wins and a second gets exit 1.
 The waiting precheck process sources no `lib.sh`, so only the job and the scripts it runs hold running records and an install waits for real work rather than for the wait.
+The job removes an inherited `ORCA_AGENT_SESSION_ID`, because Orca refuses `--from` with `consumer_fenced` while it is set.
+A failed worker start recorded by `bin/run.sh` makes the sweep report a failure for every kind, while busy and unknown results do not.
