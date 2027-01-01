@@ -3092,7 +3092,8 @@ for pair in "DEV-870:Done" "DEV-871:Canceled"; do
   set_pr_view 870 open
   printf 'true' > "$STUB_CTRL/view/870.draft"
   run_cleanup_659
-  ok "$st ticket with a draft PR in QA: claim released and no finish.sh run" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim $key (ticket $st)\$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
+  ok "$st ticket with a draft PR in QA: claim released as draft in QA and no finish.sh run" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim $key (ticket $st, draft pull request in QA)\$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
+  ok "$st ticket with a draft PR in QA: the cleanup log records the draft-in-QA release" "grep -q 'released claim: ticket $st with a draft pull request in QA' '$SF/logs/factory.jsonl'"
 done
 reset_fixtures
 set_claim DEV-872 qa
@@ -3104,5 +3105,14 @@ set_pr_view 872 open
 run_cleanup_659
 ok "unreadable draft status: cleanup keeps the claim instead of releasing or finishing it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q 'kept claim DEV-872: cannot read whether pull request #872 is a draft' && jq -e '.stage==\"qa\"' '$SF/state/claims/test-app/DEV-872/state.json' >/dev/null && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+reset_fixtures
+set_claim DEV-873 qa
+set_pr_number DEV-873 873
+set_ticket DEV-873 Done
+set_pr_list DEV-873 '[{"number":873,"state":"open"}]'
+set_pr_view 873 open
+: > "$STUB_CTRL/view/873.fail"
+run_cleanup_659
+ok "draftDuringQa off: an unreadable draft status does not keep a finished QA claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-873 (ticket Done)\$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-873/state.json' >/dev/null && ! grep -q 'gh pr view 873' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

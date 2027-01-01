@@ -89,6 +89,7 @@ WS_ERR=""
 WS_MERGED_HEAD=""
 FC_DECISION=""
 FC_REASON=""
+FC_DRAFT_QA=0
 FIN_STATE=""
 FC_IDLE_PENDING=0
 FC_DROP_STALE_IDS=""
@@ -605,7 +606,7 @@ assess_finished_claim_locked() { # KEY
   local K=$1 F STAGE OUT PR CRS CRC CR_COUNT CR_STATE CR_HEAD VIEW VRC VSTATE OWNER RWU NOW D STOPPED
   local APPROVED RPHEAD CR_REPO SD STALE_IDS CURRENT_IDLE=0 CURRENT_WORKING_ID="" CURRENT_UNREADABLE=""
   local STALE_WORKING_ID="" STALE_UNREADABLE="" STALE_IDLE_IDS=""
-  FC_DECISION=none; FC_REASON=""; FIN_STATE=""; FC_STATE_READ=0; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
+  FC_DECISION=none; FC_REASON=""; FC_DRAFT_QA=0; FIN_STATE=""; FC_STATE_READ=0; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || STAGE=""
@@ -735,7 +736,7 @@ assess_finished_claim_locked() { # KEY
   if [ "$STAGE" = "qa" ] && draft_during_qa && [[ "$PR" =~ ^[0-9]+$ ]]; then
     is_draft "$REPO_GH" "$PR"; DRAFT_RC=$?
     if [ "$DRAFT_RC" = 0 ]; then
-      FC_DECISION=release; FC_REASON="ticket $FIN_STATE with a draft pull request in QA"
+      FC_DECISION=release; FC_DRAFT_QA=1; FC_REASON="ticket $FIN_STATE with a draft pull request in QA"
       return 0
     elif [ "$DRAFT_RC" = 2 ]; then
       FC_DECISION=keep; FC_REASON="cannot read whether pull request #$PR is a draft"
@@ -1344,7 +1345,7 @@ retry_stale_dispatch() { # KEY
 process_finished_claim() { # KEY
   local K=$1 F RD SD
   F="$(claim_dir "$K")/state.json"
-  FIN_STATE=""; FC_DECISION=""; FC_REASON=""; FC_STATE_READ=0; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
+  FIN_STATE=""; FC_DECISION=""; FC_REASON=""; FC_DRAFT_QA=0; FC_STATE_READ=0; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then
     case "$(jq -r '.stage // empty' "$F" 2>/dev/null)" in ""|done|released) return 0;; esac
     echo "kept claim $K: claim lock busy"
@@ -1367,11 +1368,20 @@ process_finished_claim() { # KEY
   case "$FC_DECISION" in
     release)
       if [ "$DRY" = 1 ]; then
-        echo "would release claim $K (ticket $FIN_STATE)"
+        if [ "$FC_DRAFT_QA" = 1 ]; then
+          echo "would release claim $K (ticket $FIN_STATE, draft pull request in QA)"
+        else
+          echo "would release claim $K (ticket $FIN_STATE)"
+        fi
         dry_mark_claim_released "$K"
       elif "$CLAIMCTL" release "$K" released; then
-        echo "released claim $K (ticket $FIN_STATE)"
-        log "$K" cleanup "released claim: ticket $FIN_STATE (no label, comment or status change)"
+        if [ "$FC_DRAFT_QA" = 1 ]; then
+          echo "released claim $K (ticket $FIN_STATE, draft pull request in QA)"
+          log "$K" cleanup "released claim: ticket $FIN_STATE with a draft pull request in QA (no label, comment or status change)"
+        else
+          echo "released claim $K (ticket $FIN_STATE)"
+          log "$K" cleanup "released claim: ticket $FIN_STATE (no label, comment or status change)"
+        fi
         RD=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || RD=""
         [ -z "$RD" ] || rm -f "$(idle_marker_file "$K" "$RD")"
       else
