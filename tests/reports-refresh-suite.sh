@@ -523,6 +523,23 @@ refresh_req --json
 wait_done
 ok "a refresh that crosses UTC midnight keeps the previous day's factory and repository history" "jq -e --arg d '$PREV_DAY' '([.factory[] | select(.day == \$d)][0].tokens.total) == 999 and ([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 9 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")][0].mergeTimes.sampled) == 7' '$SF/state/reports/history.json' >/dev/null 2>&1"
 ok "a refresh that crosses UTC midnight records each result under its calculation day" "jq -e --arg d '$NEW_DAY' '([.factory[] | select(.day == \$d)][0].tokens.total) == 100 and ([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 1 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")][0].mergeTimes.sampled) == 3' '$SF/state/reports/history.json' >/dev/null 2>&1"
+# A daily refresh after midnight fills the new day from a still fresh result calculated the previous day.
+unset USAGE_BEFORE
+reset_env
+mkdir -p "$SF/state/reports"
+FILL_PREV_DAY="2027-01-01"
+FILL_NEW_DAY="2027-01-02"
+BEFORE_MIDNIGHT=$(iso_epoch "2027-01-01T23:55:00Z")
+AFTER_MIDNIGHT=$(iso_epoch "2027-01-02T00:02:00Z")
+printf '%s\n' "$BEFORE_MIDNIGHT" > "$T/fake-clock"
+export FAKE_CLOCK_FILE="$T/fake-clock"
+refresh_req --json; wait_done
+ok "a refresh before UTC midnight writes its results under that day" "jq -e --arg d '$FILL_PREV_DAY' '([.factory[] | select(.day == \$d)] | length) == 1 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")] | length) == 1' '$SF/state/reports/history.json' >/dev/null 2>&1"
+jq --arg d "$FILL_PREV_DAY" '(.factory |= map(if .day == $d then .tokens.total = 999 else . end)) | (.repositories |= map(if .day == $d then .mergeTimes.sampled = 7 else . end))' "$SF/state/reports/history.json" > "$SF/state/reports/history.json.tmp" && mv "$SF/state/reports/history.json.tmp" "$SF/state/reports/history.json"
+printf '%s\n' "$AFTER_MIDNIGHT" > "$T/fake-clock"
+: > "$STUB_LOG"
+refresh_req --json --daily; wait_done
+ok "a daily refresh after midnight fills today from a still fresh result calculated the previous day" "jq -e --arg p '$FILL_PREV_DAY' --arg d '$FILL_NEW_DAY' '([.factory[] | select(.day == \$p)][0].tokens.total) == 999 and ([.repositories[] | select(.day == \$p and .repository == \"storefront\")][0].mergeTimes.sampled) == 7 and ([.factory[] | select(.day == \$d)] | length) == 1 and ([.factory[] | select(.day == \$d)][0].tokens.total) == 100 and ([.factory[] | select(.day == \$d)][0].conversationSize.workers.measured) == 1 and ([.repositories[] | select(.day == \$d and .repository == \"storefront\")][0].mergeTimes.sampled) == 3' '$SF/state/reports/history.json' >/dev/null 2>&1 && [ \"\$(calls usage)\" = 0 ] && [ \"\$(calls context)\" = 0 ] && [ \"\$(calls merge)\" = 0 ]"
 unset USAGE_BEFORE FAKE_CLOCK_FILE
 
 echo "--- 11. cost"
