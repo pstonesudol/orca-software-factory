@@ -104,6 +104,17 @@ for bad in '0' '1.5' '"4"' 'true' 'null'; do
 done
 jq 'del(.limits.maxConcurrentChecks)' "$SFT/intake-policy.json" > "$T/mcc-missing.json"; "$V" "$T/mcc-missing.json" >"$T/log/mcc-missing" 2>&1; rc=$?
 ok "a policy with no limits.maxConcurrentChecks validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/mcc-missing'"
+echo "--- DEV-911: limits.planSplitLines validation"
+for good in 1 800 1500; do
+  jq ".limits.planSplitLines=$good" "$SFT/intake-policy.json" > "$T/psl-good.json"; "$V" "$T/psl-good.json" >"$T/log/psl-good" 2>&1; rc=$?
+  ok "limits.planSplitLines=$good validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/psl-good' && grep -q '^PASS  limits.planSplitLines' '$T/log/psl-good'"
+done
+for bad in '0' '1.5' '"800"' 'true' 'null' '-5'; do
+  jq ".limits.planSplitLines=$bad" "$SFT/intake-policy.json" > "$T/psl-bad.json"; "$V" "$T/psl-bad.json" >"$T/log/psl-bad" 2>&1; rc=$?
+  ok "limits.planSplitLines=$bad FAILs validation" "[ $rc = 1 ] && grep -q '^FAIL  limits.planSplitLines' '$T/log/psl-bad'"
+done
+jq 'del(.limits.planSplitLines)' "$SFT/intake-policy.json" > "$T/psl-missing.json"; "$V" "$T/psl-missing.json" >"$T/log/psl-missing" 2>&1; rc=$?
+ok "a policy with no limits.planSplitLines validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/psl-missing'"
 echo "--- DEV-606: validate-policy.sh checks merge.ciTotalWaitMaxMinutes"
 jq '.merge.ciTotalWaitMaxMinutes=45' "$SFT/intake-policy.json" > "$T/ctw-ok.json"; "$V" "$T/ctw-ok.json" >"$T/log/ctw-ok" 2>&1; rc=$?
 ok "a valid merge.ciTotalWaitMaxMinutes validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/ctw-ok' && grep -q '^PASS  merge.ciTotalWaitMaxMinutes' '$T/log/ctw-ok'"
