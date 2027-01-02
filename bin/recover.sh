@@ -173,6 +173,11 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
     echo "skip $K: stage $NS at the review round limit (owner question open); retry after bin/findings.sh resume $K"
     return 0
   fi
+  if [ "$RC" = 10 ]; then
+    echo "skip $K: stage $NS handled by the plan size check (no worker started); no attempt counted"
+    log "$K" recover "skip: stage $NS handled by the plan size check (no worker started), no attempt counted"
+    return 0
+  fi
   if start_rc_unknown "$RC"; then
     # The start result is unknown and a worker may be running (with any recorded dispatch kept at its stage).
     # Do not report the pause as resumed or as a clean failure; keep the claim active for the next sweep.

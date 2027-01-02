@@ -1,7 +1,7 @@
 #!/bin/bash
 # approval-diff.sh: shared forge retry and approval-diff comparison helpers, sourced by bin/merge.sh,
 # bin/clear-approval.sh and bin/approvals.sh (through clear-approval.sh). Depends on lib.sh, diff-checks.sh and the forge layer.
-# No behavior change: these functions used to live inline in bin/merge.sh; the approval cases in tests/merge-suite.sh guard the move.
+# No behavior change: these functions used to live inline in bin/merge.sh; the approval cases in tests/merge-approval-suite.sh guard the move.
 
 # gh_try CMD...: run a forge call up to 3 times (backoff 2s, then 5s). Stdout goes to the file $GH_TRY_FILE; the stderr of every
 # failed attempt is printed to the merge log (this script's output) instead of being discarded. Returns 1 only after the last attempt.
