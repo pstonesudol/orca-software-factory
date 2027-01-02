@@ -67,6 +67,9 @@ case "$*" in
       fi
     fi
     exit 0;;
+  "api repos/acme/test-app/commits/"*"/status")
+    [ -n "${STUB_COMMIT_STATUS_JSON:-}" ] && printf '%s\n' "$STUB_COMMIT_STATUS_JSON"
+    exit 0;;
   "pr list --repo "*)
     [ "${STUB_PRLIST_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
     [ "${STUB_PRLIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
@@ -4181,11 +4184,15 @@ rc=$(STUB_UNRESOLVED_THREADS=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"
 ok "another blocker beside the failing test check means no rerun, today's fix round starts" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start' '$STUB_LOG')\" = 1 ] && jq -e '.attempts==1 and (.testReruns == null)' '$F' >/dev/null && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
-# --dry prints WOULD and writes nothing.
+# --dry prints WOULD only when the read-only offer check says the rerun would be requested, and writes nothing.
 actions_reset
 claim fix 0
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 930 1 completed failure)"
+actions_detail 930 1 completed failure
+actions_jobs 930 "$(actions_job_obj 931 test completed failure)"
+actions_log 931 $'2026-01-02T00:00:01.0000000Z FAIL  dry rerun flake'
 cp "$F" "$T/dry-rerun.before"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run_dry)
 ok "--dry prints WOULD rerun failed tests and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun failed tests for ENG-1 PR 5: test' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/dry-rerun.before'"
@@ -4195,6 +4202,54 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' run_dry)
 ok "--dry does not rerun a non-test check name either" "[ $rc = 0 ] && ! grep -q 'WOULD rerun failed tests' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ]"
+# An unreadable run or a job cancelled by someone else means the real sweep starts a fix round, so --dry prints no WOULD.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 932 1 completed failure)"
+actions_jobs 932 "$(actions_job_obj 935 test completed failure)"
+touch "$STUB_ACTIONS_DIR/run-detail-932.fail"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run_dry)
+ok "--dry prints no WOULD when the run is unreadable" "[ $rc = 0 ] && ! grep -q 'WOULD rerun failed tests' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ]"
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 933 1 completed failure)"
+actions_detail 933 1 completed failure
+actions_jobs 933 "$(actions_job_obj 934 test completed cancelled)"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run_dry)
+ok "--dry prints no WOULD when a job was cancelled by someone else" "[ $rc = 0 ] && ! grep -q 'WOULD rerun failed tests' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ]"
+
+# F2: a saved pass does not hide a later failure on the same commit, which starts today's fix round with no POST.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+jq '.testReruns={def456:{test:{runId:911,attempt:1,phase:"requested",at:"'"$(date -u +%FT%TZ)"'",jobs:[],result:"pass"}}}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "a saved pass followed by a later failure starts today's fix round with no new POST" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && [ \"\$(grep -c '^orca orchestration worker-start' '$STUB_LOG')\" = 1 ] && jq -e '.attempts==1 and .testReruns.def456.test.result==\"pass\"' '$F' >/dev/null && ! grep -q 'test rerun in progress' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# The configured preMergeStatus context as the sole failing required check is rerun through the pm path.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+jq '.repositories["Test App"].checksRe="^(build|tests macOS)$" | .repositories["Test App"].requiredCheckCount=2 | .repositories["Test App"].preMergeStatus="tests macOS"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 950 1 completed failure)"
+actions_detail 950 1 completed failure 1
+actions_detail 950 2 completed success 2
+actions_detail 950 2 completed success
+actions_jobs 950 "$(actions_job_obj 951 "macOS suites 1" completed failure)"
+actions_log 951 $'2026-01-02T00:00:01.0000000Z FAILED: tests/mac-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  mac remediate flake'
+rc=$(STUB_COMMIT_STATUS_JSON='{"statuses":[{"context":"tests macOS","state":"failure","target_url":"https://github.com/acme/test-app/actions/runs/950"}]}' STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"tests macOS","state":"fail"}]' run)
+ok "a failing macOS preMergeStatus context is rerun through the pm path before any round" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 1 ] && grep -qx 950 '$STUB_RERUN_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: test rerun in progress for tests macOS' '$T/log/out' && jq -e '.attempts==0 and .testReruns.def456[\"tests macOS\"].phase==\"requested\" and (.testReruns.def456.tests == null)' '$F' >/dev/null"
+rc=$(STUB_COMMIT_STATUS_JSON='{"statuses":[{"context":"tests macOS","state":"success","target_url":"https://github.com/acme/test-app/actions/runs/950"}]}' STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"tests macOS","state":"pass"}]' run)
+ok "a later green macOS sweep logs the rerun pass once" "[ $rc = 0 ] && [ \"\$(grep -c 'test_rerun_pass' '$SFT/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: tests macOS on def456: macOS suites 1' '$SFT/logs/factory.jsonl' && jq -e '.testReruns.def456[\"tests macOS\"].result==\"pass\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+jq '.repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=1 | del(.repositories["Test App"].preMergeStatus)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
 # A stale in-flight entry follows today's path and still sends no POST.
 actions_reset

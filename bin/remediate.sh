@@ -1255,7 +1255,7 @@ while [ "$i" -lt "$COUNT" ]; do
     TR_PRS_JSON="[$PR]"
     # shellcheck disable=SC2034 # read by bin/test-rerun.sh
     TR_PR=$PR
-    [ "$DRY" = 1 ] || { test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" ci >/dev/null 2>&1 || true; }
+    [ "$DRY" = 1 ] || { test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" >/dev/null 2>&1 || true; }
     if [ -n "$CHECKS_FAILED_NAMES" ] && [ "${#BLOCKERS[@]}" -eq 1 ] && [ "${BLOCKERS[0]}" = "failing required checks: $CHECKS_FAILED_NAMES" ]; then
       TR_FAIL_NAMES=$(printf '%s\n' "$CHECKS_FAILED_NAMES" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sed '/^$/d')
       TR_ELIGIBLE=0
@@ -1276,18 +1276,35 @@ while [ "$i" -lt "$COUNT" ]; do
           unlock_claim; continue
         fi
         if [ -z "$TR_PRESENT" ]; then
-          if [ "$DRY" = 1 ]; then
-            echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
-            unlock_claim; continue
+          # The configured preMergeStatus context is a commit status, not a workflow job name: when it is the sole
+          # failing check, use the pm offer path (run id from the status target url) instead of the Linux job search.
+          TR_SIDE=ci
+          TR_OFFER_NAMES=$TR_FAIL_NAMES
+          TR_CTX=$(pre_merge_status 2>/dev/null) || TR_CTX=""
+          if [ -n "$TR_CTX" ] && [ "$TR_FAIL_NAMES" = "$TR_CTX" ]; then
+            TR_SIDE=pm
+            TR_OFFER_NAMES=""
           fi
-          TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" ci "$TR_FAIL_NAMES" "$PR" 2>/dev/null) || TR_OFFER="none"
-          case "$TR_OFFER" in
-            requested|wait)
-              TR_NAMES=$(printf '%s\n' "$TR_FAIL_NAMES" | tr '\n' ',' | sed 's/,$//')
-              echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
-              log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
-              unlock_claim; continue;;
-          esac
+          if [ "$DRY" = 1 ]; then
+            # Evaluate the same eligibility read-only so --dry matches what the real sweep would do.
+            TR_DRY=1
+            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" "$TR_SIDE" "$TR_OFFER_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
+            TR_DRY=0
+            case "$TR_OFFER" in
+              requested|wait)
+                echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
+                unlock_claim; continue;;
+            esac
+          else
+            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" "$TR_SIDE" "$TR_OFFER_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
+            case "$TR_OFFER" in
+              requested|wait)
+                TR_NAMES=$(printf '%s\n' "$TR_FAIL_NAMES" | tr '\n' ',' | sed 's/,$//')
+                echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+                log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
+                unlock_claim; continue;;
+            esac
+          fi
         fi
       fi
     fi
