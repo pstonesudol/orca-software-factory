@@ -2511,6 +2511,26 @@ fresh_claim
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean DRY_MERGE=1 FACTORY_CI_POLL_SECONDS=60 STUB_RUN_JOBS_SEQ=1 run)
 ok "the active limit with time left stops the run, reruns its cancelled jobs once and reaches the merge step" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 580 '$STUB_LOG.rerun' && grep -qx 580 '$STUB_LOG.cancel' && grep -q 'test rerun: active limit reached, stopping run 580' '$SF/logs/factory.jsonl' && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl'"
 
+# A failed test check with a sibling job still running in the same workflow counts as active time, so the active limit
+# still reaches the stop-and-rerun path instead of freezing until the overall timeout.
+set_repo_pol '.enabled=true | .merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes) | .repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=2 | .merge.ciTotalWaitMaxMinutes=43'
+actions_reset
+actions_set_runs abc123 "$(actions_run_obj 585 1 in_progress "")"
+_inprog_job=$(jq -cn '{total_count:1,jobs:[{id:586,name:"test",status:"in_progress",conclusion:null}]}')
+_cancelled_job=$(jq -cn '{total_count:1,jobs:[{id:586,name:"test",status:"completed",conclusion:"cancelled"}]}')
+_i=1; while [ "$_i" -le 42 ]; do printf '%s\n' "$_inprog_job" > "$T/actions/run-jobs-585-$_i.raw"; _i=$((_i+1)); done
+printf '%s\n' "$_cancelled_job" > "$T/actions/run-jobs-585-43.raw"
+actions_detail 585 1 in_progress ""
+actions_detail 585 1 completed cancelled 42
+actions_detail 585 2 completed success 43
+actions_detail 585 2 completed success 44
+actions_log 586 $'2026-01-02T00:00:01.0000000Z FAILED: tests/active-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  active clock flake'
+_r=1; while [ "$_r" -le 41 ]; do checks_seq "$_r" '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'; _r=$((_r+1)); done
+checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'
+fresh_claim
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean DRY_MERGE=1 FACTORY_CI_POLL_SECONDS=60 STUB_RUN_JOBS_SEQ=1 run)
+ok "a failed test check with a running sibling counts active time and reaches the stop-and-rerun path" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 585 '$STUB_LOG.rerun' && grep -qx 585 '$STUB_LOG.cancel' && grep -q 'test rerun: active limit reached, stopping run 585' '$SF/logs/factory.jsonl' && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl'"
+
 # Overall limit used up does not rerun.
 set_repo_pol '.enabled=true | .merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes) | .repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=2 | .merge.ciTotalWaitMaxMinutes=41'
 actions_reset

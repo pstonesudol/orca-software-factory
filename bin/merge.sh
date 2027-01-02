@@ -278,7 +278,9 @@ wait_gates() { # [CONTEXT]
           if [ -n "$head" ]; then offer=$(test_rerun_offer "$K" "$R" "$head" ci "$names" "$PR" 2>/dev/null) || offer="none"; fi
           case "$offer" in
             requested) active=0; last_queued=0;;
-            wait) last_queued=0;;
+            wait)
+              # A live test run with jobs still running counts as active time; only a pure queue wait freezes it.
+              if checks_queued_wait "$s"; then last_queued=1; else active=$((active+1)); last_queued=0; fi;;
             *) WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1;;
           esac
         elif checks_ok "$s"; then

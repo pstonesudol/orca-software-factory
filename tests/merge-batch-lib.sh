@@ -168,7 +168,14 @@ case "$*" in
     rest=${2#repos/acme/test-app/actions/runs/}; rid=${rest%%/jobs*}
     if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
       [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.fail" ] && { echo "gh: stub run jobs failure" >&2; exit 1; }
-      if [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.raw" ]; then
+      if [ -n "${STUB_RUN_JOBS_SEQ:-}" ]; then
+        n=$(cat "$STUB_ACTIONS_DIR/run-jobs-$rid.count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ACTIONS_DIR/run-jobs-$rid.count"
+        jf="$STUB_ACTIONS_DIR/run-jobs-$rid-$n.raw"; [ -f "$jf" ] || jf="$STUB_ACTIONS_DIR/run-jobs-$rid.raw"
+        if [ -f "$jf" ]; then
+          if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$jf"; else cat "$jf"; fi
+          exit $?
+        fi
+      elif [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.raw" ]; then
         if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; else cat "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; fi
         exit $?
       fi

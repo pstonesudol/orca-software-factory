@@ -917,7 +917,9 @@ wait_batch_gates() {
           if [ -n "$bkeys" ]; then offer=$(test_rerun_offer "$bkeys" "$R" "$BATCH_SHA" ci "$names" "" 2>/dev/null) || offer="none"; fi
           case "$offer" in
             requested) active=0; last_queued=0;;
-            wait) last_queued=0;;
+            wait)
+              # A live test run with jobs still running counts as active time; only a pure queue wait freezes it.
+              if checks_queued_wait "$s"; then last_queued=1; else active=$((active+1)); last_queued=0; fi;;
             *)
               WAIT_CI_MSG="CI failed: $(checks_brief "$s")"
               echo "$WAIT_CI_MSG"
