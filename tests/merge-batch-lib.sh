@@ -60,6 +60,9 @@ case "$*" in
       factory/batch/*) bhook=hook-term-test-create;;
       *) bhook="";;
     esac
+    rsuf=""
+    case "$branch" in *-r[0-9]|*-r[0-9][0-9]) rsuf="${branch##*-r}";; esac
+    if [ -n "$bhook" ] && [ -n "$rsuf" ] && [ -f "$(cpath "$bhook-r$rsuf")" ]; then bhook="$bhook-r$rsuf"; fi
     if [ -n "$bhook" ] && [ -f "$(cpath "$bhook")" ]; then
       rm -f "$(cpath "$bhook")"
       kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
@@ -114,13 +117,23 @@ case "$*" in
       echo "gh: HTTP 502 Bad Gateway" >&2
       exit 1
     fi
+    sfx=$(printf '%s' "$base" | sed -n 's/.*\(-r[0-9][0-9]*\)$/\1/p')
+    tip="$STUB_BUILD_TIP"
+    if [ -n "$sfx" ]; then
+      if [ -f "$(cpath "build-tip$sfx")" ]; then tip=$(cat "$(cpath "build-tip$sfx")"); fi
+      if [ "$sfx" = "-r2" ] && [ -n "${STUB_BUILD_TIP_R2:-}" ]; then tip="$STUB_BUILD_TIP_R2"; fi
+    fi
     if [ -f "$(cpath conflict-head)" ] && [ "$(cat "$(cpath conflict-head)")" = "$head" ]; then
       echo "gh: Merge conflict (HTTP 409)" >&2
       exit 1
     fi
-    printf '%s' "$STUB_BUILD_TIP" > "$(cpath "branch-$(safe "$base")")"
+    if [ -n "$sfx" ] && [ -f "$(cpath "conflict-head$sfx")" ] && [ "$(cat "$(cpath "conflict-head$sfx")")" = "$head" ]; then
+      echo "gh: Merge conflict (HTTP 409)" >&2
+      exit 1
+    fi
+    printf '%s' "$tip" > "$(cpath "branch-$(safe "$base")")"
     echo "merge-into $base $head" >> "$STUB_LOG.mi"
-    echo '{"sha":"'"$STUB_BUILD_TIP"'"}'
+    echo '{"sha":"'"$tip"'"}'
     exit 0;;
   "api repos/acme/test-app/commits/"*"/check-runs?per_page=100 --paginate --jq "*)
     rest=${2#repos/acme/test-app/commits/}; sha=${rest%%/check-runs*}
@@ -209,6 +222,55 @@ case "$*" in
     exit 0;;
   "api graphql "*)
     num=$(printf '%s' "$*" | sed -n 's/.*pullRequest(number:\([0-9][0-9]*\)).*/\1/p')
+    if [[ "$*" == *"pageInfo{hasNextPage endCursor}"* ]]; then
+      if [ -n "$num" ] && [ -f "$(cpath "fail-graphql-$num")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
+      n=0
+      if [ -n "$num" ]; then
+        n=$(cat "$(cpath "threads-count-$num")" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$(cpath "threads-count-$num")"
+      fi
+      ff="$(cpath "threads-fail-$num")"
+      if [ -n "$num" ] && [ -f "$ff" ]; then
+        lim=$(cat "$ff" 2>/dev/null)
+        if [ -z "$lim" ] || [ "$lim" = always ] || { [[ "$lim" =~ ^[0-9]+$ ]] && [ "$n" -le "$lim" ]; }; then
+          echo "gh: HTTP 500" >&2; exit 1
+        fi
+      fi
+      mf="$(cpath "threads-malformed-$num")"
+      if [ -n "$num" ] && [ -f "$mf" ]; then
+        lim=$(cat "$mf" 2>/dev/null)
+        if [ -z "$lim" ] || [ "$lim" = always ] || { [[ "$lim" =~ ^[0-9]+$ ]] && [ "$n" -le "$lim" ]; }; then
+          echo 'not json'; exit 0
+        fi
+      fi
+      oa="$(cpath "threads-open-after-$num")"
+      if [ -n "$num" ] && [ -f "$oa" ]; then
+        lim=$(cat "$oa" 2>/dev/null)
+        if [[ ! "$lim" =~ ^[0-9]+$ ]] || [ "$n" -gt "$lim" ]; then
+          cnt=1
+          cf="$(cpath "threads-open-count-$num")"
+          [ -f "$cf" ] && cnt=$(cat "$cf" 2>/dev/null)
+          [[ "$cnt" =~ ^[0-9]+$ ]] && [ "$cnt" -ge 1 ] || cnt=1
+          author=alice; [ -f "$(cpath "threads-author-$num")" ] && author=$(cat "$(cpath "threads-author-$num")")
+          path=src/app.sh; [ -f "$(cpath "threads-path-$num")" ] && path=$(cat "$(cpath "threads-path-$num")")
+          line=42; [ -f "$(cpath "threads-line-$num")" ] && line=$(cat "$(cpath "threads-line-$num")")
+          turl="https://github.com/acme/test-app/pull/$num#discussion_r1"
+          if [ -f "$(cpath "threads-url-$num")" ]; then turl=$(cat "$(cpath "threads-url-$num")"); fi
+          nodes='[]'
+          k=0
+          while [ "$k" -lt "$cnt" ]; do
+            k=$((k+1))
+            node=$(jq -cn --arg id "PRRT_${num}_${k}" --arg author "$author" --arg path "$path" --argjson line "$line" \
+              --arg url "$turl" --arg body "stub thread body $num $k" \
+              '{id:$id,isResolved:false,path:$path,line:$line,comments:{pageInfo:{hasNextPage:false},nodes:[{url:(if $url=="" then null else $url end),body:$body,author:{login:$author,__typename:"User"}}]}}')
+            nodes=$(printf '%s' "$nodes" | jq -c --argjson n "$node" '. + [$n]')
+          done
+          jq -cn --argjson nodes "$nodes" '{pageInfo:{hasNextPage:false,endCursor:null},nodes:$nodes}'
+          exit 0
+        fi
+      fi
+      printf '{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}\n'
+      exit 0
+    fi
     if [ -n "$num" ] && [ -f "$(cpath "fail-graphql-$num")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
     if [ -n "$num" ] && [ -f "$(cpath "unresolved-$num")" ]; then cat "$(cpath "unresolved-$num")"
     elif [ -f "$(cpath unresolved)" ]; then cat "$(cpath unresolved)"

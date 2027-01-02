@@ -12,7 +12,9 @@
   },
   "stages": {
     "skip": [],
-    "docsOnlyLabel": "docs-only"
+    "docsOnlyLabel": "docs-only",
+    "shortPlanLabel": "short-plan",
+    "normalPlanLabel": "normal-plan"
   },
   "overlap": {
     "enabled": true,

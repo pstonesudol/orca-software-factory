@@ -555,7 +555,35 @@ case "$*" in
     [ "${STUB_BASE_FILES_FAIL:-0}" = 1 ] && exit 1
     for f in ${STUB_BASE_FILES:-}; do echo "$f"; done; exit 0;;
   "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
-  "api graphql"*) echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api graphql"*)
+    if [[ "$*" == *"pageInfo{hasNextPage endCursor}"* ]]; then
+      n=$(cat "$STUB_THREADS_COUNTER" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_THREADS_COUNTER"
+      if [ -n "${STUB_THREADS_MOVE_HEAD_ON:-}" ] && [ "$n" = "$STUB_THREADS_MOVE_HEAD_ON" ] && [ -n "${STUB_THREADS_MOVED_TO:-}" ]; then printf '%s\n' "$STUB_THREADS_MOVED_TO" > "$STUB_HEAD_FILE"; fi
+      [ "${STUB_THREADS_FAIL_ALWAYS:-0}" = 1 ] && { echo "stub review thread read failure" >&2; exit 1; }
+      case " ${STUB_THREADS_FAIL_ON:-} " in *" $n "*) echo "stub review thread read failure" >&2; exit 1;; esac
+      case " ${STUB_THREADS_MALFORMED_ON:-} " in *" $n "*) echo 'not json'; exit 0;; esac
+      turl="${STUB_THREAD_URL-https://github.com/acme/test-app/pull/5#discussion_r1}"
+      if [ "${STUB_THREADS_OPEN:-0}" = 1 ] || { [ -n "${STUB_THREADS_OPEN_AFTER:-}" ] && [ "$n" -gt "$STUB_THREADS_OPEN_AFTER" ]; }; then
+        jq -cn --arg id "${STUB_THREAD_ID:-PRRT_1}" --arg author "${STUB_THREAD_AUTHOR:-alice}" \
+          --arg path "${STUB_THREAD_PATH:-src/app.sh}" --argjson line "${STUB_THREAD_LINE:-42}" \
+          --arg url "$turl" --arg body "${STUB_THREAD_BODY:-stub thread body}" \
+          '{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:$id,isResolved:false,path:$path,line:$line,comments:{pageInfo:{hasNextPage:false},nodes:[{url:(if $url=="" then null else $url end),body:$body,author:{login:$author,__typename:"User"}}]}}]}'
+      else
+        printf '{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}\n'
+      fi
+      exit 0
+    fi
+    if [ -n "${STUB_UNRESOLVED_COUNTER:-}" ]; then
+      uc=$(cat "$STUB_UNRESOLVED_COUNTER" 2>/dev/null || echo 0); uc=$((uc+1)); echo "$uc" > "$STUB_UNRESOLVED_COUNTER"
+    else
+      uc=999
+    fi
+    if [ -n "${STUB_UNRESOLVED_AFTER_COUNT:-}" ] && [ "$uc" -le "$STUB_UNRESOLVED_AFTER_COUNT" ]; then
+      echo 0
+    else
+      echo "${STUB_UNRESOLVED_THREADS:-0}"
+    fi
+    exit 0;;
   "api repos/"*"/pulls/"*"/reviews"*"authorIsBot"*)
     # forge_github_list_reviews's own --jq filter is the only one of the two reviews readers that asks for authorIsBot.
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews api failure" >&2; exit 1; }
@@ -707,13 +735,13 @@ echo "sleep $*" >> "$STUB_LOG"
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count" STUB_COMMENTS_COUNTER="$T/comments-count"
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count" STUB_COMMENTS_COUNTER="$T/comments-count" STUB_THREADS_COUNTER="$T/threads-count" STUB_UNRESOLVED_COUNTER="$T/unresolved-count"
 git_init_fast "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 # the stub diff hash must match what bin/lib.sh or merge.sh computes; the review comment line is rebuilt from the real hash below
 mkdir -p "$SF/state/claims/test-app/ENG-1"; echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
-run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_LOG.cancel" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER" "$STUB_COMMENTS_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_LOG.cancel" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER" "$STUB_COMMENTS_COUNTER" "$STUB_THREADS_COUNTER" "$STUB_UNRESOLVED_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
 
 # DEV-658: a start killed before it recorded its dispatch leaves a live mark, so merge.sh stops without touching the claim.
 WT_MARK="$HOME/orca/workspaces/test-app/eng-1-wt"
@@ -2227,5 +2255,136 @@ ok "a label only containing security still fails as needs human (exit 2) and nev
 unset STUB_APPROVED
 
 ok "merge.sh sources the shared bin/merge-verify.sh with verify_common and review_comment_ok" "grep -q 'merge-verify.sh' '$D/bin/merge.sh' && grep -q 'verify_common()' '$D/bin/merge-verify.sh' && grep -q 'review_comment_ok()' '$D/bin/merge-verify.sh'"
+
+echo "--- DEV-862: review thread polling during the gated merge wait"
+cat > "$T/d862-updated.sh" <<EOS
+#!/bin/bash
+: > "$T/d862-updated"
+EOS
+chmod +x "$T/d862-updated.sh"
+# 1. The interval helper reads at 180, 360 and 540 seconds and never between, recording THREAD_POLL_LAST on a due
+#    check, and an invalid factory override falls back to 180 seconds.
+interval_out=$(bash -c '
+  . "$1/bin/merge-verify.sh"
+  T_NOW=0
+  now_epoch() { echo "$T_NOW"; }
+  FACTORY_THREAD_POLL_SECONDS=180
+  thread_poll_start
+  due=""
+  t=0
+  while [ "$t" -le 600 ]; do
+    T_NOW=$t
+    if thread_poll_due; then due="$due $t"; fi
+    t=$((t + 30))
+  done
+  echo "due:$due"
+  FACTORY_THREAD_POLL_SECONDS=abc
+  thread_poll_start
+  echo "invalid:$THREAD_POLL_SECONDS"
+  FACTORY_THREAD_POLL_SECONDS=-3
+  thread_poll_start
+  echo "negative:$THREAD_POLL_SECONDS"
+  T_NOW=0
+  FACTORY_THREAD_POLL_SECONDS=0
+  thread_poll_start
+  T_NOW=1
+  echo "zero-last:$THREAD_POLL_LAST"
+  T_NOW=5
+  thread_poll_due && echo "zero-due"
+' _ "$SF" 2>&1)
+ok "interval helper reads at 180, 360 and 540 seconds and not between" "printf '%s\n' '$interval_out' | grep -qx 'due: 180 360 540'"
+ok "an invalid or negative override falls back to 180 seconds" "printf '%s\n' '$interval_out' | grep -qx 'invalid:180' && printf '%s\n' '$interval_out' | grep -qx 'negative:180'"
+ok "a zero override is accepted and reads every round" "printf '%s\n' '$interval_out' | grep -qx 'zero-last:0' && printf '%s\n' '$interval_out' | grep -qx 'zero-due'"
+
+# 2. A thread opens while both sides are pending: exit 2, the message names the comment without merging, the macOS
+#    run this merge started is cancelled once, and the locks are released with the claim still at stage merging.
+pms_pol
+fresh_claim
+rm -f "$T/macos-count" "$T/d862-updated" "$T/d862-updated.count"
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 \
+  STUB_ON_UPDATE_BRANCH="$T/d862-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/d862-updated" STUB_CHECKS_AFTER_UPDATE_PENDING=10 \
+  STUB_THREADS_OPEN_AFTER=1 STUB_THREAD_AUTHOR=alice STUB_THREAD_PATH=src/app.sh STUB_THREAD_LINE=42 \
+  STUB_THREAD_URL='https://github.com/acme/test-app/pull/5#discussion_r4242' \
+  STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" \
+  STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' run)
+ok "thread opens during the both-sides-pending wait: exit 2, names author, path, line and url, no merge" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1: alice src/app.sh:42 https://github.com/acme/test-app/pull/5#discussion_r4242' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "thread stop logs NEEDS HUMAN under the ticket" "grep -q 'NEEDS HUMAN: unresolved review threads: 1:' '$SF/logs/factory.jsonl'"
+ok "thread stop cancels the macOS run this merge started once on the same head" "[ \"\$(wc -l < '$STUB_LOG.cancel' | tr -d ' ')\" = 1 ] && grep -qx '424242' '$STUB_LOG.cancel' && grep -q 'preMergeStatus tests macOS: cancelled run 424242 on abc123' '$T/out'"
+ok "thread stop releases the PR, claim and merge-queue locks and leaves the claim at stage merging" "[ ! -d '$SF/state/locks/claim-test-app-ENG-1' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -d '$SF/state/locks/merge-queue-test-app' ] && jq -e '.stage==\"merging\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null"
+
+# 3. The comment body and control characters never reach the output or the log; dashes become hyphens and the name is
+#    capped.
+pms_pol
+fresh_claim
+bad_author=$(printf 'bob\n\033bad\342\200\224name')
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 STUB_THREADS_OPEN=1 \
+  STUB_THREAD_AUTHOR="$bad_author" STUB_THREAD_PATH='src/app.sh' STUB_THREAD_LINE=7 \
+  STUB_THREAD_BODY='SECRET_COMMENT_BODY_DO_NOT_PRINT' STUB_MACOS_STATUS=success run)
+ok "thread stop prints a cleaned name with control characters stripped and dashes replaced" "[ $rc = 2 ] && grep -q '^unresolved review threads: 1: bobbad-name src/app.sh:7 ' '$T/out' && ! LC_ALL=C grep -q \"\$(printf '\\033')\" '$T/out' && ! LC_ALL=C grep -q \"\$(printf '\\342\\200\\224')\" '$T/out'"
+ok "the comment body never reaches the output or the log" "! grep -q 'SECRET_COMMENT_BODY_DO_NOT_PRINT' '$T/out' && ! grep -q 'SECRET_COMMENT_BODY_DO_NOT_PRINT' '$SF/logs/factory.jsonl'"
+
+# 4. The macOS run was already pending on arrival: exit 2 and no cancel call.
+pms_pol
+fresh_claim
+rm -f "$T/macos-count"
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 STUB_THREADS_OPEN=1 \
+  STUB_MACOS_STATUS=pending STUB_MACOS_COUNTER="$T/macos-count" \
+  STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' run)
+ok "a macOS run already pending on arrival: thread stop exits 2 with no cancel call" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1:' '$T/out' && [ ! -s '$STUB_LOG.cancel' ]"
+
+# 5. The status names a different run than the recorded one: exit 2 and no cancel call.
+pms_pol
+fresh_claim
+rm -f "$T/macos-count"
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 \
+  STUB_THREADS_OPEN_AFTER=1 STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" \
+  STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' \
+  STUB_MACOS_URL_SWITCH_AFTER=2 STUB_MACOS_REPLACEMENT_URL='https://github.com/acme/test-app/actions/runs/777777' run)
+ok "a replacement run behind the status is never cancelled as this merge's own" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1:' '$T/out' && [ ! -s '$STUB_LOG.cancel' ] && grep -q 'run 777777 .* is not the run 424242 this merge started, leaving it alone' '$T/out'"
+
+# 6. The macOS side already passed and only Linux is pending: exit 2 and no cancel call.
+pms_pol
+fresh_claim
+rm -f "$T/d862-updated" "$T/d862-updated.count"
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 STUB_THREADS_OPEN=1 \
+  STUB_ON_UPDATE_BRANCH="$T/d862-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/d862-updated" STUB_CHECKS_AFTER_UPDATE_PENDING=10 \
+  STUB_MACOS_STATUS=success run)
+ok "macOS already passed with only Linux pending: thread stop exits 2 and makes no cancel call" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1:' '$T/out' && [ ! -s '$STUB_LOG.cancel' ]"
+
+# 7. The head moves in the same round as a new thread: exit 6 wins and no cancel call is made.
+pms_pol
+fresh_claim
+rm -f "$T/macos-count"
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 STUB_THREADS_OPEN=1 \
+  STUB_THREADS_MOVE_HEAD_ON=1 STUB_THREADS_MOVED_TO=def456 \
+  STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" \
+  STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' run)
+ok "a head move in the same round as a new thread exits 6 and never cancels the run" "[ $rc = 6 ] && grep -q 'head moved from abc123 to def456 while waiting for tests macOS' '$T/out' && ! grep -q 'unresolved review threads' '$T/out' && [ ! -s '$STUB_LOG.cancel' ]"
+
+# 8. A failed read and a malformed answer do not stop the wait: one output and log line per failed read and the merge
+#    completes.
+pms_pol
+fresh_claim
+rm -f "$T/macos-count"
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 STUB_THREADS_FAIL_ON=1 STUB_THREADS_MALFORMED_ON=2 \
+  STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=3 STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "a failed list read and a malformed answer keep the wait going and the merge completes" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && ! grep -q 'NEEDS HUMAN' '$T/out'"
+ok "each failed or malformed list read logs one output line and one log line" "[ \$(grep -c 'could not read the review threads of PR 5 while waiting, still waiting' '$T/out') = 2 ] && [ \$(grep -c 'could not read the review threads of PR 5 while waiting, still waiting' '$SF/logs/factory.jsonl') = 2 ]"
+
+# 9. Every list read fails and the final count read reports one thread: no merge, exit 2 from verify_common.
+pms_pol
+fresh_claim
+rm -f "$T/macos-count"
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 STUB_THREADS_FAIL_ALWAYS=1 \
+  STUB_UNRESOLVED_THREADS=1 STUB_UNRESOLVED_AFTER_COUNT=2 \
+  STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=2 STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "all list reads failing still leaves the final check to block with exit 2" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "the wait logged its failed list reads before the final check blocked" "grep -q 'could not read the review threads of PR 5 while waiting, still waiting' '$SF/logs/factory.jsonl'"
+
+# 10. No preMergeStatus: no list query is made even with a zero poll interval.
+set_repo_pol '.enabled=true | .merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes)'
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 FACTORY_THREAD_POLL_SECONDS=0 run)
+ok "without preMergeStatus no review thread list query is made" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q 'pageInfo{hasNextPage endCursor}' '$STUB_LOG' && ! grep -q 'could not read the review threads' '$SF/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
