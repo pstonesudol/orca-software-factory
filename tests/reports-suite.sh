@@ -868,6 +868,22 @@ elapsed_ms=$(( $(_now_ms) - start_ms ))
 ok "400 days of history with seven repositories answers within 10 seconds" "[ $RC = 0 ] && [ \$elapsed_ms -le 10000 ]"
 ok "400 days of history with seven repositories keeps slow reports and 30 day rows" "jq -e '(.slowReports | type) == \"object\" and (.history.factory | length) == 30 and (.history.repositories | length) == 210 and ([.history.repositories[] | select(.missing == true)] | length) == 0 and (.history.repositories[-1].mergeTimes.sampled == 1)' '$T/out.json' >/dev/null 2>&1"
 
+echo "--- 7d. history project names after a rename"
+REN="$T/renamed"
+mkdir -p "$REN/state/reports"
+jq -n '{repositories: {"Z New Project": {github: "acme/storefront", slug: "storefront"}}}' > "$REN/intake-policy.json"
+OLD_DAY=$(jq -nr --arg d "$GOOD_DAY" '($d + "T00:00:00Z" | fromdateiso8601 - 86400 | strftime("%Y-%m-%d"))')
+jq -n --arg old "$OLD_DAY" --arg now "$GOOD_DAY" '{
+  schemaVersion: 1, note: "x", factory: [],
+  repositories: [
+    {day:$old, project:"A Old Project", repository:"storefront", mergeTimes:{sampled:1,truncated:false}},
+    {day:$now, project:"Z New Project", repository:"storefront", mergeTimes:{sampled:2,truncated:false}}
+  ]
+}' > "$REN/state/reports/history.json"
+run_dir "$REPORTS" "$REN" "$GOOD_LOG" "$GOOD_SCORES" 7
+# shellcheck disable=SC2034 # OLD_DAY is read inside eval
+ok "history renders every day's project name after a repository project rename" "jq -e --arg old \"\$OLD_DAY\" --arg now \"\$GOOD_DAY\" '([.history.repositories[] | select(.day == \$now)][0].project) == \"Z New Project\" and ([.history.repositories[] | select(.missing == false and .project == \"A Old Project\")] | length) == 1' '$T/out.json' >/dev/null 2>&1"
+
 echo "--- 8. read only"
 : > "$STUB_LOG"
 mkdir -p "$T/tmpempty"

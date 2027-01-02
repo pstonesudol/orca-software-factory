@@ -446,7 +446,7 @@ if [ "$SLOW_MS" -gt 0 ]; then
                ($sr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository})
              ] | sort_by([.repository, (.project // "")]) | unique_by(.repository)) as $repos
           | ([ $repos[] | (.project, .repository) ]
-             + [ $hr_index | to_entries[] | .value | (.project, .repository) ]
+             + [ $hr_index | to_entries[] | .value | to_entries[] | .value | (.project, .repository) ]
              | map(select(type == "string")) | unique) as $hist_names
           | (reduce $hist_names[] as $n ({}; .[$n] = ($n | clean_name($home)))) as $clean_names
           | {
