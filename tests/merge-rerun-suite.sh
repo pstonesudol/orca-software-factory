@@ -336,4 +336,18 @@ rm -f "$T/macos-count"
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=behind STUB_UPDATE_HEAD=def456 STUB_MACOS_STATUS=failure STUB_MACOS_STATUS_SHA=def456 STUB_MACOS_SUCCESS_AFTER_READS=4 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/700' run)
 ok "a preMergeStatus context inside checksRe waits on the PM rerun and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 700 '$STUB_LOG.rerun' && [ \"\$(grep -c 'test_rerun_pass' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: tests macOS on def456' '$SF/logs/factory.jsonl'"
 
+# A new head pushed during an ungated wait after the rerun entry finished is refreshed, so its own failure is never
+# judged with the old commit's saved rerun pass.
+set_repo_pol '.enabled=true | .merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes) | .repositories["Test App"].checksRe="^(build|test)$" | .repositories["Test App"].requiredCheckCount=2 | .merge.ciTotalWaitMaxMinutes=1'
+actions_reset
+actions_set_runs abc123 "$(actions_run_obj 720 1 completed success)"
+actions_detail 720 1 completed success
+actions_jobs 720 "$(actions_job_obj 721 test completed success)"
+checks_seq 1 '[{"name":"build","state":"pending","queued":true},{"name":"test","state":"pass"}]'
+checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'
+fresh_claim
+jq '.testReruns={abc123:{test:{runId:720,attempt:1,phase:"requested",at:"2026-01-01T00:00:00Z",jobs:[{name:"test",suites:["tests/a-suite.sh"],tests:["a passed test"],readable:true}],result:"pass"}}}' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/ch" && mv "$T/ch" "$SF/state/claims/test-app/ENG-1/state.json"
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO=def456 FACTORY_CI_POLL_SECONDS=2400 run)
+ok "a new head after a saved rerun pass is refreshed and its failing test exits as CI failed instead of waiting on the old pass" "[ $rc = 2 ] && grep -q 'CI failed' '$T/out' && ! grep -q 'CI timeout' '$T/out' && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 0 ] && [ ! -e '$STUB_LOG.merge' ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
