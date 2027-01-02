@@ -285,6 +285,26 @@ jq -n --arg s "$SHA" '{testReruns:{($s):{"tests a":{runId:153,attempt:1,phase:"s
 p=$(test_rerun_poll DEV-30 acme/repo "$SHA" ci)
 ok "a refused shared POST fails both stopped checks with one POST" "printf '%s\n' '$p' | grep -q '^failed	tests a$' && printf '%s\n' '$p' | grep -q '^failed	tests b$' && [ \$(wc -l < '$POSTS' | tr -d ' ') = 1 ] && jq -e --arg s '$SHA' --arg a 'tests a' --arg b 'tests b' '.testReruns[\$s][\$a].result==\"fail\" and .testReruns[\$s][\$b].result==\"fail\"' '$CLAIM_BASE/DEV-30/state.json' >/dev/null"
 
+echo "--- a stale stopping entry stays requested after the POST when the old attempt is still reported"
+OLD_AT=$(date -u -r $(( $(date -u +%s) - 600 )) +%FT%TZ 2>/dev/null || date -u -d "@$(( $(date -u +%s) - 600 ))" +%FT%TZ)
+reset_stub; rm -rf "$CLAIM_BASE/DEV-31"; mkstate DEV-31
+put_run 160 1 completed cancelled
+put_jobs 160 '[{"id":161,"name":"tests","status":"completed","conclusion":"cancelled"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  stopped test\n' > "$STUB/log-161.txt"
+jq -n --arg s "$SHA" --arg at "$OLD_AT" '{testReruns:{($s):{tests:{runId:160,attempt:1,phase:"stopping",at:$at,jobs:[],result:null,activeReset:true}}}}' > "$CLAIM_BASE/DEV-31/state.json"
+p1=$(test_rerun_poll DEV-31 acme/repo "$SHA" ci)
+p2=$(test_rerun_poll DEV-31 acme/repo "$SHA" ci)
+ok "a stopping entry older than 5 minutes stays inflight after an accepted POST while the old attempt is reported" "printf '%s\n' '$p1' | grep -q '^inflight	tests$' && printf '%s\n' '$p2' | grep -q '^inflight	tests$' && [ \$(wc -l < '$POSTS' | tr -d ' ') = 1 ] && jq -e --arg s '$SHA' '.testReruns[\$s].tests | (.phase==\"requested\" and .result==null)' '$CLAIM_BASE/DEV-31/state.json' >/dev/null"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-32"; mkstate DEV-32
+put_run 162 1 completed cancelled
+put_jobs 162 '[{"id":163,"name":"tests a","status":"completed","conclusion":"cancelled"},{"id":164,"name":"tests b","status":"completed","conclusion":"cancelled"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  stopped test a\n' > "$STUB/log-163.txt"
+printf '2026-01-02T00:00:01.0000000Z FAIL  stopped test b\n' > "$STUB/log-164.txt"
+jq -n --arg s "$SHA" --arg at "$OLD_AT" '{testReruns:{($s):{"tests a":{runId:162,attempt:1,phase:"stopping",at:$at,jobs:[],result:null},"tests b":{runId:162,attempt:1,phase:"stopping",at:$at,jobs:[],result:null}}}}' > "$CLAIM_BASE/DEV-32/state.json"
+p1=$(test_rerun_poll DEV-32 acme/repo "$SHA" ci)
+p2=$(test_rerun_poll DEV-32 acme/repo "$SHA" ci)
+ok "a sibling stopping entry older than 5 minutes also stays inflight after the shared POST" "printf '%s\n' '$p1' | grep -q '^inflight	tests a$' && printf '%s\n' '$p1' | grep -q '^inflight	tests b$' && printf '%s\n' '$p2' | grep -q '^inflight	tests a$' && printf '%s\n' '$p2' | grep -q '^inflight	tests b$' && [ \$(wc -l < '$POSTS' | tr -d ' ') = 1 ] && jq -e --arg s '$SHA' --arg a 'tests a' --arg b 'tests b' '.testReruns[\$s][\$a].result==null and .testReruns[\$s][\$b].result==null' '$CLAIM_BASE/DEV-32/state.json' >/dev/null"
+
 echo "--- batch state on every member and one batch pass line"
 reset_stub; rm -rf "$CLAIM_BASE/DEV-11" "$CLAIM_BASE/DEV-12"; mkstate DEV-11; mkstate DEV-12
 put_run 120 1 completed failure 1

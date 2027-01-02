@@ -237,7 +237,7 @@ test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
       printf 'readerr\n%s\n' "$entry"; return 0
     fi
     if [ "${b:-0}" -gt "${attempt:-0}" ]; then
-      newentry=$(printf '%s' "$entry" | jq -c '.phase="requested"')
+      newentry=$(printf '%s' "$entry" | jq -c --arg at "$(_tr_now)" '.phase="requested" | .at=$at')
       _tr_set_entry "$key" "$sha" "$chk" "$newentry" || true
       printf 'inflight\n%s\n' "$newentry"; return 0
     fi
@@ -261,14 +261,17 @@ test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
         printf 'failed\n%s\n' "$newentry"; return 0
       fi
       jobs=$(printf '%s' "$sib" | jq -c '.jobs // []')
-      newentry=$(printf '%s' "$entry" | jq -c --argjson j "$jobs" '.jobs=$j | .phase="requested"')
+      # Refresh at with the transition so the lost-request guard counts from when the rerun was confirmed.
+      newentry=$(printf '%s' "$entry" | jq -c --argjson j "$jobs" --arg at "$(_tr_now)" '.jobs=$j | .phase="requested" | .at=$at')
       _tr_set_entry "$keys" "$sha" "$chk" "$newentry" >/dev/null 2>&1 || true
       printf 'inflight\n%s\n' "$newentry"; return 0
     fi
     # Our cancelled run has ended; send the one POST now and mark requested.
     allow=1
     jobs=$(_tr_collect_jobs "$repo" "$run_id" "$allow") || jobs=$(printf '%s' "$entry" | jq -c '.jobs // []')
-    newentry=$(printf '%s' "$entry" | jq -c --argjson j "$jobs" '.jobs=$j | .phase="requested"')
+    # Refresh at here too: stopping may have outlived the 5 minute lost-request guard, and GitHub can still report
+    # the old completed attempt right after the POST is accepted.
+    newentry=$(printf '%s' "$entry" | jq -c --argjson j "$jobs" --arg at "$(_tr_now)" '.jobs=$j | .phase="requested" | .at=$at')
     _tr_set_entry "$key" "$sha" "$chk" "$newentry" || true
     _tr_log_request "$keys" "$sha" "$run_id" "$(jq -cn --arg c "$chk" '[$c]')"
     cr_rerun_failed "$repo" "$run_id" >/dev/null 2>&1; post_rc=$?
