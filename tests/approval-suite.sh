@@ -388,6 +388,14 @@ STUB_PR_STATE=closed STUB_WORKER_LIST_RAW='not json' GH_TRY_FAST=1 FACTORY_PROJE
 ok "an unreadable mark on a closed PR's claim: also left untouched, no needs-human label" "[ $rc = 0 ] && grep -q 'start in progress for ENG-1 and Orca could not be read; not touching the claim' '$T/out' && jq -e '.stage==\"awaiting-approval\" and .startInProgress.stage==\"fix\"' '$ST' >/dev/null && ! grep -q 'orca linear label add' '$STUB_LOG'"
 "$SF/bin/claimctl.sh" set-field ENG-1 startInProgress null
 
+echo "--- DEV-866: approvals.sh prunes short review scopes when a pull request closes"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"
+printf '%s\n' '{"shortReviewsUsed":1,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[{"repo":"acme/test-app","pr":5,"head":"a","approvedBase":"b","paths":["a.sh"],"at":"x"},{"repo":"acme/test-app","pr":6,"head":"c","approvedBase":"d","paths":["b.sh"],"at":"x"}]}' > "$SF/state/short-review.json"
+: > "$STUB_LOG"
+STUB_PR_STATE=closed STUB_WORKER_LIST='{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}' GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null; rc=$?
+ok "a closed pull request prunes only its short review scope" "[ $rc = 0 ] && [ \"\$(jq -r '.scopes|length' '$SF/state/short-review.json')\" = 1 ] && [ \"\$(jq -r '.scopes[0].pr' '$SF/state/short-review.json')\" = 6 ]"
+rm -f "$SF/state/short-review.json"
+
 echo "--- DEV-614: a clean base merge keeps the review and approval"
 APG="$T/gitproof"; mkdir -p "$APG"
 git init -q --bare -b main "$APG/origin.git"

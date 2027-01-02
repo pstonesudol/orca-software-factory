@@ -1443,4 +1443,30 @@ env -u FACTORY_SCRIPT_START FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" se
 WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-lead-taken-moved" 2>&1; rc=$?
 ok "after take and a move, a handoff ready an hour ago no longer releases the claim" "[ $rc = 0 ] && ! grep -q 'session handoff' '$T/log/wd-lead-taken-moved' && ! grep -q 'worker-release\|needs-human' '$STUB_LOG' && jq -e '.stage==\"qa\" and (has(\"leadPending\")|not) and (has(\"leadReadyAt\")|not) and (has(\"leadTakenAt\")|not)' '$F' >/dev/null"
 
+echo "--- DEV-866: a held short review is review work in flight and parks on timeout"
+state review "$NOW" "" "$NOW"
+jq '.shortReviewPending={head:"aaaa1111",shortBase:"bbbb2222",verdict:"APPROVED",findingsFile:"/dev/null",at:"2026-01-01T00:00:00Z"} | .reviewMode="full" | .reviewScopeHead="aaaa1111"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-short-held" 2>&1; rc=$?
+ok "held short review: watchdog keeps it as review work in flight and probes no worker" "[ $rc = 0 ] && grep -q 'ok ENG-1: review work in flight' '$T/log/wd-short-held' && ! grep -q 'WOULD release' '$T/log/wd-short-held' && ! grep -q 'worker-show\|worker-stop\|needs-human' '$STUB_LOG' && jq -e '.stage==\"review\" and .shortReviewPending.head==\"aaaa1111\"' '$F' >/dev/null"
+state review "$OLD" "" "$OLD"
+jq '.shortReviewPending={head:"aaaa1111",shortBase:"bbbb2222",verdict:"APPROVED",findingsFile:"/dev/null",at:"2026-01-01T00:00:00Z"} | .reviewMode="full" | .reviewScopeHead="aaaa1111"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+cp "$F" "$T/wd-short-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-short-dry" 2>&1; rc=$?
+ok "held short review on timeout --dry: WOULD release through the normal timeout path and change nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1: stage review idle' '$T/log/wd-short-dry' && ! grep -q 'WOULD park' '$T/log/wd-short-dry' && cmp -s '$F' '$T/wd-short-before'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-short-timeout" 2>&1; rc=$?
+ok "held short review on timeout: releases the claim with needs-human instead of parking forever" "[ $rc = 0 ] && grep -q '^released ENG-1: stage review idle' '$T/log/wd-short-timeout' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+state review "$NOW" "" "$NOW"
+jq '.reviewNeedsFullHead="cccc3333" | .reviewMode="full" | .reviewScopeHead="cccc3333"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-short-discarded" 2>&1; rc=$?
+ok "discarded short verdict is review work in flight, never settled" "[ $rc = 0 ] && grep -q 'ok ENG-1: review work in flight' '$T/log/wd-short-discarded' && ! grep -q 'WOULD release' '$T/log/wd-short-discarded' && ! grep -q 'worker-show\|needs-human' '$STUB_LOG'"
+state review "$NOW" "" "$NOW"
+jq '.reviewApproved=true | .reviewPostedHead="cccc3333" | .reviewNeedsFullHead="cccc3333" | .reviewMode="full" | .reviewScopeHead="cccc3333"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-short-posted" 2>&1; rc=$?
+ok "a needs full marker already satisfied by a posted head is not review work in flight" "[ $rc = 0 ] && ! grep -q 'review work in flight' '$T/log/wd-short-posted' && grep -q 'ok ENG-1: stage review' '$T/log/wd-short-posted' && ! grep -q 'WOULD release' '$T/log/wd-short-posted'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

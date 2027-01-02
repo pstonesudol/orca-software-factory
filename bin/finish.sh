@@ -19,6 +19,7 @@ if [ $rc -ne 0 ]; then
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 S=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state); [ "$S" = "merged" ] || { echo "PR $PR is $S, not merged"; exit 1; }
+short_review_prune_scopes "$PR" >/dev/null 2>&1 || true
 for _ in 1 2 3 4; do orca linear status set "$K" --to Done 2>&1 | grep -q -E "Set $K to Done" && break; sleep 5; done
 LINEAR_ISSUE=$(orca linear issue "$K" --json)
 CUR=$(printf '%s' "$LINEAR_ISSUE" | jq -r .result.issue.state.name); [ "$CUR" = "Done" ] || { echo "Linear status is $CUR"; exit 1; }

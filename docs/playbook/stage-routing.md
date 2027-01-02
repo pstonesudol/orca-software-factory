@@ -60,3 +60,15 @@ Language rules live in `bin/review-rules.sh` as one `rules_<lang>` heredoc per l
 Shell matches `.sh`, `.bash`, `.zsh` and extensionless shell scripts by shebang, Python matches `.py`, and TypeScript and JavaScript match `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs` and `.cjs`.
 To add rules for a language, add a `rules_<lang>` function in `bin/review-rules.sh`, add its extensions and shebang check to `cmd_rules`, add a test case to `tests/review-rules-suite.sh` that proves a diff with only that language gets its rules and no others, and keep the block to about 40 lines ending with the concrete failure rule.
 Paths and rule text travel as data through the request body file and the list file, never as commands, and every rule block tells the reviewer to report only a problem it can explain with a concrete failure.
+
+## Stage routing: short review scope (DEV-866)
+Both routes call `bin/review-scope.sh decide <ISSUE> <PR> <HEAD>` before building the review request and restore the prior review scope fields when the request fails to start.
+A short review request reviews `git diff <approved-head>..<HEAD>` and the code it touches, and a base merge only range says it holds only a clean merge with no own changed lines and asks the reviewer to check the touched code against the new base.
+Every reviewer reply carries a `SCOPE:` line naming SHORT with the approved base, FULL, or NEEDS-FULL.
+A reply whose SCOPE line does not match the requested scope is rejected.
+A reply with no SCOPE line is accepted as a full review only on a claim that has no scope fields, such as a request made before this upgrade.
+A short verdict in the trial is held with no comment and no round until the companion full review arrives, and one combined comment with both verdicts is posted when it does.
+Both review routes return SHORT-HELD (exit 8) and the Factory Lead starts the companion full review of the same head.
+A short verdict after the trial posts one comment with mode short, while a short verdict while stopped or reported NEEDS-FULL is discarded with SHORT-DISCARDED (exit 9), posts nothing and requires a full review of the same head.
+A reply that reports SCOPE: NEEDS-FULL is never sent back for an incomplete FILE list, so it is discarded with exit 9 even when FILE lines are missing and the next review of that head is full.
+When a short review misses a blocking finding the PR comment and command output name the miss, `bin/review-trial.sh` posts the owner report on the ticket as a Linear comment, and a stop posts the owner question there for the Factory Lead to ask the owner before `bin/review-trial.sh resume`.

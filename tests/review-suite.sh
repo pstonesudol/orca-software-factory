@@ -37,6 +37,15 @@ case "$*" in
     printf '{"isDraft":%s}\n' "${STUB_IS_DRAFT:-false}"; exit 0;;
   "pr view"*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
+  "pr comment"*)
+    if [ -n "${STUB_COMMENT_LOCK_LOG:-}" ]; then
+      if [ -d "$HOME/.orca/software-factory/state/short-review.lock" ]; then
+        echo held >> "$STUB_COMMENT_LOCK_LOG"
+      else
+        echo free >> "$STUB_COMMENT_LOCK_LOG"
+      fi
+    fi
+    exit 0;;
 esac
 exit 0
 EOF
@@ -210,7 +219,7 @@ ok "a live mark: no review request is sent and the stop is logged" "! grep -q '^
 fresh_claim ENG-5
 "$SFT/bin/claimctl.sh" set-field ENG-5 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-5 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply5"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply5"
 echo "QA evidence" > "$T/qa5"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-5 12 "$T/reply5" "$T/qa5" stub/qa-model > "$T/log/r5" 2>&1; rc=$?
@@ -295,7 +304,7 @@ ok "attempt cap with a fresh bot review: never starts a worker" "! grep -q '^orc
 # 10. A busy claim lock makes finish exit 5 (retry on the next sweep), not 0 (posted), and keeps the reply file.
 fresh_claim ENG-10
 "$SFT/bin/claimctl.sh" set-field ENG-10 reviewRoute bot
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply10"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply10"
 echo "QA evidence" > "$T/qa10"
 "$SFT/bin/claimctl.sh" lock ENG-10 || exit 1
 : > "$STUB_LOG"
@@ -323,7 +332,7 @@ fresh_claim ENG-12
 "$SFT/bin/claimctl.sh" set-field ENG-12 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-12 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-12 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply12"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply12"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa12"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-12 12 "$T/reply12" "$T/qa12" stub/qa-model > "$T/log/r12" 2>&1; rc=$?
@@ -343,7 +352,7 @@ fresh_claim ENG-13
 "$SFT/bin/claimctl.sh" set-field ENG-13 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-13 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 "$SFT/bin/claimctl.sh" set-field ENG-13 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply13"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply13"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa13"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-13 12 "$T/reply13" "$T/qa13" stub/qa-model > "$T/log/r13" 2>&1; rc=$?
@@ -359,7 +368,7 @@ fresh_claim ENG-14
 "$SFT/bin/claimctl.sh" set-field ENG-14 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-14 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-14 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: CHANGES REQUESTED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nFix the bug.\n' > "$T/reply14"
+printf 'REVIEW: CHANGES REQUESTED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFix the bug.\n' > "$T/reply14"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa14"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-14 12 "$T/reply14" "$T/qa14" stub/qa-model > "$T/log/r14" 2>&1; rc=$?
@@ -411,7 +420,7 @@ fresh_claim ENG-16
 "$SFT/bin/claimctl.sh" set-field ENG-16 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-16 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-16 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: APPROVED\nHEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply16"
+printf 'REVIEW: APPROVED\nHEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply16"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa16"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-16 12 "$T/reply16" "$T/qa16" stub/qa-model > "$T/log/r16" 2>&1; rc=$?
@@ -431,7 +440,7 @@ fresh_claim ENG-17
 "$SFT/bin/claimctl.sh" set-field ENG-17 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-17 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-17 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply17"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply17"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa17"
 : > "$STUB_LOG"
 REVIEW_STOP_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-17 12 "$T/reply17" "$T/qa17" stub/qa-model > "$T/log/r17" 2>&1; rc=$?
@@ -451,7 +460,7 @@ fresh_claim ENG-18
 "$SFT/bin/claimctl.sh" set-field ENG-18 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-18 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-18 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply18"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply18"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa18"
 : > "$STUB_LOG"
 REVIEW_STOP_FAIL=1 REVIEW_STOP_SETTLES="$T/log/worker18-settled" REVIEW_SETTLED_MARKER="$T/log/worker18-settled" "$SFT/bin/review-stage.sh" finish ENG-18 12 "$T/reply18" "$T/qa18" stub/qa-model > "$T/log/r18" 2>&1; rc=$?
@@ -468,7 +477,7 @@ for mode in error invalid; do
   "$SFT/bin/claimctl.sh" set-field "ENG-$n" reviewRoute worker-fallback
   "$SFT/bin/claimctl.sh" set-field "ENG-$n" dispatchId disp-1
   "$SFT/bin/claimctl.sh" set-field "ENG-$n" botSentAt "$(utc_ago 20 M)"
-  printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply$n"
+  printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply$n"
   printf 'QA: PASS\nQA evidence\n' > "$T/qa$n"
   : > "$STUB_LOG"
   REVIEW_STOP_FAIL=1 REVIEW_SHOW_FAIL="$mode" "$SFT/bin/review-stage.sh" finish "ENG-$n" 12 "$T/reply$n" "$T/qa$n" stub/qa-model > "$T/log/r$n" 2>&1; rc=$?
@@ -488,7 +497,7 @@ fresh_claim ENG-21
 "$SFT/bin/claimctl.sh" set-field ENG-21 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-21 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-21 botSentAt "$(utc_ago 20 M)"
-printf 'HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo verdict line.\n' > "$T/reply21"
+printf 'HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo verdict line.\n' > "$T/reply21"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa21"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-21 12 "$T/reply21" "$T/qa21" stub/qa-model > "$T/log/r21" 2>&1; rc=$?
@@ -502,7 +511,7 @@ fresh_claim ENG-22
 "$SFT/bin/claimctl.sh" set-field ENG-22 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-22 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-22 botSentAt "$(utc_ago 20 M)"
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: evil/model\nNo findings.\n' > "$T/reply22"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: evil/model\nSCOPE: FULL\nNo findings.\n' > "$T/reply22"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa22"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-22 12 "$T/reply22" "$T/qa22" stub/qa-model > "$T/log/r22" 2>&1; rc=$?
@@ -520,7 +529,7 @@ fresh_claim ENG-23
 "$SFT/bin/claimctl.sh" set-field ENG-23 botVerdict APPROVED
 "$SFT/bin/claimctl.sh" set-field ENG-23 botModel stub/old-model
 "$SFT/bin/claimctl.sh" set-field ENG-23 botSentAt "2026-12-14T09:00:00Z"
-printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply23"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: FULL\nNo findings.\n' > "$T/reply23"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa23"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" start ENG-23 12 > "$T/log/r23start" 2>&1; rc=$?
@@ -671,7 +680,7 @@ for spec in "50 claude-sonnet-5-6 claude/claude-sonnet-5-6" "51 claude-opus-5-6 
   set -- $spec; n=$1; bare=$2; canon=$3
   fresh_claim "ENG-$n"
   "$SFT/bin/claimctl.sh" set-field "ENG-$n" reviewRoute bot
-  printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: %s\nNo findings.\n' "$bare" > "$T/reply$n"
+  printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: %s\nSCOPE: FULL\nNo findings.\n' "$bare" > "$T/reply$n"
   printf 'QA: PASS\nQA evidence\n' > "$T/qa$n"
   : > "$STUB_LOG"
   rc=0; "$SFT/bin/review-stage.sh" finish "ENG-$n" 12 "$T/reply$n" "$T/qa$n" stub/qa-model > "$T/log/r$n" 2>&1 || rc=$?
@@ -710,7 +719,7 @@ W61=$(prep_bot_repo ENG-61); H61=$(git -C "$W61" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-61 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-61 botSentAt "$(date -u +%FT%TZ)"
 "$SFT/bin/review-rules.sh" list ENG-61 "$H61" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H61" > "$T/reply61"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H61" > "$T/reply61"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa61"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H61" "$SFT/bin/review-stage.sh" finish ENG-61 12 "$T/reply61" "$T/qa61" stub/qa-model > "$T/log/r61" 2>&1 || rc=$?
@@ -726,7 +735,7 @@ W62=$(prep_bot_repo ENG-62); H62=$(git -C "$W62" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-62 botSentAt "2026-12-14T09:00:00Z"
 jq '.reviewRounds={"pr":12,"stop":false,"ownerQuestionAt":null,"findings":[],"rounds":[]}' "$SFT/state/claims/test-app/ENG-62/state.json" > "$T/eng62.tmp" && mv "$T/eng62.tmp" "$SFT/state/claims/test-app/ENG-62/state.json"
 "$SFT/bin/review-rules.sh" list ENG-62 "$H62" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H62" > "$T/reply62"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H62" > "$T/reply62"
 : > "$STUB_LOG"; rm -f "$T/sendback62"
 rc=0; STUB_PR_HEAD="$H62" STUB_BODY="$T/sendback62" "$SFT/bin/review-stage.sh" finish ENG-62 12 "$T/reply62" "$T/qa61" stub/qa-model > "$T/log/r62a" 2>&1 || rc=$?
 ok "DEV-673 first incomplete reply: exits 7 and prints RESENT" "[ $rc = 7 ] && grep -q '^RESENT:' '$T/log/r62a'"
@@ -740,7 +749,7 @@ ok "DEV-673 first incomplete reply: prints the next step to replace the one-off 
 ok "DEV-673 first incomplete reply: refreshes botSentAt" "[ \"\$(field ENG-62 botSentAt)\" != '2026-12-14T09:00:00Z' ]"
 ok "DEV-673 first incomplete reply: records no review round and leaves stop false" "jq -e '.reviewRounds.stop==false and (.reviewRounds.rounds|length)==0' '$SFT/state/claims/test-app/ENG-62/state.json' >/dev/null"
 ok "DEV-673 first incomplete reply: logs the send-back" "grep -q 'missing FILE lines sent back' '$SFT/logs/factory.jsonl'"
-printf 'REVIEW: CHANGES REQUESTED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFINDING 1 [blocking]: Missing note check\n' "$H62" > "$T/reply62b"
+printf 'REVIEW: CHANGES REQUESTED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFINDING 1 [blocking]: Missing note check\n' "$H62" > "$T/reply62b"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H62" "$SFT/bin/review-stage.sh" finish ENG-62 12 "$T/reply62b" "$T/qa61" stub/qa-model > "$T/log/r62b" 2>&1 || rc=$?
 BODY62="$SFT/tmp/review-comment-ENG-62-12.md"
@@ -754,7 +763,7 @@ W63=$(prep_bot_repo ENG-63); H63=$(git -C "$W63" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-63 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-63 botSentAt "$(date -u +%FT%TZ)"
 "$SFT/bin/review-rules.sh" list ENG-63 "$H63" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: skipped - \nFILE ghost.sh: reviewed\nNo findings.\n' "$H63" > "$T/reply63"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: skipped - \nFILE ghost.sh: reviewed\nNo findings.\n' "$H63" > "$T/reply63"
 : > "$STUB_LOG"; rm -f "$SFT/tmp/review-filecheck-ENG-63-12.md"
 rc=0; STUB_PR_HEAD="$H63" "$SFT/bin/review-stage.sh" finish ENG-63 12 "$T/reply63" "$T/qa61" stub/qa-model > "$T/log/r63a" 2>&1 || rc=$?
 ok "DEV-673 no-reason and extra reply: first reply exits 7 and posts nothing" "[ $rc = 7 ] && ! grep -q '^gh pr comment ' '$STUB_LOG'"
@@ -770,7 +779,7 @@ W65=$(prep_bot_repo ENG-65); H65=$(git -C "$W65" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-65 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-65 botSentAt "$(date -u +%FT%TZ)"
 "$SFT/bin/review-rules.sh" list ENG-65 "$H65" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H65" > "$T/reply65"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H65" > "$T/reply65"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H65" REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-65 12 "$T/reply65" "$T/qa61" stub/qa-model > "$T/log/r65" 2>&1 || rc=$?
 BODY65="$SFT/tmp/review-comment-ENG-65-12.md"
@@ -785,7 +794,7 @@ W66=$(prep_bot_repo ENG-66); H66=$(git -C "$W66" rev-parse HEAD)
 rc=0; STUB_PR_HEAD="$H66" REVIEW_SEND_NO_CHATID=1 "$SFT/bin/review-stage.sh" start ENG-66 12 > "$T/log/r66" 2>&1 || rc=$?
 ok "DEV-673 send response with no chat id: start still exits 0" "[ $rc = 0 ]"
 ok "DEV-673 send response with no chat id: does not store the sentinel unknown as botChatId" "[ -z \"\$(field ENG-66 botChatId)\" ]"
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H66" > "$T/reply66"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H66" > "$T/reply66"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H66" "$SFT/bin/review-stage.sh" finish ENG-66 12 "$T/reply66" "$T/qa61" stub/qa-model > "$T/log/r66b" 2>&1 || rc=$?
 ok "DEV-673 reply after a missing chat id: send-back falls back to a new chat and exits 7" "[ $rc = 7 ] && grep -q -- '--chat new --type question' '$STUB_LOG' && ! grep -q -- '--chat unknown' '$STUB_LOG'"
@@ -813,7 +822,7 @@ W67=$(prep_bot_repo ENG-67); H67=$(git -C "$W67" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-67 botSentAt "$(date -u +%FT%TZ)"
 clear_chat_id ENG-67
 "$SFT/bin/review-rules.sh" list ENG-67 "$H67" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H67" > "$T/reply67"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H67" > "$T/reply67"
 chats_json "$T/chats67.json" "c-67|Factory Lead: Code review for ENG-67 PR 12 head ${H67:0:7}|1798239648566|false"
 : > "$STUB_LOG"; rm -f "$T/fcbody67"
 rc=0; STUB_PR_HEAD="$H67" REVIEW_CHATS_JSON="$T/chats67.json" STUB_BODY="$T/fcbody67" "$SFT/bin/review-stage.sh" finish ENG-67 12 "$T/reply67" "$T/qa61" stub/qa-model > "$T/log/r67" 2>&1 || rc=$?
@@ -826,7 +835,7 @@ W68=$(prep_bot_repo ENG-68); H68=$(git -C "$W68" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-68 botChatId unknown
 "$SFT/bin/claimctl.sh" set-field ENG-68 botSentAt "$(date -u +%FT%TZ)"
 "$SFT/bin/review-rules.sh" list ENG-68 "$H68" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H68" > "$T/reply68"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H68" > "$T/reply68"
 chats_json "$T/chats68.json" "c-68|Factory Lead: Code review for ENG-68 PR 12 head ${H68:0:7}|1798239648566|false"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H68" REVIEW_CHATS_JSON="$T/chats68.json" "$SFT/bin/review-stage.sh" finish ENG-68 12 "$T/reply68" "$T/qa61" stub/qa-model > "$T/log/r68" 2>&1 || rc=$?
@@ -837,7 +846,7 @@ W69=$(prep_bot_repo ENG-69); H69=$(git -C "$W69" rev-parse HEAD)
 : > "$STUB_LOG"; rm -f "$STUB_BODY"
 rc=0; STUB_PR_HEAD="$H69" "$SFT/bin/review-stage.sh" start ENG-69 12 > "$T/log/r69start" 2>&1 || rc=$?
 clear_chat_id ENG-69
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H69" > "$T/reply69"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H69" > "$T/reply69"
 chats_json "$T/chats69.json" "c-other-key|Factory Lead: Code review for ENG-999 PR 12 head ${H69:0:7}|1798239648566|false" "c-other-pr|Factory Lead: Code review for ENG-69 PR 99 head ${H69:0:7}|1798239648566|false" "c-other-head|Factory Lead: Code review for ENG-69 PR 12 head aaaaaaa|1798239648566|false"
 : > "$STUB_LOG"; rm -f "$T/fcbody69"
 rc=0; STUB_PR_HEAD="$H69" REVIEW_CHATS_JSON="$T/chats69.json" STUB_BODY="$T/fcbody69" "$SFT/bin/review-stage.sh" finish ENG-69 12 "$T/reply69" "$T/qa61" stub/qa-model > "$T/log/r69" 2>&1 || rc=$?
@@ -849,7 +858,7 @@ W70=$(prep_bot_repo ENG-70); H70=$(git -C "$W70" rev-parse HEAD)
 : > "$STUB_LOG"; rm -f "$STUB_BODY"
 rc=0; STUB_PR_HEAD="$H70" "$SFT/bin/review-stage.sh" start ENG-70 12 > "$T/log/r70start" 2>&1 || rc=$?
 clear_chat_id ENG-70
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H70" > "$T/reply70"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H70" > "$T/reply70"
 chats_json "$T/chats70.json" "c-closed|Factory Lead: Code review for ENG-70 PR 12 head ${H70:0:7}|1798239648566|true"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H70" REVIEW_CHATS_JSON="$T/chats70.json" "$SFT/bin/review-stage.sh" finish ENG-70 12 "$T/reply70" "$T/qa61" stub/qa-model > "$T/log/r70" 2>&1 || rc=$?
@@ -861,7 +870,7 @@ W71=$(prep_bot_repo ENG-71); H71=$(git -C "$W71" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-71 botSentAt "$(date -u +%FT%TZ)"
 clear_chat_id ENG-71
 "$SFT/bin/review-rules.sh" list ENG-71 "$H71" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H71" > "$T/reply71"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H71" > "$T/reply71"
 chats_json "$T/chats71.json" "c-71-older|Factory Lead: Code review for ENG-71 PR 12 head ${H71:0:7}|1798239600000|false" "c-71-newer|Factory Lead: Code review for ENG-71 PR 12 head ${H71:0:7}|1798239700000|false"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H71" REVIEW_CHATS_JSON="$T/chats71.json" "$SFT/bin/review-stage.sh" finish ENG-71 12 "$T/reply71" "$T/qa61" stub/qa-model > "$T/log/r71" 2>&1 || rc=$?
@@ -876,7 +885,7 @@ clear_chat_id ENG-72
 : > "$STUB_LOG"; rm -f "$STUB_BODY"
 rc=0; STUB_PR_HEAD="$H72" "$SFT/bin/review-stage.sh" start ENG-72 12 > "$T/log/r72start" 2>&1 || rc=$?
 clear_chat_id ENG-72
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H72" > "$T/reply72"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H72" > "$T/reply72"
 : > "$STUB_LOG"; rm -f "$T/fcbody72"
 rc=0; STUB_PR_HEAD="$H72" REVIEW_CHATS_FAIL=1 STUB_BODY="$T/fcbody72" "$SFT/bin/review-stage.sh" finish ENG-72 12 "$T/reply72" "$T/qa61" stub/qa-model > "$T/log/r72" 2>&1 || rc=$?
 ok "lookup error: a failed chat lookup never blocks and falls back to a new chat with the full request" "[ $rc = 7 ] && grep -q -- '--chat new --type question' '$STUB_LOG' && [ -s '$T/fcbody72' ] && grep -q 'Code review request from Factory Lead' '$T/fcbody72'"
@@ -887,7 +896,7 @@ W73=$(prep_bot_repo ENG-73); H73=$(git -C "$W73" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-73 botSentAt "$(date -u +%FT%TZ)"
 clear_chat_id ENG-73
 "$SFT/bin/review-rules.sh" list ENG-73 "$H73" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H73" > "$T/reply73"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H73" > "$T/reply73"
 rm -f "$SFT/tmp/review-request-ENG-73-12.md"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H73" "$SFT/bin/review-stage.sh" finish ENG-73 12 "$T/reply73" "$T/qa61" stub/qa-model > "$T/log/r73" 2>&1 || rc=$?
@@ -900,7 +909,7 @@ W74=$(prep_bot_repo ENG-74); H74=$(git -C "$W74" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-74 botSentAt "$(date -u +%FT%TZ)"
 clear_chat_id ENG-74
 "$SFT/bin/review-rules.sh" list ENG-74 "$H74" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H74" > "$T/reply74"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H74" > "$T/reply74"
 printf -- '- Head commit to review: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "$SFT/tmp/review-request-ENG-74-12.md"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H74" "$SFT/bin/review-stage.sh" finish ENG-74 12 "$T/reply74" "$T/qa61" stub/qa-model > "$T/log/r74" 2>&1 || rc=$?
@@ -929,7 +938,7 @@ W77=$(prep_bot_repo ENG-77); H77=$(git -C "$W77" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-77 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-77 botSentAt "$(date -u +%FT%TZ)"
 "$SFT/bin/review-rules.sh" list ENG-77 "$H77" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H77" > "$T/reply77"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H77" > "$T/reply77"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa77"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H77" "$SFT/bin/review-stage.sh" finish ENG-77 12 "$T/reply77" "$T/qa77" stub/qa-model > "$T/log/r77bot" 2>&1 || rc=$?
@@ -949,7 +958,7 @@ W78=$(prep_bot_repo ENG-78); H78=$(git -C "$W78" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-78 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-78 botSentAt "$(utc_ago 20 M)"
 "$SFT/bin/review-rules.sh" list ENG-78 "$H78" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H78" > "$T/reply78"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H78" > "$T/reply78"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H78" REVIEW_STOP_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-78 12 "$T/reply78" "$T/qa77" stub/qa-model > "$T/log/r78busy" 2>&1 || rc=$?
 ok "late incomplete reply, failed stop: exits 5 busy, sends nothing and posts nothing" "[ $rc = 5 ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
@@ -962,7 +971,7 @@ W79=$(prep_bot_repo ENG-79); H79=$(git -C "$W79" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-79 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-79 botSentAt "$(utc_ago 20 M)"
 "$SFT/bin/review-rules.sh" list ENG-79 "$H79" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H79" > "$T/reply79"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H79" > "$T/reply79"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H79" REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-79 12 "$T/reply79" "$T/qa77" stub/qa-model > "$T/log/r79" 2>&1 || rc=$?
 ok "late incomplete reply, failed send-back: stops the worker once, posts the reply and exits 0" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca orchestration send ' '$STUB_LOG') = 1 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
@@ -976,7 +985,7 @@ W80=$(prep_bot_repo ENG-80); H80=$(git -C "$W80" rev-parse HEAD)
 OLD80=$(utc_ago 20 M)
 "$SFT/bin/claimctl.sh" set-field ENG-80 botSentAt "$OLD80"
 "$SFT/bin/review-rules.sh" list ENG-80 "$H80" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H80" > "$T/reply80"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H80" > "$T/reply80"
 : > "$STUB_LOG"; rm -f "$T/sendback80"
 rc=0; STUB_PR_HEAD="$H80" STUB_BODY="$T/sendback80" "$SFT/bin/review-stage.sh" finish ENG-80 12 "$T/reply80" "$T/qa77" stub/qa-model > "$T/log/r80a" 2>&1 || rc=$?
 STOP_LINE=$(grep -n '^orca orchestration worker-stop ' "$STUB_LOG" | head -1 | cut -d: -f1)
@@ -984,7 +993,7 @@ SEND_LINE=$(grep -n '^orca orchestration send ' "$STUB_LOG" | head -1 | cut -d: 
 ok "late incomplete reply accepted: exits 7 RESENT and posts nothing" "[ $rc = 7 ] && grep -q '^RESENT:' '$T/log/r80a' && grep -q '^Next step: replace the one-off check with a new one that runs bin/review-stage.sh check ENG-80 in 10 minutes from now$' '$T/log/r80a' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
 ok "late incomplete reply accepted: stops the worker once before setting route bot and sending back" "[ -n '$STOP_LINE' ] && [ -n '$SEND_LINE' ] && [ '$STOP_LINE' -lt '$SEND_LINE' ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-80 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-80 botLateAccepted)\" ]"
 ok "late incomplete reply accepted: records fileCheckSentBotHead, refreshes botSentAt and sends the follow-up" "[ \"\$(field ENG-80 fileCheckSentBotHead)\" = '$H80' ] && [ -z \"\$(field ENG-80 fileCheckSentWorkerHead)\" ] && [ \"\$(field ENG-80 botSentAt)\" != '$OLD80' ] && [ -s '$T/sendback80' ] && grep -qxF 'notes.txt' '$T/sendback80'"
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H80" > "$T/reply80b"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H80" > "$T/reply80b"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H80" "$SFT/bin/review-stage.sh" finish ENG-80 12 "$T/reply80b" "$T/qa77" stub/qa-model > "$T/log/r80b" 2>&1 || rc=$?
 ok "late incomplete reply accepted: the second reply is accepted, posts and records no second stop" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ -n \"\$(field ENG-80 botReplyAt)\" ] && grep -q '^Files: 2 of 2 accounted for, 0 skipped.$' '$SFT/tmp/review-comment-ENG-80-12.md'"
@@ -996,7 +1005,7 @@ W81=$(prep_bot_repo ENG-81); H81=$(git -C "$W81" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-81 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-81 botSentAt "$(utc_ago 20 M)"
 "$SFT/bin/review-rules.sh" list ENG-81 "$H81" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H81" > "$T/reply81"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H81" > "$T/reply81"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H81" "$SFT/bin/review-stage.sh" finish ENG-81 12 "$T/reply81" "$T/qa77" stub/qa-model > "$T/log/r81a" 2>&1 || rc=$?
 "$SFT/bin/claimctl.sh" set-field ENG-81 botSentAt "$(utc_ago 11 M)"
@@ -1010,7 +1019,7 @@ W82=$(prep_bot_repo ENG-82); H82=$(git -C "$W82" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-82 botChatId chat-1
 "$SFT/bin/claimctl.sh" set-field ENG-82 botSentAt "$(utc_ago 20 M)"
 "$SFT/bin/review-rules.sh" list ENG-82 "$H82" >/dev/null
-printf 'REVIEW: CHANGES REQUESTED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nFINDING 1 [blocking]: Fix it\n' "$H82" > "$T/reply82"
+printf 'REVIEW: CHANGES REQUESTED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nFINDING 1 [blocking]: Fix it\n' "$H82" > "$T/reply82"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H82" "$SFT/bin/review-stage.sh" finish ENG-82 12 "$T/reply82" "$T/qa77" stub/qa-model > "$T/log/r82" 2>&1 || rc=$?
 ok "complete late reply accepted: stops the worker once, posts and exits 3 as today" "[ $rc = 3 ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ \"\$(field ENG-82 reviewRoute)\" = bot ] && [ \"\$(field ENG-82 botVerdict)\" = CHANGES_REQUESTED ]"
@@ -1023,7 +1032,7 @@ W83=$(prep_bot_repo ENG-83); H83=$(git -C "$W83" rev-parse HEAD)
 "$SFT/bin/claimctl.sh" set-field ENG-83 botSentAt "$(date -u +%FT%TZ)"
 "$SFT/bin/claimctl.sh" set-field ENG-83 dispatchId disp-1
 "$SFT/bin/review-rules.sh" list ENG-83 "$H83" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H83" > "$T/reply83"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H83" > "$T/reply83"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H83" "$SFT/bin/review-stage.sh" finish ENG-83 12 "$T/reply83" "$T/qa77" stub/qa-model > "$T/log/r83a" 2>&1 || rc=$?
 ok "route markers sequence: bot first incomplete reply is sent back and records fileCheckSentBotHead" "[ $rc = 7 ] && [ \"\$(field ENG-83 fileCheckSentBotHead)\" = '$H83' ] && [ -z \"\$(field ENG-83 fileCheckSentWorkerHead)\" ]"
@@ -1042,7 +1051,7 @@ ok "route markers sequence: second bot incomplete reply records exactly one revi
 fresh_claim ENG-84
 W84=$(prep_bot_repo ENG-84); H84=$(git -C "$W84" rev-parse HEAD)
 "$SFT/bin/review-rules.sh" list ENG-84 "$H84" >/dev/null
-printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H84" > "$T/reply84"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nNo findings.\n' "$H84" > "$T/reply84"
 : > "$STUB_LOG"
 rc=0; out=$(STUB_PR_HEAD="$H84" "$SFT/bin/review-stage.sh" worker-finish ENG-84 12 "$T/reply84" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
 ok "route markers mirrored worker case: worker first incomplete reply records fileCheckSentWorkerHead" "[ $rc = 7 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ -z \"\$(field ENG-84 fileCheckSentBotHead)\" ]"
@@ -1057,6 +1066,132 @@ rc=0; out=$(STUB_PR_HEAD="$H84" "$SFT/bin/review-stage.sh" worker-finish ENG-84 
 BODY84="$SFT/tmp/review-comment-ENG-84-12.md"
 ok "route markers mirrored worker case: second worker incomplete reply posts instead of sending back again" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ \"\$(field ENG-84 fileCheckSentBotHead)\" = '$H84' ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY84'"
 ok "route markers mirrored worker case: second worker incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\"' '$SFT/state/claims/test-app/ENG-84/state.json' >/dev/null"
+
+echo "--- DEV-866: a late bot reply with the wrong scope leaves a live fallback worker alone"
+fresh_claim ENG-88
+printf 'short findings\n' > "$T/held88.md"
+"$SFT/bin/claimctl.sh" set-field ENG-88 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-88 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-88 botSentAt "$(utc_ago 20 M)"
+"$SFT/bin/claimctl.sh" set-field ENG-88 reviewMode full
+"$SFT/bin/claimctl.sh" set-field ENG-88 reviewScopeHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-json ENG-88 shortReviewPending "$(jq -nc --arg f "$T/held88.md" '{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"CHANGES_REQUESTED",findingsFile:$f,at:"2026-01-01T00:00:00Z"}')"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nSCOPE: SHORT bbbbbbb\nNo findings.\n' > "$T/reply88"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa88"
+: > "$STUB_LOG"
+rc=0; "$SFT/bin/review-stage.sh" finish ENG-88 12 "$T/reply88" "$T/qa88" stub/qa-model > "$T/log/r88" 2>&1 || rc=$?
+ok "wrong-scope late bot reply is ignored with exit 4 and posts no comment" "[ $rc = 4 ] && grep -q '^IGNORED: late bot reply ignored: invalid reply while fallback worker disp-1 is still live: SCOPE' '$T/log/r88' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "wrong-scope late bot reply does not stop the live fallback worker or change the route" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && [ \"\$(field ENG-88 reviewRoute)\" = worker-fallback ] && jq -e '.dispatchId==\"disp-1\" and .shortReviewPending.head==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"' '$SFT/state/claims/test-app/ENG-88/state.json' >/dev/null"
+
+echo "--- DEV-866: short review trial, companion, discard and SCOPE validation"
+jq '.review.shortReview.enabled=true | .review.shortReview.trialCount=10 | .review.shortReview.maxChangedLines=100' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+STATE="$SFT/state/short-review.json"
+short_claim() { # KEY HEAD BASE
+  fresh_claim "$1"
+  "$SFT/bin/claimctl.sh" set-field "$1" reviewMode short
+  "$SFT/bin/claimctl.sh" set-field "$1" reviewScopeHead "$2"
+  "$SFT/bin/claimctl.sh" set-field "$1" reviewShortBase "$3"
+}
+rm -f "$STATE"
+short_claim ENG-90 "$(git -C "$T/co" rev-parse HEAD)" "$(git -C "$T/co" rev-parse HEAD)"
+W90=$(prep_bot_repo ENG-90); H90=$(git -C "$W90" rev-parse HEAD); B90=$(git -C "$W90" rev-parse HEAD~1)
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewScopeHead "$H90"
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewShortBase "$B90"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H90" "${B90:0:7}" > "$T/reply90"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H90" "$SFT/bin/review-stage.sh" worker-finish ENG-90 12 "$T/reply90" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "short verdict in the trial is SHORT-HELD with exit 8, no comment and no round" "[ $rc = 8 ] && printf '%s\n' \"\$out\" | grep -q '^SHORT-HELD' && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e --arg h '$H90' '.shortReviewPending.head==\$h and (.reviewApproved // false)==false and (.reviewPostedHead // null)==null and ((.reviewRounds // {rounds:[]}).rounds|length)==0' '$SFT/state/claims/test-app/ENG-90/state.json' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewMode full
+"$SFT/bin/claimctl.sh" set-field ENG-90 reviewShortBase null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H90" > "$T/reply90c"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H90" "$SFT/bin/review-stage.sh" worker-finish ENG-90 12 "$T/reply90c" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "companion full verdict posts once without exit 4 and records one round" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && ! printf '%s\n' \"\$out\" | grep -q '^IGNORED' && jq -e '(.reviewPostedHead==\"'$H90'\") and ((.reviewRounds.rounds|length)==1) and (.reviewRounds.rounds[0].verdict==\"APPROVED\") and (has(\"shortReviewPending\")|not) and (has(\"reviewShortBase\")|not)' '$SFT/state/claims/test-app/ENG-90/state.json' >/dev/null"
+ok "companion full verdict records the short verdict and increments the trial count once" "grep -q 'mode=short -->' '$SFT/tmp/review-comment-ENG-90-12.md' && [ \"\$(jq -r '.shortReviewsUsed' '$STATE')\" = 1 ]"
+
+printf '{"shortReviewsUsed":10,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}\n' > "$STATE"
+W91=$(prep_bot_repo ENG-91); H91=$(git -C "$W91" rev-parse HEAD); B91=$(git -C "$W91" rev-parse HEAD~1)
+short_claim ENG-91 "$H91" "$B91"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H91" "${B91:0:7}" > "$T/reply91"
+: > "$STUB_LOG"; : > "$T/comment-lock.log"
+rc=0; out=$(STUB_COMMENT_LOCK_LOG="$T/comment-lock.log" STUB_PR_HEAD="$H91" "$SFT/bin/review-stage.sh" worker-finish ENG-91 12 "$T/reply91" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "short verdict after the trial posts an APPROVED mode=short marker and increments the count" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && grep -q '^<!-- factory-review:v1 head=$H91 .* verdict=APPROVED mode=short -->$' '$SFT/tmp/review-comment-ENG-91-12.md' && [ \"\$(jq -r '.shortReviewsUsed' '$STATE')\" = 11 ]"
+ok "short verdict alone holds the short review state lock from the gate until the count is written" "[ \"\$(cat '$T/comment-lock.log')\" = held ] && [ ! -d '$SFT/state/short-review.lock' ]"
+ok "short approval records its scope in the claim and the state file" "jq -e --arg h '$H91' --arg b '$B91' '(.reviewRounds.shortScopes[-1].repo==\"acme/test-app\" and .reviewRounds.shortScopes[-1].head==\$h and .reviewRounds.shortScopes[-1].approvedBase==\$b)' '$SFT/state/claims/test-app/ENG-91/state.json' >/dev/null && jq -e '(.scopes|length)==1 and .scopes[0].repo==\"acme/test-app\"' '$STATE' >/dev/null"
+
+printf '{"shortReviewsUsed":11,"missesTotal":0,"sameMisses":{},"stopped":true,"stoppedReason":"two-misses","stoppedAt":"2026-01-01T00:00:00Z","scopes":[]}\n' > "$STATE"
+W92=$(prep_bot_repo ENG-92); H92=$(git -C "$W92" rev-parse HEAD); B92=$(git -C "$W92" rev-parse HEAD~1)
+short_claim ENG-92 "$H92" "$B92"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H92" "${B92:0:7}" > "$T/reply92"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H92" "$SFT/bin/review-stage.sh" worker-finish ENG-92 12 "$T/reply92" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "short verdict while stopped returns SHORT-DISCARDED exit 9 and posts nothing" "[ $rc = 9 ] && printf '%s\n' \"\$out\" | grep -q '^SHORT-DISCARDED' && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e --arg h '$H92' '.reviewMode==\"full\" and (has(\"shortReviewPending\")|not) and (has(\"reviewShortBase\")|not) and (.reviewApproved // false)==false' '$SFT/state/claims/test-app/ENG-92/state.json' >/dev/null && [ \"\$(jq -r '.shortReviewsUsed' '$STATE')\" = 11 ]"
+
+rm -f "$STATE"
+W93=$(prep_bot_repo ENG-93); H93=$(git -C "$W93" rev-parse HEAD); B93=$(git -C "$W93" rev-parse HEAD~1)
+short_claim ENG-93 "$H93" "$B93"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: FULL\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H93" > "$T/reply93"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H93" "$SFT/bin/review-stage.sh" worker-finish ENG-93 12 "$T/reply93" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "mismatched SCOPE line is rejected with exit 2 and posts nothing" "[ $rc = 2 ] && printf '%s\n' \"\$out\" | grep -q '^REJECTED: .*SCOPE' && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e '((.reviewRounds // {rounds:[]}).rounds|length)==0' '$SFT/state/claims/test-app/ENG-93/state.json' >/dev/null"
+grep -v '^SCOPE:' "$T/reply93" > "$T/reply93b"
+rc=0; out=$(STUB_PR_HEAD="$H93" "$SFT/bin/review-stage.sh" worker-finish ENG-93 12 "$T/reply93b" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "missing SCOPE line is rejected with exit 2 and posts nothing" "[ $rc = 2 ] && printf '%s\n' \"\$out\" | grep -q '^REJECTED: missing SCOPE line' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+
+printf '{"shortReviewsUsed":10,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}\n' > "$STATE"
+W94=$(prep_bot_repo ENG-94); H94=$(git -C "$W94" rev-parse HEAD); B94=$(git -C "$W94" rev-parse HEAD~1)
+short_claim ENG-94 "$H94" "$B94"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE script.sh: reviewed\nNo findings.\n' "$H94" "${B94:0:7}" > "$T/reply94"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H94" "$SFT/bin/review-stage.sh" worker-finish ENG-94 12 "$T/reply94" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "incomplete FILE list on a short review exits 7 and leaves the short scope in place" "[ $rc = 7 ] && jq -e --arg h '$H94' --arg b '$B94' '.reviewMode==\"short\" and .reviewScopeHead==\$h and .reviewShortBase==\$b and ((.reviewRounds // {rounds:[]}).rounds|length)==0' '$SFT/state/claims/test-app/ENG-94/state.json' >/dev/null"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H94" "$SFT/bin/review-stage.sh" worker-finish ENG-94 12 "$T/reply94" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "retry after the incomplete short reply is still a short review" "[ $rc = 0 ] && grep -q 'mode=short -->' '$SFT/tmp/review-comment-ENG-94-12.md' && jq -e '.reviewRounds.rounds[-1].mode==\"short\"' '$SFT/state/claims/test-app/ENG-94/state.json' >/dev/null"
+
+echo "--- DEV-866: a full reply with no SCOPE line is accepted on a claim with no scope fields"
+rm -f "$STATE"
+fresh_claim ENG-95
+W95=$(prep_bot_repo ENG-95); H95=$(git -C "$W95" rev-parse HEAD)
+jq 'del(.reviewMode, .reviewScopeHead, .reviewShortBase)' "$SFT/state/claims/test-app/ENG-95/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SFT/state/claims/test-app/ENG-95/state.json"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H95" > "$T/reply95"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H95" "$SFT/bin/review-stage.sh" worker-finish ENG-95 12 "$T/reply95" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "a full reply with no SCOPE line on a claim with no scope fields is accepted as full" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && grep -q 'mode=full -->' '$SFT/tmp/review-comment-ENG-95-12.md'"
+
+echo "--- DEV-866: NEEDS-FULL with no FILE lines is discarded before the FILE checklist send-back on each route"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa-needed"
+rm -f "$STATE"
+fresh_claim ENG-96
+W96=$(prep_bot_repo ENG-96); H96=$(git -C "$W96" rev-parse HEAD); B96=$(git -C "$W96" rev-parse HEAD~1)
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-96 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-96 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewMode short
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewScopeHead "$H96"
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewShortBase "$B96"
+"$SFT/bin/review-rules.sh" list ENG-96 "$H96" 12 "$B96" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: NEEDS-FULL\nNo findings.\n' "$H96" > "$T/reply96"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H96" "$SFT/bin/review-stage.sh" finish ENG-96 12 "$T/reply96" "$T/qa-needed" stub/qa-model > "$T/log/r96" 2>&1 || rc=$?
+ok "bot route NEEDS-FULL with no FILE lines exits 9, posts nothing and sends no checklist follow-up" "[ $rc = 9 ] && grep -q '^SHORT-DISCARDED' '$T/log/r96' && ! grep -q '^gh pr comment ' '$STUB_LOG' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ -z \"\$(field ENG-96 fileCheckSentBotHead)\" ]"
+ok "bot route NEEDS-FULL sets reviewMode full and records the needs-full head" "jq -e --arg h '$H96' '.reviewMode==\"full\" and .reviewNeedsFullHead==\$h and (has(\"reviewShortBase\")|not) and (has(\"shortReviewPending\")|not)' '$SFT/state/claims/test-app/ENG-96/state.json' >/dev/null"
+out=$("$SFT/bin/review-scope.sh" decide ENG-96 12 "$H96" 2>/dev/null)
+ok "bot route NEEDS-FULL next decision is full needs-full" "[ \"\$out\" = 'full needs-full' ]"
+
+fresh_claim ENG-97
+W97=$(prep_bot_repo ENG-97); H97=$(git -C "$W97" rev-parse HEAD); B97=$(git -C "$W97" rev-parse HEAD~1)
+"$SFT/bin/claimctl.sh" set-field ENG-97 reviewMode short
+"$SFT/bin/claimctl.sh" set-field ENG-97 reviewScopeHead "$H97"
+"$SFT/bin/claimctl.sh" set-field ENG-97 reviewShortBase "$B97"
+"$SFT/bin/review-rules.sh" list ENG-97 "$H97" 12 "$B97" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: NEEDS-FULL\nNo findings.\n' "$H97" > "$T/reply97"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H97" "$SFT/bin/review-stage.sh" worker-finish ENG-97 12 "$T/reply97" "$T/qa-needed" worker-reviewer qa-model > "$T/log/r97" 2>&1 || rc=$?
+ok "worker route NEEDS-FULL with no FILE lines exits 9, posts nothing and sends no checklist follow-up" "[ $rc = 9 ] && grep -q '^SHORT-DISCARDED' '$T/log/r97' && ! grep -q '^gh pr comment ' '$STUB_LOG' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ -z \"\$(field ENG-97 fileCheckSentWorkerHead)\" ]"
+ok "worker route NEEDS-FULL sets reviewMode full and records the needs-full head" "jq -e --arg h '$H97' '.reviewMode==\"full\" and .reviewNeedsFullHead==\$h and (has(\"reviewShortBase\")|not) and (has(\"shortReviewPending\")|not)' '$SFT/state/claims/test-app/ENG-97/state.json' >/dev/null"
+out=$("$SFT/bin/review-scope.sh" decide ENG-97 12 "$H97" 2>/dev/null)
+ok "worker route NEEDS-FULL next decision is full needs-full" "[ \"\$out\" = 'full needs-full' ]"
 
 echo "--- review-stage.sh start refuses a draft pull request only when draftDuringQa is on"
 fresh_claim ENG-64

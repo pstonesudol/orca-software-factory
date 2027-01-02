@@ -157,23 +157,38 @@ case "$CMD" in
   LIMIT=$(max_review_rounds)
   AUTO=$(auto_extra_review_rounds)
   NOW=$(date -u +%FT%TZ)
+  MODE=${REVIEW_MODE:-full}
+  [ "$MODE" = short ] || MODE=full
+  APPROVED_BASE=${REVIEW_SHORT_BASE:-}
+  SHORT_VERDICT=${REVIEW_SHORT_VERDICT:-}
+  FULL_VERDICT=${REVIEW_FULL_VERDICT:-}
+  SCOPE_PATHS_JSON='[]'
+  if [ "$MODE" = short ] && [ "$V" = APPROVED ] && [ -n "$APPROVED_BASE" ] && [ -n "$HEAD" ] && [ -x "$SF/bin/review-scope.sh" ]; then
+    SPT="$TMP/findings-short-paths-$K-$$.txt"
+    if "$SF/bin/review-scope.sh" paths "$K" "$APPROVED_BASE" "$HEAD" > "$SPT" 2>/dev/null; then
+      SCOPE_PATHS_JSON=$(jq -Rs 'split("\n") | map(select(length>0))' "$SPT" 2>/dev/null) || SCOPE_PATHS_JSON='[]'
+    fi
+    rm -f "$SPT"
+  fi
   OLD_OQ=$(jq -r --arg pr "$PR" '
     if (.reviewRounds|type)=="object" and ((.reviewRounds.pr // "")|tostring) == $pr
     then (.reviewRounds.ownerQuestionAt // "") else "" end' "$F" 2>/dev/null) || OLD_OQ=""
   PARSED="$TMP/findings-parse-$K-$$.jsonl"
   : > "$PARSED" || exit 1
-  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_CLOSED=0
+  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_HAS_SCOPE=0; CUR_SCOPE_JSON=null; CUR_CLOSED=0
   emit_finding() {
     [ "$CUR_ACTIVE" = 1 ] || return 0
     jq -nc --argjson blocking "$CUR_BLOCKING" --arg text "$CUR_TEXT" \
       --argjson has_why "$CUR_HAS_WHY" --arg why "$CUR_WHY" \
       --argjson has_choice "$CUR_HAS_CHOICE" --arg choice "$CUR_CHOICE" \
+      --argjson has_scope "$CUR_HAS_SCOPE" --argjson scope "$CUR_SCOPE_JSON" \
       '{blocking:$blocking,text:$text}
        + (if $has_why == 1 then {whyMissed:$why} else {} end)
-       + (if $has_choice == 1 then {ownerChoice:$choice} else {} end)' >> "$PARSED"
+       + (if $has_choice == 1 then {ownerChoice:$choice} else {} end)
+       + (if $has_scope == 1 then {inShortScope:$scope} else {} end)' >> "$PARSED"
   }
   reset_finding() {
-    CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_CLOSED=0
+    CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_HAS_SCOPE=0; CUR_SCOPE_JSON=null; CUR_CLOSED=0
   }
   NEAR_MISS=()
   LN=0
@@ -189,7 +204,7 @@ case "$CMD" in
       CUR_TEXT=${BASH_REMATCH[5]}
       CUR_TEXT=$(printf '%s' "$CUR_TEXT" | sed -E 's/[[:space:]]+$//')
       if [ "$kind" = blocking ]; then CUR_BLOCKING=true; else CUR_BLOCKING=false; fi
-      CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_CLOSED=0
+      CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""; CUR_HAS_SCOPE=0; CUR_SCOPE_JSON=null; CUR_CLOSED=0
     else
       # Any line that mentions FINDING but did not parse as a finding is a near-miss marker.
       if [[ "$line" == *FINDING* ]] && [[ ! "$line" =~ ^(REVIEW|HEAD|MODEL): ]] && [[ ! "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]: ]] && [[ ! "$norm" =~ ^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]: ]]; then
@@ -217,6 +232,15 @@ case "$CMD" in
           # Store owner-choice separately without ending the finding or adding it to its text.
           CUR_HAS_CHOICE=1
           CUR_CHOICE=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
+        elif [[ "$norm" =~ ^[Ii][Nn]-[Ss][Hh][Oo][Rr][Tt]-[Ss][Cc][Oo][Pp][Ee]:[[:space:]]*(.*)$ ]]; then
+          # Store the later full review's short-scope answer separately without changing finding text.
+          CUR_HAS_SCOPE=1
+          sc=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//' | tr '[:upper:]' '[:lower:]')
+          case "$sc" in
+            yes) CUR_SCOPE_JSON=true;;
+            no) CUR_SCOPE_JSON=false;;
+            *) CUR_SCOPE_JSON=null;;
+          esac
         elif [ "$CUR_CLOSED" = 1 ]; then
           # A why-missed finding stays closed to everything after it except an owner-choice line.
           emit_finding || { rm -f "$PARSED"; exit 1; }
@@ -254,7 +278,10 @@ case "$CMD" in
       log "$K" review "WARNING: CHANGES_REQUESTED recorded 0 findings"
     fi
   fi
-  jq --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
+  jq --arg repo "$REPO_GH" --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
+     --arg mode "$MODE" --arg approvedBase "$APPROVED_BASE" \
+     --arg shortVerdict "$SHORT_VERDICT" --arg fullVerdict "$FULL_VERDICT" \
+     --argjson scopePaths "$SCOPE_PATHS_JSON" \
      --argjson findings "$FINDINGS" --argjson limit "$LIMIT" --argjson auto "$AUTO" '
     def norm: ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "");
     def parse_ref:
@@ -270,7 +297,7 @@ case "$CMD" in
                             resumedAtRound: (.reviewRounds.resumedAtRound // 0)})
      else {pr: ($pr | if test("^[0-9]+$") then tonumber else . end), stop: false,
            stopReason: null, ownerQuestionAt: null, resumedAtRound: 0,
-           findings: [], rounds: []}
+           findings: [], rounds: [], shortScopes: []}
      end) as $rr |
     ($rr.rounds | length) as $prevRounds |
     ($prevRounds + 1) as $r |
@@ -293,6 +320,7 @@ case "$CMD" in
           .note = (if ($ref.rest | length) > 0 then $ref.rest else null end) |
           .whyMissed = ($f.whyMissed // null) |
           .ownerChoice = ($f.ownerChoice // null) |
+          .inShortScope = (if ($f | has("inShortScope")) then $f.inShortScope else null end) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
         | .ids += [$st.findings[$ridx].id]
@@ -309,6 +337,7 @@ case "$CMD" in
           .note = null |
           .whyMissed = ($f.whyMissed // null) |
           .ownerChoice = ($f.ownerChoice // null) |
+          .inShortScope = (if ($f | has("inShortScope")) then $f.inShortScope else null end) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
         | .ids += [$st.findings[$idx].id]
@@ -319,6 +348,7 @@ case "$CMD" in
                                       note: null,
                                       whyMissed: ($f.whyMissed // null),
                                       ownerChoice: ($f.ownerChoice // null),
+                                      inShortScope: (if ($f | has("inShortScope")) then $f.inShortScope else null end),
                                       firstRound: $r, lastRound: $r, status: "open",
                                       answer: null, rounds: [$r],
                                       blockingRounds: (if $f.blocking then [$r] else [] end)}])
@@ -330,10 +360,23 @@ case "$CMD" in
     ($rr.rounds + [{round: $r, verdict: $verdict,
                     head: (if $head == "" then null else $head end), at: $now,
                     count: ($inc | length), blocking: ($inc | map(select(.blocking)) | length),
-                    new: $res.newCount, repeated: $res.repeatedCount, ids: $res.ids}]) as $rounds |
+                    new: $res.newCount, repeated: $res.repeatedCount, ids: $res.ids,
+                    mode: $mode,
+                    approvedBase: (if $approvedBase == "" then null else $approvedBase end),
+                    shortVerdict: (if $shortVerdict == "" then null else $shortVerdict end),
+                    fullVerdict: (if $fullVerdict == "" then null else $fullVerdict end)}]) as $rounds |
     ([ $rounds[] | select(.verdict == "CHANGES_REQUESTED") ] | length) as $cr |
     ($rr + {pr: ($pr | if test("^[0-9]+$") then tonumber else . end),
-            findings: $res.findings, rounds: $rounds}) |
+            findings: $res.findings, rounds: $rounds,
+            shortScopes: (
+              if $mode == "short" and $verdict == "APPROVED" and $approvedBase != "" and $head != "" then
+                ((($rr.shortScopes // []) | map(select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr) or (.head // "") != $head or (.approvedBase // "") != $approvedBase)))
+                 + [{repo: $repo, pr: ($pr | if test("^[0-9]+$") then tonumber else . end), head: $head,
+                     approvedBase: $approvedBase, paths: $scopePaths, at: $now}])
+              elif $mode == "full" and $verdict == "APPROVED" then
+                [ ($rr.shortScopes // [])[] | select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr)) ]
+              else ($rr.shortScopes // [])
+              end)}) |
     if $verdict == "CHANGES_REQUESTED" and .ownerQuestionAt == null then
       (.resumedAtRound // 0) as $resumed |
       ([ $rounds[] | select(.verdict == "CHANGES_REQUESTED" and .round > $resumed) | .round ]) as $cr_rounds |

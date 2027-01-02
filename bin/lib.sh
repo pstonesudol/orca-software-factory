@@ -558,6 +558,255 @@ max_concurrent_checks() {
 # Extra review round limit: limits.autoExtraReviewRounds when it is a whole number of at least 0,
 # otherwise 0 (missing, negative, fractional, non-numeric, boolean or null).
 max_auto_extra_review_rounds() { policy '(.limits.autoExtraReviewRounds // 0) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=0 then $m else 0 end'; }
+# Short review policy helpers (DEV-866). The keys are global only.
+short_review_enabled() {
+  jq -e '(.review.shortReview.enabled // false) == true' "$POL" >/dev/null 2>&1
+}
+short_review_max_lines() {
+  local n
+  n=$(policy '(.review.shortReview.maxChangedLines // 100) as $n | if ($n|type)=="number" and $n==($n|floor) and $n>=1 then $n else 100 end' 2>/dev/null) || n=100
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] || n=100
+  printf '%s\n' "$n"
+}
+short_review_trial_count() {
+  local n
+  n=$(policy '(.review.shortReview.trialCount // 10) as $n | if ($n|type)=="number" and $n==($n|floor) and $n>=0 then $n else 10 end' 2>/dev/null) || n=10
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 0 ] || n=10
+  printf '%s\n' "$n"
+}
+# short_review_state_read prints the factory-wide short review state as one JSON line and returns 0.
+# A missing state file is fresh zero state. A state file that exists but cannot be read, is empty,
+# is not valid JSON, is not an object, or has a field of the wrong type returns 1 with
+# SHORT_REVIEW_STATE_ERROR set, and leaves the file bytes unchanged. The state folder and file are
+# never repaired here.
+SHORT_REVIEW_STATE_ERROR=""
+short_review_state_read() {
+  SHORT_REVIEW_STATE_ERROR=""
+  local dir="$SF/state" file="$SF/state/short-review.json"
+  if [ ! -d "$dir" ] || [ ! -r "$dir" ] || [ ! -x "$dir" ]; then
+    SHORT_REVIEW_STATE_ERROR="state folder unreadable"
+    return 1
+  fi
+  if [ ! -e "$file" ]; then
+    printf '%s\n' '{"shortReviewsUsed":0,"missesTotal":0,"sameMisses":{},"stopped":false,"stoppedReason":null,"stoppedAt":null,"scopes":[]}'
+    return 0
+  fi
+  if [ ! -f "$file" ] || [ ! -r "$file" ] || [ ! -s "$file" ]; then
+    SHORT_REVIEW_STATE_ERROR="state file unreadable or empty"
+    return 1
+  fi
+  if ! jq -e 'type=="object"
+    and ((.shortReviewsUsed|type)=="number") and .shortReviewsUsed==(.shortReviewsUsed|floor) and .shortReviewsUsed>=0
+    and ((.missesTotal|type)=="number") and .missesTotal==(.missesTotal|floor) and .missesTotal>=0
+    and ((.sameMisses|type)=="object")
+    and ((.stopped|type)=="boolean")
+    and ((.scopes|type)=="array")
+    and ((has("pendingReports")|not) or ((.pendingReports|type)=="array"
+      and all(.pendingReports[]; (type=="object")
+        and ((.key|type)=="string") and ((.kind|type)=="string") and ((.file|type)=="string"))))' "$file" >/dev/null 2>&1; then
+    SHORT_REVIEW_STATE_ERROR="state file malformed"
+    return 1
+  fi
+  if ! jq -c '.' "$file" 2>/dev/null; then
+    SHORT_REVIEW_STATE_ERROR="state file unreadable"
+    return 1
+  fi
+}
+short_review_state_write() {
+  local json=$1 dir="$SF/state" tmp
+  mkdir -p "$dir" 2>/dev/null || return 1
+  [ -d "$dir" ] && [ -r "$dir" ] && [ -w "$dir" ] || return 1
+  tmp=$(mktemp "$dir/.short-review.json.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$json" > "$tmp" && mv -f "$tmp" "$dir/short-review.json"; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+SHORT_REVIEW_LOCK_OWNER=""
+short_review_lock() {
+  local d="$SF/state/short-review.lock" i=0 tries=${SHORT_REVIEW_LOCK_TRIES:-100} pid since ep now mtime
+  case "$tries" in ''|*[!0-9]*|0) tries=100;; esac
+  if [ -n "$SHORT_REVIEW_LOCK_OWNER" ] && [ -f "$d/owner.json" ] \
+    && [ "$(jq -r '.owner // empty' "$d/owner.json" 2>/dev/null)" = "$SHORT_REVIEW_LOCK_OWNER" ]; then
+    return 0
+  fi
+  mkdir -p "$SF/state" 2>/dev/null || return 1
+  [ -d "$SF/state" ] && [ -r "$SF/state" ] && [ -w "$SF/state" ] && [ -x "$SF/state" ] || return 1
+  SHORT_REVIEW_LOCK_OWNER="short-review-$$-$(now_epoch)-${RANDOM:-0}"
+  while [ "$i" -lt "$tries" ]; do
+    if mkdir "$d" 2>/dev/null; then
+      if printf '{"owner":"%s","since":"%s","pid":%s}\n' "$SHORT_REVIEW_LOCK_OWNER" "$(date -u +%FT%TZ)" "$$" > "$d/owner.json" 2>/dev/null; then
+        return 0
+      fi
+      rm -rf "$d" 2>/dev/null || true
+      SHORT_REVIEW_LOCK_OWNER=""
+      return 1
+    fi
+    if [ -d "$d" ]; then
+      pid=$(jq -r 'if (.pid|type)=="number" and .pid==(.pid|floor) and .pid>0 then (.pid|tostring) elif (.holderPid|type)=="number" and .holderPid==(.holderPid|floor) and .holderPid>0 then (.holderPid|tostring) else empty end' "$d/owner.json" 2>/dev/null) || pid=""
+      since=$(jq -r 'if (.since|type)=="string" then .since else "" end' "$d/owner.json" 2>/dev/null) || since=""
+      if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        rm -rf "$d" 2>/dev/null || true
+        continue
+      fi
+      ep=""
+      if [ -n "$since" ]; then ep=$(iso_to_epoch "$since" 2>/dev/null) || ep=""; fi
+      if [ -n "$ep" ]; then
+        now=$(now_epoch)
+        if [ $((now - ep)) -ge 300 ]; then
+          rm -rf "$d" 2>/dev/null || true
+          continue
+        fi
+      else
+        mtime=$(date -r "$d" +%s 2>/dev/null) || mtime=""
+        if [ -n "$mtime" ] && [ $(( $(now_epoch) - mtime )) -ge 10 ]; then
+          rm -rf "$d" 2>/dev/null || true
+          continue
+        fi
+      fi
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+    i=$((i+1))
+  done
+  SHORT_REVIEW_LOCK_OWNER=""
+  return 1
+}
+short_review_unlock() {
+  local d="$SF/state/short-review.lock"
+  [ -n "$SHORT_REVIEW_LOCK_OWNER" ] || return 0
+  if [ -f "$d/owner.json" ] && [ "$(jq -r '.owner // empty' "$d/owner.json" 2>/dev/null)" = "$SHORT_REVIEW_LOCK_OWNER" ]; then
+    rm -rf "$d" 2>/dev/null || true
+  fi
+  SHORT_REVIEW_LOCK_OWNER=""
+}
+# Journal for short review state changes that could not take the state lock. Entries live
+# outside the lock in $SF/state/short-review-journal and are applied when the lock is free;
+# while any entry is pending, short reviews stay full.
+short_review_journal_dir() { printf '%s/short-review-journal' "$SF/state"; }
+short_review_journal_pending() {
+  local d f
+  d=$(short_review_journal_dir)
+  [ -d "$d" ] || return 1
+  for f in "$d"/*.json; do
+    [ -f "$f" ] && return 0
+  done
+  return 1
+}
+short_review_journal_add() { # JSON -> prints the entry path
+  local json=$1 d tmp seq lockdir pid mtime i=0 entry withseq
+  d=$(short_review_journal_dir)
+  mkdir -p "$d" 2>/dev/null || return 1
+  lockdir="$d/.seq.lock"
+  while ! mkdir "$lockdir" 2>/dev/null; do
+    pid=$(cat "$lockdir/pid" 2>/dev/null) || pid=""
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      rm -rf "$lockdir" 2>/dev/null || true
+      continue
+    fi
+    mtime=$(date -r "$lockdir" +%s 2>/dev/null) || mtime=""
+    if [ -n "$mtime" ] && [ $(( $(now_epoch) - mtime )) -ge 10 ]; then
+      rm -rf "$lockdir" 2>/dev/null || true
+      continue
+    fi
+    i=$((i + 1))
+    if [ "$i" -ge 100 ]; then return 1; fi
+    sleep 0.05 2>/dev/null || sleep 1
+  done
+  printf '%s\n' "$$" > "$lockdir/pid" 2>/dev/null || true
+  seq=$(cat "$d/.seq" 2>/dev/null) || seq=0
+  case "$seq" in ''|*[!0-9]*) seq=0;; esac
+  seq=$((seq + 1))
+  if ! printf '%s\n' "$seq" > "$d/.seq.tmp.$$" || ! mv -f "$d/.seq.tmp.$$" "$d/.seq"; then
+    rm -f "$d/.seq.tmp.$$" 2>/dev/null || true
+    rm -rf "$lockdir" 2>/dev/null || true
+    return 1
+  fi
+  # Persist the creation sequence on the entry and in its zero-padded name so replay is in creation order.
+  withseq=$(printf '%s' "$json" | jq -c --argjson seq "$seq" 'if type=="object" then .seq=$seq else error("entry must be an object") end' 2>/dev/null) || withseq=""
+  if [ -z "$withseq" ]; then
+    rm -rf "$lockdir" 2>/dev/null || true
+    return 1
+  fi
+  entry=$(printf '%s/entry.%020d.json' "$d" "$seq")
+  tmp=$(mktemp "$d/.entry.XXXXXX" 2>/dev/null) || { rm -rf "$lockdir" 2>/dev/null || true; return 1; }
+  if printf '%s\n' "$withseq" > "$tmp" && mv -f "$tmp" "$entry"; then
+    rm -rf "$lockdir" 2>/dev/null || true
+    printf '%s\n' "$entry"
+    return 0
+  fi
+  rm -f "$tmp" "$entry" 2>/dev/null || true
+  rm -rf "$lockdir" 2>/dev/null || true
+  return 1
+}
+short_review_stopped() {
+  local st
+  if ! st=$(short_review_state_read 2>/dev/null); then return 0; fi
+  printf '%s' "$st" | jq -e '.stopped == true' >/dev/null 2>&1
+}
+# short_review_record_scope PR HEAD APPROVED_BASE PATHS_JSON [REPO]: append a scope the short review
+# approved to the state file (the caller holds the lock when it already has one). A scope is keyed
+# by repository and pull request so the same pull request number in another repository never collides.
+short_review_record_scope() {
+  local pr=$1 head=$2 base=$3 paths_json=${4:-[]} repo=${5:-${REPO_GH:-}} st new entry rc locked=0 now
+  [ -n "$pr" ] && [ -n "$head" ] && [ -n "$base" ] || return 1
+  if ! printf '%s' "$paths_json" | jq -e 'type=="array"' >/dev/null 2>&1; then paths_json='[]'; fi
+  if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then short_review_lock || return 1; locked=1; fi
+  if ! st=$(short_review_state_read); then [ "$locked" = 1 ] && short_review_unlock; return 1; fi
+  now=$(date -u +%FT%TZ)
+  entry=$(jq -nc --arg repo "$repo" --arg pr "$pr" --arg head "$head" --arg base "$base" --argjson paths "$paths_json" --arg at "$now" \
+    '{repo:$repo,pr:($pr|tonumber? // $pr),head:$head,approvedBase:$base,paths:$paths,at:$at}')
+  new=$(printf '%s' "$st" | jq -c --argjson e "$entry" --arg repo "$repo" --arg pr "$pr" '
+    .scopes = (((.scopes // []) | map(select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr) or (.head // "") != $e.head or (.approvedBase // "") != $e.approvedBase))) + [$e])')
+  if short_review_state_write "$new"; then rc=0; else rc=1; fi
+  [ "$locked" = 1 ] && short_review_unlock
+  return "$rc"
+}
+short_review_prune_scopes() { # PR [REPO]
+  local pr=$1 repo=${2:-${REPO_GH:-}} st new rc locked=0
+  [ -n "$pr" ] || return 0
+  if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then short_review_lock || return 1; locked=1; fi
+  if [ ! -e "$SF/state/short-review.json" ]; then
+    [ "$locked" = 1 ] && short_review_unlock
+    return 0
+  fi
+  if ! st=$(short_review_state_read); then [ "$locked" = 1 ] && short_review_unlock; return 1; fi
+  new=$(printf '%s' "$st" | jq -c --arg repo "$repo" --arg pr "$pr" '
+    .scopes = [ (.scopes // [])[] | select(((.repo // "") != $repo) or (((.pr // "")|tostring) != $pr)) ]')
+  if short_review_state_write "$new"; then rc=0; else rc=1; fi
+  [ "$locked" = 1 ] && short_review_unlock
+  return "$rc"
+}
+SHORT_REVIEW_LAST_STOPPED=0
+# short_review_record_miss [NORMALIZED_FINDING_HASH...]: count one factory-wide miss event and
+# each missed blocking finding hash. The second miss total, or the same finding twice, stops short reviews.
+short_review_record_miss() {
+  local st hashes_json new locked=0 now
+  SHORT_REVIEW_LAST_STOPPED=0
+  if [ -z "$SHORT_REVIEW_LOCK_OWNER" ]; then short_review_lock || return 1; locked=1; fi
+  if ! st=$(short_review_state_read); then [ "$locked" = 1 ] && short_review_unlock; return 1; fi
+  now=$(date -u +%FT%TZ)
+  if [ "$#" -gt 0 ]; then
+    hashes_json=$(printf '%s\n' "$@" | jq -R 'select(length>0)' | jq -sc 'unique')
+  else
+    hashes_json='[]'
+  fi
+  new=$(printf '%s' "$st" | jq -c --arg now "$now" --argjson hashes "$hashes_json" '
+    .missesTotal = ((.missesTotal // 0) + 1)
+    | .sameMisses = ((.sameMisses // {}) as $sm | reduce $hashes[] as $h ($sm; .[$h] = ((.[$h] // 0) + 1)))
+    | (if (.stopped != true) and ((.missesTotal >= 2) or ([.sameMisses[] | select(. >= 2)] | length > 0)) then
+         .stopped = true
+         | .stoppedReason = (if ([.sameMisses[] | select(. >= 2)] | length > 0) then "same-finding-twice" else "two-misses" end)
+         | .stoppedAt = $now
+       else . end)')
+  if short_review_state_write "$new"; then
+    printf '%s' "$new" | jq -e '.stopped == true' >/dev/null 2>&1 && SHORT_REVIEW_LAST_STOPPED=1
+    [ "$locked" = 1 ] && short_review_unlock
+    return 0
+  fi
+  [ "$locked" = 1 ] && short_review_unlock
+  return 1
+}
 # claim_pr_number FILE: the claim's pull request number, from .prNumber and then .reviewRounds.pr
 # when the value is digits only; prints nothing when neither holds digits so callers keep their
 # own fallback. bin/merge.sh writes .prNumber, while bin/findings.sh record writes .reviewRounds.pr

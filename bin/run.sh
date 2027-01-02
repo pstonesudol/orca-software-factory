@@ -137,9 +137,32 @@ if [ "$S" = review ] && draft_during_qa; then
   fi
 fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
+PRIOR_SCOPE='{}'; SCOPE_DECIDED=0
+review_restore_scope() {
+  [ "$SCOPE_DECIDED" = 1 ] || return 0
+  local sf
+  sf="$(claim_dir "$K")/state.json"
+  if [ -f "$sf" ]; then
+    jq --argjson ps "$PRIOR_SCOPE" '
+      (del(.reviewMode, .reviewScopeHead, .reviewShortBase, .shortReviewPending, .reviewNeedsFullHead) + $ps)
+    ' "$sf" > "$sf.tmp.$$" && mv "$sf.tmp.$$" "$sf" || true
+  fi
+  SCOPE_DECIDED=0
+}
+if [ "$S" = review ]; then
+  RS_CF="$(claim_dir "$K")/state.json"
+  if [ -f "$RS_CF" ]; then
+    PRIOR_SCOPE=$(jq -c '{reviewMode, reviewScopeHead, reviewShortBase, shortReviewPending, reviewNeedsFullHead} | with_entries(select(.value != null))' "$RS_CF" 2>/dev/null) || PRIOR_SCOPE='{}'
+    [ -n "$PRIOR_SCOPE" ] || PRIOR_SCOPE='{}'
+  fi
+  RS_HEAD=$(git -C "$W" rev-parse HEAD 2>/dev/null) || RS_HEAD=""
+  RS_PR=$(claim_pr_number "$RS_CF" 2>/dev/null || true)
+  "$SF/bin/review-scope.sh" decide "$K" "$RS_PR" "$RS_HEAD" >/dev/null 2>&1 || true
+  SCOPE_DECIDED=1
+fi
 F=""
 if [ "$S" != fix ]; then
-  F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
+  F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || { review_restore_scope; exit 1; }
 fi
 if [ "$S" = qa ]; then
   append_docker_note "$F" "$S"
@@ -161,10 +184,12 @@ case "$SF_START_PROBE" in
     if [ "$SF_START_PROBE_STAGE" = root-cause ] && [ -n "$ADOPT_RELEASE_REASON" ]; then
       "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$ADOPT_RELEASE_REASON" >/dev/null 2>&1 || true
     fi
+    review_restore_scope
     exit 5;;
   unreadable)
     echo "claim busy: $K (a start is already in progress and Orca could not be read)"
     log "$K" "$S" "claim busy: a start is already in progress and Orca could not be read"
+    review_restore_scope
     exit 5;;
 esac
 # Record that a worker start is under way before any candidate can start a worker. Both the
@@ -363,6 +388,7 @@ if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$START_MARK_JSON"; the
   restore_fix_proof
   echo "could not record a start mark for $K, starting no worker" >&2
   log "$K" "$START_STAGE" "could not record a start mark, starting no worker"
+  review_restore_scope
   exit 1
 fi
 # For a counted direct round (an eligible extra review round, or a normal real-problem round
@@ -411,7 +437,7 @@ for CAND in "${CANDIDATES[@]}"; do
   while IFS= read -r ARG; do
     AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
   done < <(worker_agent_args "$CAND")
-  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { restore_fix_proof; clear_direct_fix_pending; [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
+  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { restore_fix_proof; clear_direct_fix_pending; [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; review_restore_scope; exit 1; }
   FROM_ARGS=()
   START_CMD=(orca)
   if [ "${FACTORY_SCRIPT_START:-}" = 1 ] && [ -n "${ORCA_TERMINAL_HANDLE:-}" ]; then
@@ -447,6 +473,8 @@ for CAND in "${CANDIDATES[@]}"; do
     if [ "$RP_CLEARED" = 1 ]; then
       jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
     fi
+    # An uncertain start may already have a reviewer running with the newly requested scope,
+    # so keep that scope instead of restoring the previous one; a reply for the new head must match it.
     exit 7
   fi
   log "$K" "$START_STAGE" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
@@ -459,6 +487,7 @@ if [ "$STARTED" != 1 ]; then
   if [ "$RP_CLEARED" = 1 ]; then
     jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
   fi
+  review_restore_scope
   exit 1
 fi
 # A new review request on the worker route clears any earlier approval until this review records its own verdict.

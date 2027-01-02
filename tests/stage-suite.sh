@@ -13,6 +13,9 @@ T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+spec_without_t() { # FILE -> spec text with the random temporary path removed before searching
+  awk -v t="$T" '{ line=$0; out=""; while ((i=index(line,t))>0) { out=out substr(line,1,i-1); line=substr(line,i+length(t)); } print out line }' "$1"
+}
 
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
@@ -258,7 +261,7 @@ ok "stage.sh fix with all open items: exit 0" "[ $rc = 0 ] && [ -s '$SPEC50' ]"
 ok "fix spec has the everything open section" "grep -q '^Everything open when this round starts' '$SPEC50'"
 ok "fix spec lists the failed and running required checks" "grep -q 'failed required checks: build' '$SPEC50' && grep -q 'running required checks: test' '$SPEC50'"
 ok "fix spec lists the conflict, the change request, the thread and both open findings" "grep -q 'base branch conflict: yes' '$SPEC50' && grep -q 'changes requested by alice' '$SPEC50' && grep -q 'open review threads: 1' '$SPEC50' && grep -q 'open review findings: F1, F2' '$SPEC50'"
-ok "fix spec keeps the thread listing and does not list a closed finding id" "grep -q 'PRRT_50 bin/z.sh:7 (factory-bot)' '$SPEC50' && ! grep -q 'F3' '$SPEC50'"
+ok "fix spec keeps the thread listing and does not list a closed finding id" "grep -q 'PRRT_50 bin/z.sh:7 (factory-bot)' '$SPEC50' && ! spec_without_t '$SPEC50' | grep -q 'F3'"
 ok "fix spec says this one round must handle all of it" "grep -q 'handle all of it in this one round' '$SPEC50'"
 SNAP50="$SF/tmp/ENG-50-fix-open.json"
 ok "fix stage writes the open snapshot" "[ -s '$SNAP50' ] && jq -e '.failed_checks==[\"build\"] and .running_checks==[\"test\"] and .conflict==true and .change_requests==1 and .threads==1 and .findings==[\"F1\",\"F2\"] and .head==\"def456\" and (.unreadable|length)==0' '$SNAP50' >/dev/null"
@@ -316,7 +319,7 @@ ok "root-cause spec with open review threads does not promise a thread list it n
 echo "--- DEV-818 F4: open findings from another pull request are not listed for this one"
 claim_held ENG-56 '{"issue":"ENG-56","stage":"fix","prNumber":66,"reviewRounds":{"pr":65,"findings":[{"id":"F9","status":"open","blocking":true}]}}'
 SPEC56=$("$SF/bin/stage.sh" ENG-56 fix "$T/fix-extra.md" 2>"$T/err56"); rc=$?
-ok "stage.sh fix ignores open findings recorded for a different pull request" "[ $rc = 0 ] && ! grep -q 'F9' '$SPEC56' && jq -e '.findings==[]' '$SF/tmp/ENG-56-fix-open.json' >/dev/null"
+ok "stage.sh fix ignores open findings recorded for a different pull request" "[ $rc = 0 ] && ! spec_without_t '$SPEC56' | grep -q 'F9' && jq -e '.findings==[]' '$SF/tmp/ENG-56-fix-open.json' >/dev/null"
 
 echo "--- DEV-818 thread: the root-cause stage resolves the PR from reviewRounds.pr when prNumber is missing"
 claim_held ENG-57 '{"issue":"ENG-57","stage":"fix","reviewRounds":{"pr":67,"findings":[]},"fixRounds":[{"pr":67,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":68,"cause":"review_finding","head":"abc","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]}'
@@ -632,6 +635,73 @@ OWN845="$SF/tmp/ENG-849-dev.md"
 printf 'DEV845_OWN_PATH_TEXT: findings from QA.\n' > "$OWN845"
 SPEC849=$("$SF/bin/stage.sh" ENG-849 dev "$OWN845" 2>"$T/err845o"); rc=$?
 ok "stage.sh dev with extra file at its own spec path: exit 0 and text survives" "[ $rc = 0 ] && grep -q 'DEV845_OWN_PATH_TEXT: findings from QA.' '$SPEC849'"
+
+echo "--- short review scope, companion and base merge wording in the review prompt"
+git init -q --bare -b main "$T/stage-origin.git"
+git init -q -b main "$T/stage-seed"
+git -C "$T/stage-seed" config user.email factory@example.com
+git -C "$T/stage-seed" config user.name "Software Factory"
+printf 'base\n' > "$T/stage-seed/base.sh"
+git -C "$T/stage-seed" add base.sh
+git -C "$T/stage-seed" commit -q -m init
+git -C "$T/stage-seed" remote add origin "$T/stage-origin.git"
+git -C "$T/stage-seed" push -q origin main
+mkdir -p "$HOME/orca/workspaces/test-app"
+WT50="$HOME/orca/workspaces/test-app/eng-50-wt"
+rm -rf "$WT50"; git clone -q "$T/stage-origin.git" "$WT50"
+git -C "$WT50" config user.email factory@example.com; git -C "$WT50" config user.name "Software Factory"
+printf 'approved\n' > "$WT50/approved.sh"; git -C "$WT50" add approved.sh; git -C "$WT50" commit -q -m "approved"
+APP50=$(git -C "$WT50" rev-parse HEAD)
+printf 'follow-up\n' > "$WT50/follow.sh"; git -C "$WT50" add follow.sh; git -C "$WT50" commit -q -m "follow-up"
+HEAD50=$(git -C "$WT50" rev-parse HEAD)
+mkdir -p "$SF/state/claims/test-app/ENG-50"
+jq -n --arg h "$HEAD50" --arg b "$APP50" '{issue:"ENG-50",stage:"review",reviewMode:"short",reviewScopeHead:$h,reviewShortBase:$b,reviewRounds:{pr:50,rounds:[{round:1,verdict:"APPROVED",head:$b}],findings:[{id:"F1",status:"open",blocking:false,text:"minor wording note"}]}}' > "$SF/state/claims/test-app/ENG-50/state.json"
+rm -f "$SF/tmp/ENG-50-short-scope.tsv"; printf 'M\tfollow.sh\n' > "$SF/tmp/ENG-50-short-scope.tsv"
+SPEC50=$("$SF/bin/stage.sh" ENG-50 review 2>"$T/err50"); rc=$?
+ok "short review prompt: exits 0" "[ $rc = 0 ] && [ -s '$SPEC50' ]"
+ok "short review prompt: carries the exact short scope line" "grep -qF 'Review scope: SHORT. Review the difference since ${APP50:0:7} and the code it touches. Read and check every changed line, and read the code that calls or is called by the changed functions across the repository. If any earlier finding or the touched code cannot be read, say so and reply SCOPE: NEEDS-FULL.' '$SPEC50'"
+ok "short review prompt: lists open minor findings for context" "grep -q '^Open minor findings (not blocking, listed for context):$' '$SPEC50' && grep -q 'F1 \[non-blocking\]: minor wording note' '$SPEC50'"
+ok "short review prompt: carries the scoped changed files checklist" "grep -q '^## Changed files checklist$' '$SPEC50' && grep -qF -- '- follow.sh' '$SPEC50' && ! grep -qF -- '- approved.sh' '$SPEC50'"
+rm -f "$SF/tmp/ENG-50-short-scope.tsv"; : > "$SF/tmp/ENG-50-short-scope.tsv"
+SPEC50B=$("$SF/bin/stage.sh" ENG-50 review 2>"$T/err50b")
+ok "empty scope list without a clean base merge does not claim it holds only a clean merge" "! grep -q 'range holds only a clean merge' '$SPEC50B'"
+
+# A real clean base merge only range gets the base merge wording and touched code guidance.
+git init -q --bare -b main "$T/stage-base-origin.git"
+git init -q -b main "$T/stage-base-seed"
+git -C "$T/stage-base-seed" config user.email factory@example.com
+git -C "$T/stage-base-seed" config user.name "Software Factory"
+printf 'base\n' > "$T/stage-base-seed/base.sh"
+git -C "$T/stage-base-seed" add base.sh
+git -C "$T/stage-base-seed" commit -q -m init
+git -C "$T/stage-base-seed" remote add origin "$T/stage-base-origin.git"
+git -C "$T/stage-base-seed" push -q origin main
+WT53="$HOME/orca/workspaces/test-app/eng-53-wt"
+rm -rf "$WT53"; git clone -q "$T/stage-base-origin.git" "$WT53"
+git -C "$WT53" config user.email factory@example.com; git -C "$WT53" config user.name "Software Factory"
+printf 'own\n' > "$WT53/own.sh"; git -C "$WT53" add own.sh; git -C "$WT53" commit -q -m "own"
+APP53=$(git -C "$WT53" rev-parse HEAD)
+git clone -q "$T/stage-base-origin.git" "$T/stage-base-other"
+git -C "$T/stage-base-other" config user.email factory@example.com; git -C "$T/stage-base-other" config user.name "Software Factory"
+printf 'base moved\n' >> "$T/stage-base-other/base.sh"; git -C "$T/stage-base-other" add base.sh; git -C "$T/stage-base-other" commit -q -m "base moves"; git -C "$T/stage-base-other" push -q origin main
+git -C "$WT53" fetch -q origin main
+git -C "$WT53" -c user.email=factory@example.com -c user.name="Software Factory" merge -q --no-edit origin/main
+M53=$(git -C "$WT53" rev-parse HEAD)
+mkdir -p "$SF/state/claims/test-app/ENG-53"
+jq -n --arg h "$M53" --arg b "$APP53" '{issue:"ENG-53",stage:"review",reviewMode:"short",reviewScopeHead:$h,reviewShortBase:$b,reviewRounds:{pr:53,rounds:[{round:1,verdict:"APPROVED",head:$b}],findings:[]}}' > "$SF/state/claims/test-app/ENG-53/state.json"
+: > "$SF/tmp/ENG-53-short-scope.tsv"
+SPEC53=$("$SF/bin/stage.sh" ENG-53 review 2>"$T/err53")
+ok "base merge only prompt: says the range holds only a clean merge and names touched code" "grep -q 'range holds only a clean merge of the base branch with no own changed lines' '$SPEC53' && grep -q 'named as touched code, not re-reviewed line by line' '$SPEC53'"
+mkdir -p "$SF/state/claims/test-app/ENG-51"; cp "$SF/state/claims/test-app/ENG-50/state.json" "$SF/state/claims/test-app/ENG-51/state.json"
+jq --arg h "$HEAD50" --arg b "$APP50" '.issue="ENG-51" | .reviewMode="full" | .reviewScopeHead=$h | del(.reviewShortBase) | .shortReviewPending={head:$h,shortBase:$b,verdict:"APPROVED",findingsFile:"/dev/null",at:"2026-01-01T00:00:00Z"}' "$SF/state/claims/test-app/ENG-51/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SF/state/claims/test-app/ENG-51/state.json"
+mkdir -p "$HOME/orca/workspaces/test-app/eng-51-wt"; rm -rf "$HOME/orca/workspaces/test-app/eng-51-wt"; cp -R "$WT50" "$HOME/orca/workspaces/test-app/eng-51-wt"
+SPEC51=$("$SF/bin/stage.sh" ENG-51 review 2>"$T/err51")
+ok "companion prompt: carries the companion scope line with both short bases" "grep -qF 'Review scope: FULL (companion to the short review of ${APP50:0:7}..${HEAD50:0:7})' '$SPEC51'"
+mkdir -p "$SF/state/claims/test-app/ENG-52"; cp "$SF/state/claims/test-app/ENG-50/state.json" "$SF/state/claims/test-app/ENG-52/state.json"
+jq '.issue="ENG-52" | .reviewMode="full" | .reviewScopeHead=null | del(.reviewShortBase)' "$SF/state/claims/test-app/ENG-52/state.json" > "$T/c.tmp" && mv "$T/c.tmp" "$SF/state/claims/test-app/ENG-52/state.json"
+mkdir -p "$HOME/orca/workspaces/test-app/eng-52-wt"; rm -rf "$HOME/orca/workspaces/test-app/eng-52-wt"; cp -R "$WT50" "$HOME/orca/workspaces/test-app/eng-52-wt"
+SPEC52=$("$SF/bin/stage.sh" ENG-52 review 2>"$T/err52")
+ok "full review prompt: carries Review scope: FULL" "grep -qx 'Review scope: FULL.' '$SPEC52'"
 
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]

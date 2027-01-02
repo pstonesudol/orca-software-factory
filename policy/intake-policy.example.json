@@ -79,6 +79,13 @@
       }
     }
   },
+  "review": {
+    "shortReview": {
+      "enabled": false,
+      "maxChangedLines": 100,
+      "trialCount": 10
+    }
+  },
   "limits": {
     "maxConcurrentImplementations": 3,
     "maxHeldClaims": 10,

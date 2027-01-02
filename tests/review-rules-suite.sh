@@ -400,6 +400,36 @@ ok "failed rebuild: block behaves as no list instead of reusing the old cache" "
 OUT=$("$SF/bin/review-rules.sh" verify ENG-11 "$H11" "$T/reply10" 2>&1); rc=$?
 ok "failed rebuild: verify has no old list to compare against and exits 4" "[ $rc = 4 ] && [ -z \"\$OUT\" ]"
 
+echo "--- scoped checklist uses the approved base and never collides with the full list"
+git init -q --bare -b main "$T/scoped-origin.git"
+git init -q -b main "$T/scoped-base"
+git -C "$T/scoped-base" config user.email factory@example.com
+git -C "$T/scoped-base" config user.name "Software Factory"
+printf 'base\n' > "$T/scoped-base/base.txt"
+git -C "$T/scoped-base" add base.txt
+git -C "$T/scoped-base" commit -q -m "base commit"
+git -C "$T/scoped-base" remote add origin "$T/scoped-origin.git"
+git -C "$T/scoped-base" push -q origin main
+claim ENG-12
+W12=$(worktree_on ENG-12 "$T/scoped-origin.git")
+printf 'approved\n' > "$W12/approved.sh"
+git -C "$W12" add approved.sh
+git -C "$W12" commit -q -m "approved commit"
+A12=$(git -C "$W12" rev-parse HEAD)
+printf 'new\n' > "$W12/new.sh"
+git -C "$W12" add new.sh
+git -C "$W12" commit -q -m "small follow-up"
+H12=$(git -C "$W12" rev-parse HEAD)
+FULL12=$("$SF/bin/review-rules.sh" list ENG-12 "$H12")
+SCOPED12=$("$SF/bin/review-rules.sh" list ENG-12 "$H12" 101 "$A12")
+ok "scoped list uses a different cache file from the full list for the same head" "[ -f '$FULL12' ] && [ -f '$SCOPED12' ] && [ '$FULL12' != '$SCOPED12' ]"
+ok "full list has both files and scoped list has only the file since the approved head" "grep -qxF 'A	approved.sh' '$FULL12' && grep -qxF 'A	new.sh' '$FULL12' && ! grep -qF 'approved.sh' '$SCOPED12' && grep -qxF 'A	new.sh' '$SCOPED12'"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: SHORT %s\nFILE new.sh: reviewed\nNo findings.\n' "$H12" "${A12:0:7}" > "$T/reply12"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-12 "$H12" "$T/reply12" "$A12"); rc=$?
+ok "scoped verify checks only the file since the approved head" "[ $rc = 0 ] && printf '%s\n' \"\$OUT\" | grep -q 'Files: 1 of 1 accounted for, 0 skipped.'"
+BLOCK12=$("$SF/bin/review-rules.sh" block ENG-12 "$H12" 101 "$A12" 2>/dev/null)
+ok "scoped block lists only the file since the approved head" "printf '%s\n' \"\$BLOCK12\" | grep -qxF -- '- new.sh' && ! printf '%s\n' \"\$BLOCK12\" | grep -qF 'approved.sh'"
+
 echo "--- no em or en dash in the script, block or rule text"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/review-rules.sh" 2>/dev/null || true)
 ok "bin/review-rules.sh has no em or en dash" "[ -z \"\$DASH\" ]"

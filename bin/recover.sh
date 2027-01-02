@@ -325,7 +325,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # (with headSha) is read once here for the merge-queue stages and for a recorded review approval.
   MSTAGE=$STAGE; REVIEW_APPROVED=0; MPRJ=""; MPR=""; NEED_LIST=0; REVIEW_APPROVAL_RECORDED=0
   case $MSTAGE in ci-wait|pr-maintenance|merge-queue|merging|fix) NEED_LIST=1;; esac
-  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewApproved // false' "$F")" = "true" ]; then
+  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewApproved // false' "$F")" = "true" ] \
+    && ! jq -e '((.shortReviewPending // null) != null) or (((.reviewNeedsFullHead // "") != "") and ((.reviewNeedsFullHead // "") != (.reviewPostedHead // "")))' "$F" >/dev/null 2>&1; then
     NEED_LIST=1; REVIEW_APPROVAL_RECORDED=1
   fi
   # A live background merge.sh or other remediation holding the per-PR lock is healthy work in
@@ -750,7 +751,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
-     elif [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else reset_claim "$K" "PR $PR was closed without merging" needs-human; fi;;
+     elif [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else short_review_prune_scopes "$PR" >/dev/null 2>&1 || true; reset_claim "$K" "PR $PR was closed without merging" needs-human; fi;;
    *) echo "unknown stage $STAGE for $K";;
   esac
   unlock_claim

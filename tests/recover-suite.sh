@@ -1822,6 +1822,54 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/recover.sh" > "$T/log/recover-handback-818" 2>&1; rc=$?
 ok "an owner hand-back clears fixRounds, rootCause and the accepted note along with the owner ask fields" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"fixRounds\")|not) and (has(\"rootCause\")|not) and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && [ ! -e '$SFT/state/claims/test-app/ENG-1/root-cause.md' ] && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
 
+echo "--- DEV-866: recover relaunches held and discarded short review work"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+NOW_S=$(date -u +%FT%TZ)
+printf 'held findings\n' > "$T/held-findings.md"
+jq --arg n "$NOW_S" --arg f "$T/held-findings.md" '.reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .shortReviewPending={head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"APPROVED",findingsFile:$f,at:$n} | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-held" 2>&1; rc=$?
+ok "held short review with an approval field is not treated as approved and relaunches a review" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-short-held' && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ] && ! grep -q 'restarted merge\|rerun merge queue' '$T/log/recover-short-held'"
+ok "held short review relaunch clears reviewApproved on the successful start" "jq -e '.stage==\"review\" and .reviewApproved==false and .shortReviewPending.head==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" --arg f "$T/held-findings.md" '.reviewRoute="bot" | .botSentAt=$n | .reviewApproved=false | .shortReviewPending={head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"APPROVED",findingsFile:$f,at:$n} | .reviewMode="full" | .reviewScopeHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .attempts=0 | del(.dispatchId, .botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-bot-wait" 2>&1; rc=$?
+ok "held short review with a fresh bot companion request waits and starts no worker" "[ $rc = 0 ] && grep -q 'skip ENG-1: bot review running' '$T/log/recover-short-bot-wait' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.attempts==0 and .reviewRoute==\"bot\" and .shortReviewPending.head==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg f "$T/held-findings.md" '.reviewRoute="bot" | .botSentAt="2020-01-01T00:00:00Z" | .reviewApproved=false | .shortReviewPending={head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",shortBase:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",verdict:"APPROVED",findingsFile:$f,at:"2020-01-01T00:00:00Z"} | .reviewMode="full" | .reviewScopeHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .attempts=0 | del(.dispatchId, .botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-bot-timeout" 2>&1; rc=$?
+ok "held short review past the bot reply window falls back to the worker route once" "[ $rc = 0 ] && grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.attempts==1 and .reviewRoute==\"worker-fallback\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" '.reviewNeedsFullHead="cccccccccccccccccccccccccccccccccccccccc" | .reviewMode="full" | .reviewScopeHead="cccccccccccccccccccccccccccccccccccccccc" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-short-discarded" 2>&1; rc=$?
+ok "discarded short verdict relaunches a review and is never treated as approved" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-short-discarded' && [ \"\$(grep -c '^orca orchestration worker-start ' '$STUB_LOG')\" = 1 ] && ! grep -q 'restarted merge\|rerun merge queue' '$T/log/recover-short-discarded' && jq -e '.stage==\"review\" and (.reviewApproved // false)==false' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg h "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" '.reviewApproved=true | .reviewPostedHead=$h | .reviewNeedsFullHead=$h | .reviewMode="full" | .reviewScopeHead=$h | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-short-posted-head" 2>&1; rc=$?
+ok "a needs full marker already satisfied by a posted head does not block the approved review path" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-short-posted-head' && ! grep -q 'WOULD resume' '$T/log/recover-short-posted-head'"
 echo "--- draft in QA: recover relaunches a dead QA worker without counting an attempt"
 jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 WT="$HOME/orca/workspaces/test-app/eng-1-recovered"; mkdir -p "$WT"

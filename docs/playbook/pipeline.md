@@ -158,3 +158,18 @@ A worker started by script carries `leadPending` equal to its dispatch and its `
 When a line says `question`, the session finds the pending question with `orca orchestration inbox --pending-questions --json`, matches it to the dispatch, and answers it with `orca orchestration reply --id <message id> --body '<answer>'`.
 `bin/handoffs.sh take` records the handoff signal it took in `leadTakenFor`, so after the worker produces a later result or a second question it is listed again without waiting 30 minutes.
 `bin/recover.sh` and `bin/remediate.sh` skip a waiting handoff without charging a round, and once the worker has settled or asked a question `bin/watchdog.sh` keeps it for `limits.stageTimeoutMinutes` from `leadReadyAt`, or from `leadTakenAt` when a session took that same signal later (recorded in `leadTakenFor`), or until the hard cap before releasing it with needs-human as today; a live worker with no pending question keeps the usual live-worker checks.
+
+## Short review after an approval (DEV-866)
+When policy `review.shortReview.enabled` is true, a review requested after an approved commit may be a short review decided by `bin/review-scope.sh decide`.
+The short review applies only below `review.shortReview.maxChangedLines` changed code lines, with no open blocking finding, a linear range or a clean base merge only, and no rewritten history.
+Open minor findings do not stop a short review and are listed in the short review request for context.
+Workflows, permission changes, secrets, migrations, unclassified or unreadable files, rewritten history, a mixed fix and base merge range, or the state file being stopped or unreadable fall back to a full review.
+Both review routes carry the scope line, and a reply whose SCOPE line does not match the requested scope is rejected.
+A reply with no SCOPE line is accepted as a full review only on a claim with no scope fields.
+The first `review.shortReview.trialCount` short reviews factory wide are held until a companion full review completes, then one comment and one round carry the effective verdict and both verdicts.
+A short reply that returns SHORT-HELD (exit 8) means the Factory Lead starts the companion full review of the same head with `bin/run.sh <ISSUE> review <model>` on the worker route or `bin/review-stage.sh start <ISSUE> <PR>` on the bot route.
+A short reply that returns SHORT-DISCARDED (exit 9) means the Factory Lead starts a full review of the same head and never posts the discarded verdict.
+A blocking finding missed by a short approval is reported to the owner as a Linear comment on the ticket by `bin/review-trial.sh`, naming the miss in the PR comment and command output, and an undelivered report is retried and keeps short reviews full until it reaches the owner so short reviews are never used alone before the misses are reported.
+Two misses total or the same finding missed twice stop short reviews factory wide, and `bin/review-trial.sh` posts the stop question on the ticket as a Linear comment for the Factory Lead to raise with the owner.
+The Factory Lead asks the owner before running `bin/review-trial.sh resume`, which clears the stop.
+A merge still requires an APPROVED `factory-review:v1` comment for the current head and owner approval is unchanged.

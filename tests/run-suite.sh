@@ -1370,6 +1370,62 @@ ok "DEV-757 F18: a root-cause start clears the earlier lastFixRoundKind and last
 
 cp "$T/pol.before-818" "$SFT/intake-policy.json"
 
+echo "--- DEV-866: review starts decide the scope and restore it on a failed start"
+jq '.review.shortReview.enabled=true | .review.shortReview.trialCount=10' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+new_claim ENG-500
+W500="$HOME/orca/workspaces/test-app/eng-500-wt"
+rm -rf "$W500"; git init -q -b main "$W500"; git -C "$W500" config user.email factory@example.com; git -C "$W500" config user.name "Software Factory"
+printf 'base\n' > "$W500/base.sh"; git -C "$W500" add base.sh; git -C "$W500" commit -q -m base
+BASE500=$(git -C "$W500" rev-parse HEAD)
+printf 'fix\n' >> "$W500/base.sh"; git -C "$W500" add base.sh; git -C "$W500" commit -q -m fix
+F500="$SFT/state/claims/test-app/ENG-500/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-500 reviewRounds "$(jq -nc --arg b "$BASE500" '{pr:5,stop:false,findings:[],rounds:[{round:1,verdict:"APPROVED",head:$b}]}')"
+"$SFT/bin/claimctl.sh" set-field ENG-500 reviewMode full
+"$SFT/bin/claimctl.sh" set-field ENG-500 reviewScopeHead 1111111111111111111111111111111111111111
+"$SFT/bin/claimctl.sh" set-field ENG-500 reviewShortBase 2222222222222222222222222222222222222222
+"$SFT/bin/claimctl.sh" set-json ENG-500 shortReviewPending '{"head":"3333333333333333333333333333333333333333","shortBase":"2222222222222222222222222222222222222222","verdict":"APPROVED","findingsFile":"/dev/null","at":"2026-01-01T00:00:00Z"}'
+BEFORE500=$(jq -c '{reviewMode,reviewScopeHead,reviewShortBase,shortReviewPending}' "$F500")
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/two" "$SFT/bin/run.sh" ENG-500 review stub/two > "$T/run500.out" 2>&1 || rc=$?
+AFTER500=$(jq -c '{reviewMode,reviewScopeHead,reviewShortBase,shortReviewPending}' "$F500")
+ok "run.sh review failure: exits 1 and restores the prior review scope fields" "[ $rc = 1 ] && [ '$BEFORE500' = '$AFTER500' ]"
+
+new_claim ENG-501
+W501="$HOME/orca/workspaces/test-app/eng-501-wt"
+rm -rf "$W501"; git init -q -b main "$W501"; git -C "$W501" config user.email factory@example.com; git -C "$W501" config user.name "Software Factory"
+printf 'base\n' > "$W501/base.sh"; git -C "$W501" add base.sh; git -C "$W501" commit -q -m base
+BASE501=$(git -C "$W501" rev-parse HEAD)
+printf 'fix\n' >> "$W501/base.sh"; git -C "$W501" add base.sh; git -C "$W501" commit -q -m fix
+HEAD501=$(git -C "$W501" rev-parse HEAD)
+F501="$SFT/state/claims/test-app/ENG-501/state.json"
+printf 'short verdict findings\n' > "$T/pending501.md"
+"$SFT/bin/claimctl.sh" set-json ENG-501 reviewRounds "$(jq -nc --arg b "$BASE501" '{pr:5,stop:false,findings:[],rounds:[{round:1,verdict:"APPROVED",head:$b}]}')"
+"$SFT/bin/claimctl.sh" set-field ENG-501 reviewMode short
+"$SFT/bin/claimctl.sh" set-field ENG-501 reviewScopeHead "$BASE501"
+"$SFT/bin/claimctl.sh" set-field ENG-501 reviewShortBase "$BASE501"
+"$SFT/bin/claimctl.sh" set-json ENG-501 shortReviewPending "$(jq -nc --arg h "$HEAD501" --arg b "$BASE501" --arg f "$T/pending501.md" '{head:$h,shortBase:$b,verdict:"APPROVED",findingsFile:$f,at:"2026-01-01T00:00:00Z"}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-501 review stub/a > "$T/run501.out" 2>&1 || rc=$?
+WORKERS501=$(grep -c '^orca orchestration worker-start ' "$STUB_LOG")
+ok "run.sh review success: calls the scope decision and keeps shortReviewPending for the same head" "[ $rc = 0 ] && jq -e --arg h '$HEAD501' '.reviewMode==\"full\" and .reviewScopeHead==\$h and (has(\"reviewShortBase\")|not) and .shortReviewPending.head==\$h' '$F501' >/dev/null && [ '$WORKERS501' = 1 ]"
+
+new_claim ENG-502
+W502="$HOME/orca/workspaces/test-app/eng-502-wt"
+rm -rf "$W502"; git init -q -b main "$W502"; git -C "$W502" config user.email factory@example.com; git -C "$W502" config user.name "Software Factory"
+printf 'base\n' > "$W502/base.sh"; git -C "$W502" add base.sh; git -C "$W502" commit -q -m base
+BASE502=$(git -C "$W502" rev-parse HEAD)
+printf 'fix\n' >> "$W502/base.sh"; git -C "$W502" add base.sh; git -C "$W502" commit -q -m fix
+HEAD502=$(git -C "$W502" rev-parse HEAD)
+F502="$SFT/state/claims/test-app/ENG-502/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-502 reviewRounds "$(jq -nc --arg b "$BASE502" '{pr:5,stop:false,findings:[],rounds:[{round:1,verdict:"APPROVED",head:$b}]}')"
+"$SFT/bin/claimctl.sh" set-field ENG-502 reviewMode full
+"$SFT/bin/claimctl.sh" set-field ENG-502 reviewScopeHead 1111111111111111111111111111111111111111
+"$SFT/bin/claimctl.sh" set-field ENG-502 reviewShortBase 2222222222222222222222222222222222222222
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="stub/a" "$SFT/bin/run.sh" ENG-502 review stub/a > "$T/run502.out" 2>&1 || rc=$?
+ok "run.sh review uncertain start: exits 7 with the possible dispatch recorded" "[ $rc = 7 ] && jq -e --arg h '$HEAD502' --arg b '$BASE502' '.dispatchId==\"disp-unknown-1\" and .reviewMode==\"short\" and .reviewScopeHead==\$h and .reviewShortBase==\$b' '$F502' >/dev/null"
+
+
 echo "--- review worker refuses to start while the claim's pull request is a draft, only when draftDuringQa is on"
 new_claim ENG-425
 set_pr ENG-425 5
