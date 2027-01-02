@@ -1346,6 +1346,11 @@ record_off_cycle_cmd() {
       if journal_add_off_cycle "$key" "$pr" "$latest_head" "$REPO_GH" "$f" "$effective"; then
         miss_journaled=1
         echo "review-trial: later full review miss for PR $pr journaled for later application" >&2
+      else
+        [ "$locked" = 1 ] && short_review_unlock
+        locked=0
+        echo "review-trial: later full review miss for PR $pr not recorded" >&2
+        exit 1
       fi
     fi
   elif [ "$effective" = APPROVED ]; then

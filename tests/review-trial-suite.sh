@@ -494,6 +494,16 @@ ok "an off-cycle miss whose state write fails is journaled without marking the c
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
 ok "draining the journaled off-cycle miss counts it once and queues one owner report" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.pendingReports|length')\" = 1 ] && jq -e '.reviewRounds.shortMissCounted | length == 1' \"\$(cf F21A)\" >/dev/null && grep -qi 'Off cycle finding' '$SF/tmp'/F21A-short-review-miss-*.md"
 
+echo "--- record-off-cycle reports a lost miss when it can neither record nor journal"
+reset_state
+set_scope_state
+mk_full_round F21B yes CHANGES_REQUESTED
+: > "$STUB_LOG"
+printf 'not a directory\n' > "$SF/state/short-review-journal"
+rc=0; out=$(STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" record-off-cycle F21B 9 2>&1) || rc=$?
+ok "record-off-cycle whose miss is neither recorded nor journaled exits 1 without claiming a pending report" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'not recorded' && ! printf '%s\n' \"\$out\" | grep -q 'owner report pending' && ! printf '%s\n' \"\$out\" | grep -q 'short-review-miss' && [ \"\$(state_field '.missesTotal // 0')\" = 0 ] && ! jq -e '.reviewRounds.shortMissCounted | length > 0' \"\$(cf F21B)\" >/dev/null && [ ! -d '$SF/state/short-review.lock' ]"
+rm -f "$SF/state/short-review-journal"
+
 echo "--- a failed state write on count journals the count and exits 0"
 reset_state
 new_claim F21C
