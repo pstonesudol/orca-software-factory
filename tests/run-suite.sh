@@ -64,6 +64,18 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Run one stage worker","description":"A description long enough for the run stage stub to accept."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration worker-start")
+    FROM=""
+    PREV=""
+    for a in "$@"; do
+      [ "$PREV" = "--from" ] && FROM=$a
+      PREV=$a
+    done
+    if [ -n "${ORCA_AGENT_SESSION_ID:-}" ] && [ -n "$FROM" ] && [ "$FROM" != "$ORCA_AGENT_SESSION_ID" ] && [[ "$FROM" != orca_session_id:* ]]; then
+      echo "{\"ok\":false,\"error\":{\"code\":\"consumer_fenced\",\"message\":\"This command runs as agent session $ORCA_AGENT_SESSION_ID, so --from $FROM would act as a different caller. Drop --from: this session's orchestration commands already act as this session. No request was sent.\"}}"
+      echo "error: consumer_fenced: This command runs as agent session $ORCA_AGENT_SESSION_ID, so --from $FROM would act as a different caller. Drop --from: this session's orchestration commands already act as this session. No request was sent." >&2
+      exit 1
+    fi
+    echo "worker-start-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
     if [ -n "${MARK_LOG:-}" ] && [ -n "${MARK_STATE:-}" ]; then
       jq -c '.startInProgress // null' "$MARK_STATE" >> "$MARK_LOG" 2>/dev/null || true
     fi
@@ -1443,5 +1455,55 @@ rc=0; GH_TRY_FAST=1 STUB_IS_DRAFT_FAIL=1 "$SFT/bin/run.sh" ENG-427 review claude
 ok "unreadable draft status: run.sh exits 5, says it could not tell and starts no worker" "[ $rc = 5 ] && grep -q 'cannot tell whether PR 5 is a draft for ENG-427' '$T/run427.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 ok "unreadable draft status: the claim keeps its stage and records no dispatch" "jq -e '.stage==\"review\" and (has(\"dispatchId\")|not) and (has(\"startInProgress\")|not)' '$F427' >/dev/null"
 jq 'del(.repositories["Test App"].draftDuringQa)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+echo "--- DEV-904: script starts clear the inherited session id and failed starts are recorded"
+new_claim ENG-901
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; env ORCA_AGENT_SESSION_ID=session-1 ORCA_TERMINAL_HANDLE=term_runner FACTORY_SCRIPT_START=1 "$SFT/bin/run.sh" ENG-901 dev stub/model > "$T/run901.out" 2>&1 || rc=$?
+ok "DEV-904 script start: run.sh exits 0 with ORCA_AGENT_SESSION_ID set" "[ $rc = 0 ]"
+ok "DEV-904 script start: sends --from term_runner and the stub saw the session id unset" "grep -q '^orca orchestration worker-start .* --from term_runner ' '$STUB_LOG' && grep -qx 'worker-start-env unset' '$STUB_LOG' && ! grep -q 'consumer_fenced' '$T/run901.out'"
+ok "DEV-904 script start: records the new dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$SFT/state/claims/test-app/ENG-901/state.json' >/dev/null"
+
+new_claim ENG-902
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; env -u ORCA_TERMINAL_HANDLE -u FACTORY_SCRIPT_START ORCA_AGENT_SESSION_ID=session-1 "$SFT/bin/run.sh" ENG-902 dev stub/model > "$T/run902.out" 2>&1 || rc=$?
+ok "DEV-904 chat start: run.sh exits 0 with the session id kept" "[ $rc = 0 ]"
+ok "DEV-904 chat start: sends no --from and the stub saw session-1" "grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start .*--from' '$STUB_LOG' && grep -qx 'worker-start-env session-1' '$STUB_LOG'"
+
+new_claim ENG-903
+FF3="$T/start-failures-903"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; FACTORY_START_FAILURES="$FF3" WORKER_FAIL_MODELS="stub/model" "$SFT/bin/run.sh" ENG-903 dev stub/model > "$T/run903.out" 2>&1 || rc=$?
+ok "DEV-904 failed start: run.sh exits 1 and records one line with key, stage, exit code and reason" "[ $rc = 1 ] && [ \$(wc -l < '$FF3' | tr -d ' ') = 1 ] && grep -qxF 'ENG-903 dev: worker did not start (run.sh exit 1): clear start error for stub/model' '$FF3'"
+
+"$SFT/bin/claimctl.sh" claim ENG-904 || exit 1
+FF4="$T/start-failures-904"
+rc=0; FACTORY_START_FAILURES="$FF4" "$SFT/bin/run.sh" ENG-904 dev stub/model > "$T/run904.out" 2>&1 || rc=$?
+ok "DEV-904 missing worktree: run.sh exits 1 and records one line" "[ $rc = 1 ] && [ \$(wc -l < '$FF4' | tr -d ' ') = 1 ] && grep -qxF 'ENG-904 dev: worker did not start (run.sh exit 1)' '$FF4' && [ ! -d '$SFT/state/locks/claim-test-app-ENG-904' ]"
+
+new_claim ENG-905
+FF5="$T/start-failures-905"
+rc=0; FACTORY_START_FAILURES="$FF5" "$SFT/bin/run.sh" ENG-905 dev stub/model > "$T/run905.out" 2>&1 || rc=$?
+ok "DEV-904 started result: no failure line" "[ $rc = 0 ] && [ ! -s '$FF5' ]"
+
+new_claim ENG-906
+FF6="$T/start-failures-906"
+"$SFT/bin/claimctl.sh" lock ENG-906 || exit 1
+rc=0; FACTORY_START_FAILURES="$FF6" "$SFT/bin/run.sh" ENG-906 dev stub/model > "$T/run906.out" 2>&1 || rc=$?
+"$SFT/bin/claimctl.sh" unlock ENG-906 >/dev/null 2>&1 || true
+ok "DEV-904 busy result (5): no failure line" "[ $rc = 5 ] && [ ! -s '$FF6' ]"
+
+new_claim ENG-907
+FF7="$T/start-failures-907"
+rc=0; FACTORY_START_FAILURES="$FF7" WORKER_UNKNOWN_MODELS="stub/model" "$SFT/bin/run.sh" ENG-907 dev stub/model > "$T/run907.out" 2>&1 || rc=$?
+ok "DEV-904 unknown result (7): no failure line" "[ $rc = 7 ] && [ ! -s '$FF7' ]"
+
+new_claim ENG-908
+rc=0; env -u FACTORY_START_FAILURES WORKER_FAIL_MODELS="stub/model" "$SFT/bin/run.sh" ENG-908 dev stub/model > "$T/run908.out" 2>&1 || rc=$?
+ok "DEV-904 unset FACTORY_START_FAILURES: same exit 1 and the claim lock is released" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-908' ]"
+
+new_claim ENG-909
+rc=0; FACTORY_START_FAILURES="$T/no-such-dir/start-failures" WORKER_FAIL_MODELS="stub/model" "$SFT/bin/run.sh" ENG-909 dev stub/model > "$T/run909.out" 2>&1 || rc=$?
+ok "DEV-904 unwritable FACTORY_START_FAILURES: same exit 1 and the claim lock is released" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-909' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

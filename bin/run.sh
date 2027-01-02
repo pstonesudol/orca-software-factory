@@ -33,6 +33,25 @@
 # clear failure (no worker was started, retry next sweep).
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
+# record_start_failure RC: when a scripted sweep sets FACTORY_START_FAILURES, append one line for a
+# failed worker start. Busy, review-limit, unknown, root-cause, owner-ask and signal exits are not
+# failed starts; a write error must never change the exit code or the lock release.
+record_start_failure() {
+  local rc=${1:-0} line reason target
+  [ -n "${FACTORY_START_FAILURES:-}" ] || return 0
+  case "$rc" in ''|*[!0-9]*) return 0;; esac
+  case "$rc" in 0|5|6|7|8|9) return 0;; esac
+  [ "$rc" -lt 128 ] || return 0
+  target="$FACTORY_START_FAILURES"
+  line="${K} ${START_STAGE:-$S}: worker did not start (run.sh exit $rc)"
+  reason="${REASON:-}"
+  if [ -n "$reason" ]; then
+    reason=$(printf '%s' "$reason" | tr '\n\r' '  ')
+    line="$line: $reason"
+  fi
+  printf '%s\n' "$line" >> "$target" 2>/dev/null || true
+  return 0
+}
 HANDOVER_OWNER="${RUN_SH_LOCK_OWNER:-}"
 if [ -n "$HANDOVER_OWNER" ]; then
   LOCK_PATH=$(lock_dir "claim-$PROJECT_SLUG-$K")
@@ -42,11 +61,11 @@ if [ -n "$HANDOVER_OWNER" ]; then
 else
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
-    [ $rc -eq 1 ] || exit $rc
+    if [ $rc -ne 1 ]; then record_start_failure "$rc"; exit $rc; fi
     echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
   fi
 fi
-trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+trap 'record_start_failure "$?"; "$SF/bin/claimctl.sh" unlock "$K"' EXIT
 START_LOCK_NAME="start-${PROJECT_SLUG}-${K}"
 START_LOCK_OWNER="run-${K}-$$"
 START_OK=0; START_TRIES=0
@@ -65,6 +84,8 @@ if [ "$START_OK" != 1 ]; then
   exit 5
 fi
 cleanup_start() {
+  local rc=$?
+  record_start_failure "$rc"
   "$SF/bin/lock.sh" release "$START_LOCK_NAME" "$START_LOCK_OWNER" >/dev/null 2>&1 || true
   "$SF/bin/claimctl.sh" unlock "$K"
 }
@@ -418,8 +439,12 @@ for CAND in "${CANDIDATES[@]}"; do
   done < <(worker_agent_args "$CAND")
   ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { restore_fix_proof; clear_direct_fix_pending; [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; review_restore_scope; exit 1; }
   FROM_ARGS=()
-  if [ "${FACTORY_SCRIPT_START:-}" = 1 ] && [ -n "${ORCA_TERMINAL_HANDLE:-}" ]; then FROM_ARGS=(--from "$ORCA_TERMINAL_HANDLE"); fi
-  OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" "${FROM_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
+  START_CMD=(orca)
+  if [ "${FACTORY_SCRIPT_START:-}" = 1 ] && [ -n "${ORCA_TERMINAL_HANDLE:-}" ]; then
+    FROM_ARGS=(--from "$ORCA_TERMINAL_HANDLE")
+    START_CMD=(env -u ORCA_AGENT_SESSION_ID orca)
+  fi
+  OUT=$("${START_CMD[@]}" orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" "${FROM_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
   STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
   D=$(start_dispatch_id "$OUT")
   KIND=$(worker_start_kind "$OUT" "$RC")
