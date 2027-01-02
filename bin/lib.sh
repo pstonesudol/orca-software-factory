@@ -536,8 +536,10 @@ bot_review_waiting() { # FILE
 # Decide whether a waiting bot review is still inside its reply window, still working, unreadable or due for the
 # worker fallback. KEY is the ticket key and FILE the claim state. Writes nothing. Sets BOTTO (reply timeout),
 # BOTCAP (hard limit), BOTAGE (minutes since botSentAt, or BOTTO when missing), BOT_WAIT (window, working,
-# unreadable or due) and BOT_WAIT_REASON (hard limit, chat stopped or chat silent when due). Calls Orca only when
-# the age is at or above the reply timeout and below the hard limit.
+# unreadable or due) and BOT_WAIT_REASON (hard limit, chat stopped or chat silent when due). Working means the
+# chat's last turn state is open (running is also accepted because the owner answer names it), stopped means the
+# chat is closed or missing, and silent means the chat is not closed and has no active turn (owner answer 4). Calls
+# Orca only when the age is at or above the reply timeout and below the hard limit.
 bot_wait_state() { # KEY FILE
   local key=$1 file=$2 sent bot out rc cid head state
   BOT_WAIT=""; BOT_WAIT_REASON=""; BOTAGE=0

@@ -102,7 +102,7 @@ The scheduled checks start the sweeps, the review-stage script asks the Code Rev
 - Bot review off (default): the code reviewer worker reviews first, and the pull request opens after it approves.
 - Bot review on: the pull request opens first, then the review-stage script asks the Code Reviewer bot. If it has not answered within 10 minutes (default), the code reviewer worker reviews.
 - The setting `stageRouting.botReplyTimeoutMinutes` sets the waiting time; its default is 10.
-- A bot chat that is still working past that time keeps waiting up to the worker hard limit, while a stopped or silent chat still falls back to the worker reviewer.
+- A bot chat that is still working past that time keeps waiting up to the worker hard limit, while a stopped or silent chat still falls back to the worker reviewer; working means the chat's last turn state is `open` (`running` is also accepted), stopped means the chat is closed or missing, and silent means the chat is not closed and has no active turn.
 - The PR maintenance worker runs only when a fix is needed.
 - Every stage worker reports its result back to the Factory Lead bot. The arrow from the PR maintenance worker back to the Factory Lead bot stands for the next round after a fix. The other bots never pass work directly to each other.
 - GitHub holds pull requests, checks and the app reviewers. The owner adds the `merge-approved` label.
