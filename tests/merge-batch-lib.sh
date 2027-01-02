@@ -188,6 +188,7 @@ case "$*" in
     exit 0;;
   "api repos/acme/test-app/commits/"*"/status")
     rest=${2#repos/acme/test-app/commits/}; sha=${rest%/status}
+    if [ -f "$(cpath "status-fail-$sha")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
     st="${STUB_COMMIT_STATUS:-success}"
     [ -f "$(cpath status-$sha)" ] && st=$(cat "$(cpath status-$sha)")
     url=""

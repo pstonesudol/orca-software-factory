@@ -98,6 +98,7 @@ verify_candidate() { # KEY PR [waiting]
     case "$st" in
       clean|behind) break;;
       unknown)
+        if [ "$WAITING" = waiting ]; then fail "merge state is not clean: $st"; fi
         unknown_reads=$((unknown_reads + 1))
         if [ "$unknown_reads" -ge 6 ]; then fail "merge state is not clean: $st"; fi
         [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 15

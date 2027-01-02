@@ -38,6 +38,7 @@ early_cleanup() {
       cr_delete_branch "$R" "$BUILD_BRANCH" >/dev/null 2>&1 || true
     fi
   fi
+  rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff" 2>/dev/null || true
   if [ "$LOCK_HELD" = 1 ]; then
     "$B/lock.sh" release merge-queue "$LOCK_OWNER" >/dev/null 2>&1 || true
     LOCK_HELD=0
@@ -141,23 +142,45 @@ early_active_runs_zero() {
   return 0
 }
 
+# early_merge_pending: true when a claim of this repository is in stage merge-queue or merging. An approved merge is
+# then on its way and early_take or early_yield settles the record, so a tick must leave it unchanged. An unreadable or
+# malformed claim file also counts as pending so a failed read changes nothing.
+early_merge_pending() {
+  local f rec st
+  for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
+    [ -e "$f" ] || continue
+    [ -f "$f" ] && [ -r "$f" ] || return 0
+    rec=$(cat "$f" 2>/dev/null) || return 0
+    st=$(printf '%s' "$rec" | jq -r --arg repo "$R" '
+      if type!="object" then error("malformed claim")
+      elif .repo==$repo and (.stage=="merge-queue" or .stage=="merging") then "yes"
+      else "no" end
+    ' 2>/dev/null) || return 0
+    [ "$st" = yes ] && return 0
+  done
+  return 1
+}
+
 # build_candidates: read local claims in awaiting-approval with this repo, a prNumber and reviewApproved true,
-# ordered by awaitingSince then PR. Sets CAND_KEYS, CAND_PRS, CAND_N.
+# ordered by awaitingSince then PR. Sets CAND_KEYS, CAND_PRS, CAND_N. Returns 1 on an unreadable or unparsable claim
+# file so a failed read is never mistaken for a removed candidate.
 CAND_KEYS=(); CAND_PRS=(); CAND_N=0
 build_candidates() {
   local f key rec line since pr tmp sorted
   CAND_KEYS=(); CAND_PRS=(); CAND_N=0
   tmp=$(mktemp "$TMP/early-cand.XXXXXX" 2>/dev/null) || return 1
   for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
-    [ -f "$f" ] || continue
-    [ -r "$f" ] || continue
+    [ -e "$f" ] || continue
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then rm -f "$tmp"; return 1; fi
     key=${f%/state.json}; key=${key##*/}
-    rec=$(cat "$f" 2>/dev/null) || continue
-    line=$(printf '%s' "$rec" | jq -r --arg repo "$R" '
-      select(type=="object" and .stage=="awaiting-approval" and .repo==$repo and .reviewApproved==true
+    if ! rec=$(cat "$f" 2>/dev/null); then rm -f "$tmp"; return 1; fi
+    if ! line=$(printf '%s' "$rec" | jq -r --arg repo "$R" '
+      if type!="object" then error("malformed claim")
+      else select(.stage=="awaiting-approval" and .repo==$repo and .reviewApproved==true
         and (.prNumber|type)=="number" and .prNumber>=1 and .prNumber==(.prNumber|floor))
       | [((.awaitingSince // "9999-12-31T23:59:59Z")|tostring), (.prNumber|tostring), ((.awaitingHead // "")|tostring)] | @tsv
-    ' 2>/dev/null) || continue
+      end
+    ' 2>/dev/null); then rm -f "$tmp"; return 1; fi
     [ -n "$line" ] || continue
     IFS=$'\t' read -r since pr _ <<< "$line"
     [ -n "$since" ] || since="9999-12-31T23:59:59Z"
@@ -306,6 +329,10 @@ if [ -f "$rf" ]; then
       early_void "$rsha" "$rbranch" "$repo" >/dev/null 2>&1 || true
       rm -f "$rf" 2>/dev/null || true
       early_log_change "voided trial ${rsha:0:12}: testWhileWaiting is off"
+    elif early_merge_pending; then
+      # An approved claim of this repository is already in the merge queue or merging. merge-batch verifies before
+      # taking the lock and then runs early_take, and merge.sh runs early_yield, so leave the record untouched here.
+      RECORD_PRESENT=1
     else
       # 5. Validate the existing record. A failed read changes nothing.
       KEEP_RECORD=0
@@ -408,7 +435,7 @@ if [ -f "$rf" ]; then
             rm -f "$rf" 2>/dev/null || true
             early_log_change "removed trial record with unreadable start time for ${rsha:0:12}"
             RECORD_PRESENT=0
-          elif [ "$jkind" = pending ]; then
+          elif [ "$jkind" = pending ] || [ "$jkind" = error ]; then
             limit_min=$(( $(ci_total_wait_minutes) + $(pre_merge_status_wait_minutes) ))
             age=$(( $(now_epoch) - start_epoch ))
             if [ "$age" -ge $(( limit_min * 60 )) ]; then

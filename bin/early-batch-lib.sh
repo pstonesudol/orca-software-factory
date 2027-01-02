@@ -174,19 +174,20 @@ early_judge_sha() {
     else
       out=$(cr_commit_checks "$R" "$sha" 2>/dev/null); rc=$?
     fi
+    local cstate cmsg sstate smsg
     if [ $rc -ne 0 ] || ! printf '%s' "$out" | jq -e 'type=="array"' >/dev/null 2>&1; then
-      printf 'error:could not read required checks on %s\n' "${sha:0:12}"
-      return 0
+      cstate=error; cmsg="could not read required checks on ${sha:0:12}"
+    else
+      lines=$(printf '%s' "$out" | checks_by_name)
+      if printf '%s\n' "$lines" | grep -q $'^fail\t'; then
+        cstate=fail; cmsg="CI failed: $(checks_brief "$lines")"
+      elif checks_ok "$lines"; then
+        cstate=pass; cmsg=""
+      else
+        cstate=pending; cmsg="CI pending: $(checks_brief "$lines")"
+      fi
     fi
-    lines=$(printf '%s' "$out" | checks_by_name)
-    if printf '%s\n' "$lines" | grep -q $'^fail\t'; then
-      printf 'fail:CI failed: %s\n' "$(checks_brief "$lines")"
-      return 0
-    fi
-    if ! checks_ok "$lines"; then
-      printf 'pending:CI pending: %s\n' "$(checks_brief "$lines")"
-      return 0
-    fi
+    sstate=pass; smsg=""
     ctx=$(pre_merge_status)
     if [ -n "$ctx" ]; then
       if [ "$mode" = retry ]; then
@@ -195,17 +196,23 @@ early_judge_sha() {
         st=$(cr_commit_status "$R" "$sha" "$ctx" 2>/dev/null); rc=$?
       fi
       if [ $rc -ne 0 ]; then
-        printf 'error:could not read commit status %s on %s\n' "$ctx" "${sha:0:12}"
-        return 0
+        sstate=error; smsg="could not read commit status $ctx on ${sha:0:12}"
+      else
+        case "$st" in
+          pass) ;;
+          fail) sstate=fail; smsg="preMergeStatus $ctx failed on ${sha:0:12}";;
+          pending) sstate=pending; smsg="preMergeStatus $ctx is still pending on ${sha:0:12}";;
+          none) sstate=pending; smsg="preMergeStatus $ctx is missing on ${sha:0:12}";;
+          *) sstate=error; smsg="unexpected commit status state $st on ${sha:0:12}";;
+        esac
       fi
-      case "$st" in
-        pass) ;;
-        fail) printf 'fail:preMergeStatus %s failed on %s\n' "$ctx" "${sha:0:12}"; return 0;;
-        pending) printf 'pending:preMergeStatus %s is still pending on %s\n' "$ctx" "${sha:0:12}"; return 0;;
-        none) printf 'pending:preMergeStatus %s is missing on %s\n' "$ctx" "${sha:0:12}"; return 0;;
-        *) printf 'error:unexpected commit status state %s on %s\n' "$st" "${sha:0:12}"; return 0;;
-      esac
     fi
+    if [ "$cstate" = fail ]; then printf 'fail:%s\n' "$cmsg"; return 0; fi
+    if [ "$sstate" = fail ]; then printf 'fail:%s\n' "$smsg"; return 0; fi
+    if [ "$cstate" = error ]; then printf 'error:%s\n' "$cmsg"; return 0; fi
+    if [ "$sstate" = error ]; then printf 'error:%s\n' "$smsg"; return 0; fi
+    if [ "$cstate" = pending ]; then printf 'pending:%s\n' "$cmsg"; return 0; fi
+    if [ "$sstate" = pending ]; then printf 'pending:%s\n' "$smsg"; return 0; fi
     printf 'pass\n'
   )
 }

@@ -102,6 +102,20 @@ exclude_case "changes requested" changes_requested
 exclude_case "a blocking label" blocking_label
 exclude_case "a moved head" moved_head
 
+echo "--- PRRT_kwDOWSLb787LUd4r: an unknown merge state skips the candidate without polling in waiting mode"
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; ready_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+printf 'unknown' > "$STUB_CTRL/pr-6.mergeable"
+rc=$(run_eb)
+ok "unknown mergeable: the candidate is dropped after one mergeable read and the other two start" "[ $rc = 0 ] && jq -e '.state==\"testing\" and (.members|length)==2' '$REC' >/dev/null && ! jq -e '.members[]|select(.key==\"ENG-2\")' '$REC' >/dev/null && [ \$(grep -c 'pr view 6 .*--json mergeStateStatus,mergeable' '$STUB_LOG') = 1 ]"
+
+echo "--- PRRT_kwDOWSLb787LUd4v: an early tick removes forge response and compare scratch files"
+reset_all; enable_flag
+rm -f "$SF/tmp"/ghtry-* "$SF/tmp"/cmp-* 2>/dev/null || true
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb)
+ok "cleanup: no ghtry or cmp temp files remain after an early tick" "[ $rc = 0 ] && ! ls '$SF/tmp'/ghtry-* '$SF/tmp'/cmp-* >/dev/null 2>&1"
+
 echo "--- start: a conflict leaves the change out and fewer than two gives a skipped record"
 reset_all; enable_flag
 ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
@@ -176,6 +190,16 @@ printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP"
 rc=$(run_eb)
 ok "tick: a failing Mac status marks failed" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && grep -q 'preMergeStatus tests macOS failed' '$SF/logs/factory.jsonl'"
 
+echo "--- PRRT_kwDOWSLb787LUd4y: a failing preMergeStatus is reported while required checks are pending"
+reset_all; enable_flag
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb)
+printf '{"total_count":2,"check_runs":[{"name":"build","status":"in_progress","conclusion":"","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"in_progress","conclusion":"","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP"
+rc=$(run_eb)
+ok "pending checks with a failed Mac status marks failed and voids the run" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && grep -q 'preMergeStatus tests macOS failed' '$SF/logs/factory.jsonl' && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ]"
+
 echo "--- tick: timeout converts a pending testing record to failed"
 reset_all; enable_flag
 jq '.merge.ciTotalWaitMaxMinutes=1 | .repositories["Test App"].preMergeStatusWaitMinutes=1' "$P" > "$T/p" && mv "$T/p" "$P"
@@ -231,6 +255,28 @@ ok "adopt: the adopted branch is deleted in teardown" "grep -qx \"delete $ADOPT_
 ok "adopt: both pull requests merge pinned to their heads in recorded order" "[ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && awk '{print \$3}' '$STUB_LOG.merges' | tr '\\n' ' ' | grep -qx '6 5 ' && grep -q -- '--match-head-commit $H2' '$STUB_LOG.merges' && grep -q -- '--match-head-commit $H1' '$STUB_LOG.merges'"
 ok "adopt: both tickets are finished and locks are free" "[ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 2 ] && locks_free"
 ok "adopt: the record is removed" "[ ! -f '$REC' ]"
+
+echo "--- F2: a passed record stays while approved claims move to merge-queue like approvals.sh"
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb); rc=$(run_eb)
+ok "F2 prep: record is passed" "jq -e '.state==\"passed\"' '$REC' >/dev/null"
+for k in ENG-1 ENG-2; do
+  jq '.stage="merge-queue"' "$SF/state/claims/test-app/$k/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/$k/state.json"
+done
+rc=$(run_eb)
+ok "F2 merge-queue: claims in merge-queue keep the passed record and its branch" "[ $rc = 0 ] && jq -e '.state==\"passed\"' '$REC' >/dev/null && [ ! -f '$CANCEL_DIR/$BUILD_TIP.json' ] && [ \"\$(branch_files_left)\" = 1 ] && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl'"
+for k in ENG-1 ENG-2; do
+  jq '.stage="merging"' "$SF/state/claims/test-app/$k/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/$k/state.json"
+done
+rc=$(run_eb)
+ok "F2 merging: claims in merging also keep the passed record and its branch" "[ $rc = 0 ] && jq -e '.state==\"passed\"' '$REC' >/dev/null && [ ! -f '$CANCEL_DIR/$BUILD_TIP.json' ] && [ \"\$(branch_files_left)\" = 1 ] && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl'"
+printf '[{"event":"labeled","label":{"name":"merge-approved"},"created_at":"2026-01-01T00:03:00Z"}]\n' > "$STUB_CTRL/events-5.json"
+printf '[{"event":"labeled","label":{"name":"merge-approved"},"created_at":"2026-01-01T00:05:00Z"}]\n' > "$STUB_CTRL/events-6.json"
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_LOG.refs"; : > "$STUB_LOG.merges"; : > "$SF/logs/factory.jsonl"
+rc=$(run_mb)
+ok "F2 adopt: merge-batch still adopts the preserved record" "[ $rc = 0 ] && grep -q 'using the early test result' '$SF/logs/factory.jsonl' && ! grep -q '^create factory/batch-build/' '$STUB_LOG.refs' && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && [ ! -f '$REC' ]"
 
 echo "--- not adopted: subset, superset, changed head, changed main, testing, Mac status, malformed and cancel marker"
 not_adopted_case() { # NAME SETUP_FN
@@ -520,6 +566,52 @@ rm -f "$STUB_CTRL/pr-6.checks"
 jq '.startedAt="not-a-time"' "$REC" > "$T/r" && mv "$T/r" "$REC"
 rc=$(run_eb)
 ok "F5: a skipped record with an unreadable start time is replaced and the now-ready pair starts" "[ $rc = 0 ] && jq -e '.state==\"testing\" and (.members|length)==2' '$REC' >/dev/null"
+
+echo "--- F3 finding: an unreadable or unparsable claim keeps the record unchanged instead of voiding it"
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb); rc=$(run_eb)
+ok "F3 prep: record is passed" "jq -e '.state==\"passed\"' '$REC' >/dev/null"
+F3_CLAIM="$SF/state/claims/test-app/ENG-2/state.json"
+printf '{broken\n' > "$F3_CLAIM"
+rc=$(run_eb)
+ok "F3 unparsable: a malformed claim keeps the passed record and its branch" "[ $rc = 0 ] && jq -e '.state==\"passed\"' '$REC' >/dev/null && [ ! -f '$CANCEL_DIR/$BUILD_TIP.json' ] && [ \"\$(branch_files_left)\" = 1 ] && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl'"
+ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+chmod 000 "$F3_CLAIM"
+rc=$(run_eb)
+chmod 644 "$F3_CLAIM"
+ok "F3 unreadable: an unreadable claim keeps the passed record and its branch" "[ $rc = 0 ] && jq -e '.state==\"passed\"' '$REC' >/dev/null && [ ! -f '$CANCEL_DIR/$BUILD_TIP.json' ] && [ \"\$(branch_files_left)\" = 1 ] && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl'"
+
+reset_all; enable_flag
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb)
+printf '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+rc=$(run_eb)
+ok "F3 prep: record is failed" "jq -e '.state==\"failed\"' '$REC' >/dev/null"
+CREATES_BEFORE=$(grep -c '^create factory/batch/early-' "$STUB_LOG.refs")
+printf '{broken\n' > "$SF/state/claims/test-app/ENG-2/state.json"
+rc=$(run_eb)
+ok "F3 failed record: a malformed claim keeps the failed record and starts no second trial" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl' && [ \$(grep -c '^create factory/batch/early-' '$STUB_LOG.refs') = $CREATES_BEFORE ]"
+
+echo "--- F4 finding: a testing record whose check or status read keeps erroring times out"
+reset_all; enable_flag
+jq '.merge.ciTotalWaitMaxMinutes=1 | .repositories["Test App"].preMergeStatusWaitMinutes=1' "$P" > "$T/p" && mv "$T/p" "$P"
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb)
+: > "$STUB_CTRL/fail-checks-$BUILD_TIP"
+jq --arg t "$(old_iso 10)" '.startedAt=$t' "$REC" > "$T/r" && mv "$T/r" "$REC"
+rc=$(run_eb)
+ok "F4 checks error: an unreadable check past the limit becomes failed and voids the run" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && grep -q 'timed out after 2 minutes' '$SF/logs/factory.jsonl' && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ]"
+
+reset_all; enable_flag
+jq '.merge.ciTotalWaitMaxMinutes=1 | .repositories["Test App"].preMergeStatusWaitMinutes=1 | .repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb)
+printf '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+printf 'x' > "$STUB_CTRL/status-fail-$BUILD_TIP"
+jq --arg t "$(old_iso 10)" '.startedAt=$t' "$REC" > "$T/r" && mv "$T/r" "$REC"
+rc=$(run_eb)
+ok "F4 status error: an unreadable status past the limit becomes failed and voids the run" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && grep -q 'timed out after 2 minutes' '$SF/logs/factory.jsonl' && [ -f '$CANCEL_DIR/$BUILD_TIP.json' ]"
 
 echo "--- adoption then a new thread: adopted group of three rebuilds the other two and never keeps the adopted commit"
 B2=dddddddddddddddddddddddddddddddddddddddd
