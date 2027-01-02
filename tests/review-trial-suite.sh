@@ -144,6 +144,57 @@ pair_case crap CHANGES_REQUESTED "$T/f-short-cr.md" APPROVED "$T/f-short-ok.md" 
 ok "short CHANGES_REQUESTED plus companion APPROVED records one CHANGES_REQUESTED round" "jq -e '[.reviewRounds.rounds[]|select(.verdict==\"CHANGES_REQUESTED\")]|length==1' \"\$(cf P-crap)\" >/dev/null"
 pair_case crcr CHANGES_REQUESTED "$T/f-short-cr.md" CHANGES_REQUESTED "$T/f-blocking.md" CHANGES_REQUESTED short
 
+echo "--- a companion with only minor findings is not a miss"
+reset_state
+new_claim MINOR1
+printf 'FINDING 1 [non-blocking]: Companion minor note\n' > "$T/f-companion-minor.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MINOR1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MINOR1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-companion-minor.md" "$T/qa.md" reviewer qa > "$T/complete-minor1.out" 2>&1 || rc=$?
+ok "companion CHANGES_REQUESTED with only non-blocking findings exits 3 without a miss" "[ $rc = 3 ] && [ \"\$(comment_count)\" = 1 ] && grep -q 'verdict=CHANGES_REQUESTED mode=short' '$SF/tmp/review-comment-MINOR1-9.md' && ! grep -q '^Short review miss:' '$SF/tmp/review-comment-MINOR1-9.md' && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(state_field '.shortReviewsUsed')\" = 1 ] && ! ls '$SF/tmp'/MINOR1-short-review-miss-*.md >/dev/null 2>&1 && ! grep -q '^orca linear comment add MINOR1 ' '$STUB_LOG' && ! grep -q '^MISS:' '$T/complete-minor1.out'"
+new_claim MINOR2
+printf 'FINDING 1 [non-blocking]: Second companion minor note\n' > "$T/f-companion-minor2.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MINOR2 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MINOR2 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-companion-minor2.md" "$T/qa.md" reviewer qa > "$T/complete-minor2.out" 2>&1 || rc=$?
+ok "a second minor-only companion leaves short reviews running" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(state_field '.stopped')\" = false ] && [ \"\$(state_field '.shortReviewsUsed')\" = 2 ] && ! ls '$SF/tmp'/MINOR2-short-review-miss-*.md >/dev/null 2>&1"
+
+echo "--- a companion with one blocking and one minor finding reports only the blocking text"
+reset_state
+new_claim MIX1
+printf 'FINDING 1 [blocking]: Companion blocking finding\nFINDING 2 [non-blocking]: Companion minor beside blocking\n' > "$T/f-mix.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MIX1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MIX1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-mix.md" "$T/qa.md" reviewer qa > "$T/complete-mix1.out" 2>&1 || rc=$?
+ok "one blocking plus one minor finding records one miss and reports only the blocking text" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && ls '$SF/tmp'/MIX1-short-review-miss-*.md >/dev/null 2>&1 && grep -qi 'Companion blocking finding' '$SF/tmp'/MIX1-short-review-miss-*.md && ! grep -qi 'Companion minor beside blocking' '$SF/tmp'/MIX1-short-review-miss-*.md && grep -q '^Short review miss:' '$SF/tmp/review-comment-MIX1-9.md'"
+
+echo "--- unreadable companion findings count as one miss without hashing a placeholder"
+reset_state
+new_claim NOPARSE1
+printf 'No findings reported.\n' > "$T/f-no-parse.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold NOPARSE1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete NOPARSE1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-no-parse.md" "$T/qa.md" reviewer qa > "$T/complete-noparse1.out" 2>&1 || rc=$?
+ok "a companion with no parseable finding records one miss and reports unreadable findings" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.sameMisses|length')\" = 0 ] && ls '$SF/tmp'/NOPARSE1-short-review-miss-*.md >/dev/null 2>&1 && grep -q 'The findings could not be read as blocking or non-blocking.' '$SF/tmp'/NOPARSE1-short-review-miss-*.md && grep -q '^MISS:' '$T/complete-noparse1.out'"
+reset_state
+new_claim MALFORM1
+printf 'FINDING 1 [non-blocking]: Minor beside malformed\nFINDING not shaped\n' > "$T/f-malformed.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MALFORM1 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; "$SF/bin/review-trial.sh" complete MALFORM1 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-malformed.md" "$T/qa.md" reviewer qa > "$T/complete-malform1.out" 2>&1 || rc=$?
+ok "a malformed FINDING line beside a minor finding records one miss" "[ $rc = 3 ] && [ \"\$(state_field '.missesTotal')\" = 1 ] && [ \"\$(state_field '.sameMisses|length')\" = 0 ] && ls '$SF/tmp'/MALFORM1-short-review-miss-*.md >/dev/null 2>&1 && grep -q 'The findings could not be read as blocking or non-blocking.' '$SF/tmp'/MALFORM1-short-review-miss-*.md"
+
+echo "--- a minor-only companion whose state write fails journals without a miss"
+reset_state
+rm -rf "$SF/state/short-review-journal"
+new_claim MINORFAIL
+printf 'FINDING 1 [non-blocking]: Minorfail companion note\n' > "$T/f-minor-fail.md"
+: > "$STUB_LOG"
+"$SF/bin/review-trial.sh" hold MINORFAIL 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
+rc=0; STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" complete MINORFAIL 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-minor-fail.md" "$T/qa.md" reviewer qa > "$T/complete-minorfail.out" 2>&1 || rc=$?
+ok "a minor-only companion whose state write fails journals the completion" "[ $rc = 3 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && [ \"\$(state_field '.missesTotal // 0')\" = 0 ] && grep -q 'state write failed' '$T/complete-minorfail.out'"
+drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
+ok "draining the journaled minor-only completion adds no miss and counts the short review" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(state_field '.stopped')\" = false ] && [ \"\$(state_field '.shortReviewsUsed')\" = 1 ] && ! ls '$SF/tmp'/MINORFAIL-short-review-miss-*.md >/dev/null 2>&1"
 
 echo "--- complete keeps prose, the Files summary and deduplicates findings by text"
 reset_state

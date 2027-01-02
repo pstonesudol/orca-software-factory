@@ -63,6 +63,32 @@ extract_blocking_texts() { # FILE
   ' "$1"
 }
 
+# companion_has_only_minor_findings FILE: returns 0 (no miss) only when the companion findings file
+# has at least one finding parsed with the same shape as extract_blocking_texts, every parsed
+# finding is [non-blocking], and no line containing FINDING fails to parse. Any blocking, missing
+# or malformed finding returns 1 and counts as a miss (fail closed).
+companion_has_only_minor_findings() { # FILE
+  local file=$1
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  awk '
+    function is_start(l) { return l ~ /^[[:space:]]*([-*+][[:space:]]+|[0-9]+[.)][[:space:]]+)?(\*\*|__)?FINDING[[:space:]]+[0-9]+[[:space:]]+\[(blocking|non-blocking)\]/ }
+    {
+      raw = $0; line = $0
+      sub(/[[:space:]]+$/, "", line); sub(/^[[:space:]]+/, "", line)
+      if (is_start(line)) {
+        parsed++
+        if (line ~ /\[blocking\]/) blocking = 1
+        next
+      }
+      if (index(line, "FINDING") > 0) malformed = 1
+    }
+    END {
+      if (parsed > 0 && !blocking && !malformed) exit 0
+      exit 1
+    }
+  ' "$file"
+}
+
 merge_findings() { # OUT COMPANION SHORT_BODY
   local out=$1 comp=$2 short=$3
   : > "$out" || return 1
@@ -601,7 +627,7 @@ record_short_miss() {
 
 journal_apply_complete() { # ENTRY_FILE ENTRY_JSON
   local e=$2 key pr head repo claim_file effective post_mode short_base paths_json direct_miss source_file
-  local st now off_found=0 off_mark='{}' hashes_json='[]' report_texts='' miss=0 new text h line
+  local st now off_found=0 off_mark='{}' hashes_json='[]' report_texts='' miss=0 new text h line direct_blocked_seen=0 direct_unreadable_text
   key=$(printf '%s' "$e" | jq -r '.key // ""' 2>/dev/null) || return 1
   pr=$(printf '%s' "$e" | jq -r '.pr // ""' 2>/dev/null) || return 1
   head=$(printf '%s' "$e" | jq -r '.head // ""' 2>/dev/null) || return 1
@@ -624,10 +650,15 @@ journal_apply_complete() { # ENTRY_FILE ENTRY_JSON
   if [ "$direct_miss" = 1 ]; then
     while IFS= read -r text; do
       [ -n "$text" ] || continue
+      direct_blocked_seen=1
       h=$(hash_norm_text "$text")
       [ -n "$h" ] && hashes_json=$(printf '%s' "$hashes_json" | jq -c --arg h "$h" '. + [$h]')
       if [ -z "$report_texts" ]; then report_texts=$text; elif ! printf '%s\n' "$report_texts" | grep -Fxq -- "$text"; then report_texts="${report_texts}"$'\n'"$text"; fi
     done < <(printf '%s' "$e" | jq -r '.directTexts[]? // empty' 2>/dev/null)
+    if [ "$direct_blocked_seen" = 0 ]; then
+      direct_unreadable_text="The findings could not be read as blocking or non-blocking."
+      if [ -z "$report_texts" ]; then report_texts=$direct_unreadable_text; elif ! printf '%s\n' "$report_texts" | grep -Fxq -- "$direct_unreadable_text"; then report_texts="${report_texts}"$'\n'"$direct_unreadable_text"; fi
+    fi
   fi
   if [ "$off_found" = 1 ]; then
     for h in "${OFF_HASHES[@]}"; do
@@ -950,7 +981,7 @@ discard_cmd() {
 
 complete_cmd() {
   local key=$1 pr=$2 head=$3 verdict=$4 findings=$5 qa=$6 rm=${7:-unknown} qm=${8:-unknown}
-  local f vfile short_verdict short_base effective merged work hashes blocked_texts h hh hashes_json
+  local f vfile short_verdict short_base effective merged work hashes blocked_texts direct_report_text h hh hashes_json
   local locked=0 state_ok=0 st stopped=0 was_stopped=0 pending_left=0 post_mode=full direct_miss=0 miss=0 rc=0
   local paths_json tmp_short now new miss_report miss_file miss_delivery miss_kind line
   local off_found=0 off_mark='{}' report_texts='' notify_stop=0 dup queued_miss=0 queued_stop=0
@@ -986,11 +1017,20 @@ complete_cmd() {
   else
     effective=APPROVED
   fi
-  direct_miss=0; blocked_texts=""
+  direct_miss=0; blocked_texts=""; direct_report_text=""
   if [ "$short_verdict" = APPROVED ] && [ "$verdict" = CHANGES_REQUESTED ]; then
-    direct_miss=1
-    blocked_texts=$(extract_blocking_texts "$findings")
-    direct_texts_json=$(printf '%s\n' "$blocked_texts" | jq -Rs 'split("\n") | map(select(length>0))' 2>/dev/null) || direct_texts_json='[]'
+    if companion_has_only_minor_findings "$findings"; then
+      direct_miss=0
+    else
+      direct_miss=1
+      blocked_texts=$(extract_blocking_texts "$findings")
+      direct_texts_json=$(printf '%s\n' "$blocked_texts" | jq -Rs 'split("\n") | map(select(length>0))' 2>/dev/null) || direct_texts_json='[]'
+      if [ -n "$blocked_texts" ]; then
+        direct_report_text=$blocked_texts
+      else
+        direct_report_text="The findings could not be read as blocking or non-blocking."
+      fi
+    fi
   fi
   # Read state without holding its lock across the forge comment post below.
   retry_pending_reports >/dev/null 2>&1 || true
@@ -1069,7 +1109,7 @@ complete_cmd() {
       done
     fi
     report_texts=""
-    if [ "$direct_miss" = 1 ]; then report_texts=$blocked_texts; fi
+    if [ "$direct_miss" = 1 ]; then report_texts=$direct_report_text; fi
     if [ "$off_found" = 1 ]; then
       for h in "${off_texts[@]}"; do
         [ -n "$h" ] || continue
