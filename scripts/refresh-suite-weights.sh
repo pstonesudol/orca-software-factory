@@ -164,7 +164,7 @@ case "$WORKFLOW" in
   *) die "--workflow must be linux or macos: $WORKFLOW" ;;
 esac
 if [ "$WORKFLOW" = macos ] && [ "$SHARDS_SET" -eq 0 ]; then
-  SHARDS=4
+  SHARDS=5
 fi
 case "$SHARDS" in
   ''|*[!0-9]*) die "--shards must be a positive integer: $SHARDS" ;;
@@ -500,6 +500,9 @@ shopt -s nullglob
 for s in "$DIR_ABS"/*-suite.sh; do
   base="${s##*/}"
   stem="${base%.sh}"
+  if grep -q '^# suite-parts:' "$s"; then
+    continue
+  fi
   timed=0
   for seen in "${seen_names[@]}"; do
     if [ "$seen" = "$stem" ]; then

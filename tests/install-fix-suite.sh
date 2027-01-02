@@ -348,6 +348,24 @@ ok "template suites run through with-check.sh with FACTORY_SF unset" "[ $rc = 0 
 ok "no check tickets are left in the live target after the template suites" "[ -z \"\$(ls '$SFT/state/checks'/*.json 2>/dev/null)\" ]"
 restore_template
 
+echo "--- template suite loop skips wrapper suites and runs their parts"
+reset_home
+STUB_PR_JSON="$PR_JSON_ORIG"
+rm -f "$T/wrap-part-ran"
+cat > "$T/template/tests/zz-part-suite.sh" <<EOF
+#!/bin/bash
+touch "$T/wrap-part-ran"
+echo "PASS  wrapper part ran"
+exit 0
+EOF
+printf '#!/bin/bash\n# suite-parts: zz-part-suite.sh\necho "wrapper should have been skipped"\nexit 1\n' > "$T/template/tests/zz-wrapper-suite.sh"
+chmod +x "$T/template/tests/zz-part-suite.sh" "$T/template/tests/zz-wrapper-suite.sh"
+run_install 1; rc=$?
+rm -f "$T/template/tests/zz-part-suite.sh" "$T/template/tests/zz-wrapper-suite.sh"
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "template suite loop skips wrapper suites and runs their parts" "[ $rc = 0 ] && [ -f '$T/wrap-part-ran' ] && ! grep -q 'wrapper should have been skipped' '$T/out' '$T/err'"
+restore_template
+
 echo "--- the install lock is refreshed while a template suite waits in the check queue"
 reset_home
 restore_template

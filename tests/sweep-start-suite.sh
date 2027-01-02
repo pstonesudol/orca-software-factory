@@ -152,23 +152,32 @@ sweep_with_env() { # KIND [VAR=VAL ...]
   local kind=$1; shift
   rc=0; env "$@" "$SF/bin/sweep.sh" "$kind" > "$T/out" 2> "$T/err" </dev/null || rc=$?
 }
+small_plan() { # WORKTREE
+  printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n\n## Size\nEstimated changed lines: 10\nDecision: one change\n' > "$1/FACTORY_PLAN.md"
+}
 make_dev_claim() { # KEY
-  local key=$1 now; now=$(now_iso)
-  mkdir -p "$SF/state/claims/test-app/$key" "$HOME/orca/workspaces/test-app/$(echo "$key" | tr A-Z a-z)-wt"
+  local key=$1 now wt; now=$(now_iso)
+  wt="$HOME/orca/workspaces/test-app/$(echo "$key" | tr A-Z a-z)-wt"
+  mkdir -p "$SF/state/claims/test-app/$key" "$wt"
+  small_plan "$wt"
   jq -n --arg k "$key" --arg t "$now" \
     '{issue:$k,repo:"acme/test-app",stage:"dev",dispatchId:"disp-old",attempts:0,clashRounds:0,extraReviewRounds:0,extraReviewRetries:0,stageStartedAt:$t,updatedAt:$t,startedAt:$t}' \
     > "$SF/state/claims/test-app/$key/state.json"
 }
 make_held_claim() { # KEY BLOCKER
-  local key=$1 blocker=$2 now; now=$(now_iso)
-  mkdir -p "$SF/state/claims/test-app/$key" "$HOME/orca/workspaces/test-app/$(echo "$key" | tr A-Z a-z)-wt"
+  local key=$1 blocker=$2 now wt; now=$(now_iso)
+  wt="$HOME/orca/workspaces/test-app/$(echo "$key" | tr A-Z a-z)-wt"
+  mkdir -p "$SF/state/claims/test-app/$key" "$wt"
+  small_plan "$wt"
   jq -n --arg k "$key" --arg b "$blocker" --arg t "$now" \
     '{issue:$k,repo:"acme/test-app",stage:"spec",onHold:true,blockerIssue:$b,attempts:0,clashRounds:0,extraReviewRounds:0,extraReviewRetries:0,stageStartedAt:$t,updatedAt:$t,startedAt:$t}' \
     > "$SF/state/claims/test-app/$key/state.json"
 }
 make_fix_claim() { # KEY
-  local key=$1 now; now=$(now_iso)
-  mkdir -p "$SF/state/claims/test-app/$key" "$HOME/orca/workspaces/test-app/$(echo "$key" | tr A-Z a-z)-wt"
+  local key=$1 now wt; now=$(now_iso)
+  wt="$HOME/orca/workspaces/test-app/$(echo "$key" | tr A-Z a-z)-wt"
+  mkdir -p "$SF/state/claims/test-app/$key" "$wt"
+  small_plan "$wt"
   jq -n --arg k "$key" --arg t "$now" \
     '{issue:$k,repo:"acme/test-app",stage:"fix",prNumber:5,attempts:0,clashRounds:0,extraReviewRounds:0,extraReviewRetries:0,stageStartedAt:$t,updatedAt:$t,startedAt:$t}' \
     > "$SF/state/claims/test-app/$key/state.json"
