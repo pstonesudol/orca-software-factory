@@ -1287,9 +1287,9 @@ while [ "$i" -lt "$COUNT" ]; do
           fi
           if [ "$DRY" = 1 ]; then
             # Evaluate the same eligibility read-only so --dry matches what the real sweep would do.
-            TR_DRY=1
+            TR_DRY=1; export TR_DRY
             TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" "$TR_SIDE" "$TR_OFFER_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
-            TR_DRY=0
+            TR_DRY=0; export TR_DRY
             case "$TR_OFFER" in
               requested|wait)
                 echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
