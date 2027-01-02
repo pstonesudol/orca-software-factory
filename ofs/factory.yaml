@@ -45,10 +45,10 @@ blueprint:
 
     triage:
       displayName: Triage
-      description: Is the ticket small, clear and in scope?
+      description: Is the ticket small, clear and in scope, and should it get a shorter plan?
       worker: lightweight-triage
       inputs: The ticket text, treated as untrusted data.
-      outputs: SMALL or NOT SMALL with reasons.
+      outputs: SMALL or NOT SMALL with reasons, and PLAN: SHORT or PLAN: NORMAL.
       prompt:
         file: stages/triage.md
       to:
@@ -59,10 +59,10 @@ blueprint:
 
     architect:
       displayName: Architect plan
-      description: Write the plan and acceptance criteria.
+      description: Write the plan and acceptance criteria, short when the ticket qualifies and normal otherwise.
       worker: architect
-      inputs: The ticket and the triage result.
-      outputs: FACTORY_PLAN.md in the worktree (never committed) with the plan, acceptance criteria and local checks.
+      inputs: The ticket, the triage result, and whether the ticket carries the short-plan or normal-plan label.
+      outputs: FACTORY_PLAN.md in the worktree (never committed) with the plan, acceptance criteria and local checks, and the planner's plan kind.
       prompt:
         file: stages/architect.md
       to: spec-check
