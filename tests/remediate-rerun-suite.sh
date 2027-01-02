@@ -196,6 +196,24 @@ ok "two failing Linux test checks are both offered and recorded with no plus pre
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 jq '.repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=1 | del(.repositories["Test App"].preMergeStatus)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
+# A GitHub matrix test check name with a comma is read whole from the tab separated check lines, never split.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+jq '.repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 990 1 completed failure)"
+actions_detail 990 1 completed failure 1
+actions_detail 990 2 in_progress none 2
+actions_detail 990 2 completed failure 3
+actions_jobs 990 "$(actions_job_obj 991 "test (ubuntu-latest, 20)" completed failure)"
+actions_log 991 $'2026-01-02T00:00:01.0000000Z FAIL  comma check flake'
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test (ubuntu-latest, 20)","state":"fail"}]' run)
+ok "a failing test check name holding a comma requests its rerun with no worker start" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 1 ] && grep -qx 990 '$STUB_RERUN_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: test rerun in progress for test (ubuntu-latest, 20)' '$T/log/out' && jq -e '.attempts==0 and .testReruns.def456[\"test (ubuntu-latest, 20)\"].phase==\"requested\"' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test (ubuntu-latest, 20)","state":"fail"}]' run)
+ok "an in-flight rerun for a test check name holding a comma is recognised on the next sweep" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 1 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: test rerun in progress for test (ubuntu-latest, 20)' '$T/log/out' && jq -e '.attempts==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 # A stale in-flight entry follows today's path and still sends no POST.
 actions_reset
 claim fix 0

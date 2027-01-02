@@ -1313,9 +1313,11 @@ while [ "$i" -lt "$COUNT" ]; do
       fi
     fi
     if [ -n "$CHECKS_FAILED_NAMES" ] && [ "${#BLOCKERS[@]}" -eq 1 ] && [ "${BLOCKERS[0]}" = "failing required checks: $CHECKS_FAILED_NAMES" ]; then
-      TR_FAIL_NAMES=$(printf '%s\n' "$CHECKS_FAILED_NAMES" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sed '/^$/d')
+      # Read the failing names straight from the tab separated check lines, never by splitting the comma joined
+      # display string: a check name may itself hold a comma, as GitHub's matrix job names do.
+      TR_FAIL_NAMES=$(printf '%s\n' "${CHECKS_LINES:-}" | awk -F'\t' '$1=="fail"{print $2}' 2>/dev/null) || TR_FAIL_NAMES=""
       TR_ELIGIBLE=0
-      if [ "${FORGE:-github}" = github ]; then
+      if [ -n "$TR_FAIL_NAMES" ] && [ "${FORGE:-github}" = github ]; then
         TR_ELIGIBLE=1
         while IFS= read -r TR_CHK; do
           [ -n "$TR_CHK" ] || continue
