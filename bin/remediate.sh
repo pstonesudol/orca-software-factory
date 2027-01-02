@@ -1255,7 +1255,61 @@ while [ "$i" -lt "$COUNT" ]; do
     TR_PRS_JSON="[$PR]"
     # shellcheck disable=SC2034 # read by bin/test-rerun.sh
     TR_PR=$PR
-    [ "$DRY" = 1 ] || { test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" >/dev/null 2>&1 || true; }
+    TR_POLL=""
+    if [ "$DRY" != 1 ]; then TR_POLL=$(test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" 2>/dev/null) || TR_POLL=""; fi
+    # A poll can save a pass for a run whose old failure row was read before it. Re-read the required checks and treat
+    # that check as pending until its fresh row catches up, so the stale failure snapshot cannot start a repair round.
+    if [ -n "$TR_POLL" ] && printf '%s\n' "$TR_POLL" | grep -q $'^passed\t'; then
+      TR_OLD_FAILED="$CHECKS_FAILED_NAMES"
+      CHECKS_FAILED_NAMES=""
+      CHECKS_OTHER_NAMES=""
+      CHECKS_RUNNING_COUNT=0
+      CHECKS_READ_FAILED=0
+      if [ -z "$CHECKS_RE" ] || [[ ! "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+        CHECKS_READ_FAILED=1
+      else
+        CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
+        if [ "$CHECKS_RC" -eq 3 ]; then
+          CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
+        elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+          CHECKS_READ_FAILED=1
+        else
+          CHECKS_LINES=$(printf '%s' "$CHECKS_RAW" | checks_by_name) || CHECKS_READ_FAILED=1
+          if [ "$CHECKS_READ_FAILED" = 0 ]; then
+            CHECKS_LINES=$(apply_test_rerun_poll "$CHECKS_LINES" "$TR_POLL")
+            CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+          fi
+          if [ "$CHECKS_READ_FAILED" = 0 ]; then
+            CHECKS_OTHER_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="other"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+          fi
+          if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && [ -z "$CHECKS_OTHER_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
+            CHECKS_RUNNING_COUNT=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="pending" || $1=="queued"' | wc -l | tr -d ' ')
+            if [ "$CHECKS_RUNNING_COUNT" = 0 ]; then
+              CHECKS_SEEN=$(printf '%s\n' "$CHECKS_LINES" | grep -c . || true)
+              CHECKS_RUNNING_COUNT=$(( REQUIRED_COUNT > CHECKS_SEEN ? REQUIRED_COUNT - CHECKS_SEEN : 1 ))
+            fi
+          fi
+        fi
+      fi
+      if [ "$CHECKS_READ_FAILED" = 1 ]; then
+        echo "skip $K PR $PR: could not read the required checks"
+        log "$K" remediate "could not read the required checks of PR $PR, skipping"
+        unlock_claim; continue
+      fi
+      if [ -n "$TR_OLD_FAILED" ] && [ "${#BLOCKERS[@]}" -gt 0 ] && [ "${BLOCKERS[${#BLOCKERS[@]}-1]}" = "failing required checks: $TR_OLD_FAILED" ]; then
+        TR_BLEN=${#BLOCKERS[@]}
+        unset "BLOCKERS[$((TR_BLEN - 1))]"
+        BLOCKERS=("${BLOCKERS[@]}")
+      fi
+      if [ -n "$CHECKS_FAILED_NAMES" ]; then
+        BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
+      fi
+      HAS_NON_REVIEW=0
+      if [ "${REVIEW_THREADS:-0}" -gt 0 ] || [ "$HAS_CLASH" = 1 ] || [ "${CR_UNHANDLED:-0}" = 1 ] \
+        || [ "${STALE_INVOLVED:-0}" = 1 ] || [ "$CHECKS_READ_FAILED" = 1 ] || [ -n "$CHECKS_FAILED_NAMES" ]; then
+        HAS_NON_REVIEW=1
+      fi
+    fi
     if [ -n "$CHECKS_FAILED_NAMES" ] && [ "${#BLOCKERS[@]}" -eq 1 ] && [ "${BLOCKERS[0]}" = "failing required checks: $CHECKS_FAILED_NAMES" ]; then
       TR_FAIL_NAMES=$(printf '%s\n' "$CHECKS_FAILED_NAMES" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sed '/^$/d')
       TR_ELIGIBLE=0

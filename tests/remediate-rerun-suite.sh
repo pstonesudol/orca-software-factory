@@ -59,6 +59,19 @@ rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"
 ok "a later green sweep logs the rerun pass once and saves result pass" "[ $rc = 0 ] && [ \"\$(grep -c 'test_rerun_pass' '$SFT/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: test on def456: test: suites tests/remediate-suite.sh; tests remediate flake' '$SFT/logs/factory.jsonl' && jq -e '.testReruns.def456.test.result==\"pass\"' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+# A poll that saves a pass while the checks read still shows the stale failure row waits for a fresh green row instead
+# of starting a repair round on the old snapshot.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+jq '.testReruns={def456:{test:{runId:915,attempt:1,phase:"requested",at:"'"$(date -u +%FT%TZ)"'",jobs:[{name:"test",suites:["tests/remediate-suite.sh"],tests:["remediate flake"],readable:true}],result:null}}}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+actions_detail 915 2 completed success 1
+actions_detail 915 2 completed success
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "a poll that saves a pass does not start a repair round on the stale failure row" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'waiting on CI (1 checks running)' '$T/log/out' && [ \"\$(grep -c 'test_rerun_pass' '$SFT/logs/factory.jsonl')\" = 1 ] && jq -e '.attempts==0 and .testReruns.def456.test.result==\"pass\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 # Another blocker present means no rerun.
 actions_reset
 claim fix 0
