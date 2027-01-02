@@ -1,6 +1,6 @@
 #!/bin/bash
 # diff-checks.sh: diff fingerprint and base-window hunk-position checks shared by bin/merge.sh, sourced by it and
-# directly unit-tested by tests/merge-suite.sh.
+# directly unit-tested by tests/merge-diff-suite.sh.
 
 # diff_fingerprints DIFF_FILE: sets PATCH_ID to git patch-id --verbatim of DIFF_FILE (which ignores line numbers by
 # design) and PATCH_SHAPE to a structural fingerprint of the same diff: its changed file paths, hunk count and order,

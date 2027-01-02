@@ -40,6 +40,8 @@ BATCH_PM_DONE=0
 BATCH_PM_RUN=""
 BATCH_CANCEL_PM=0
 BATCH_PMS_GATED=0
+BATCH_BLOCKED=()
+BATCH_BLOCKED_MSG=()
 
 # delete_temp_branch BRANCH: retry the delete with the normal retry helper and return 0 when the branch is gone
 # (deleted, or confirmed missing by the forge). The caller clears its creation flag only on 0.
@@ -55,8 +57,10 @@ warn_temp_branch_left() { # BRANCH
   log "" merge-batch "could not delete temporary branch $1; bin/cleanup.sh removes it later"
 }
 
-teardown_all() {
-  local i k pr
+# teardown_branches: delete the temporary test and build branches, clearing each creation flag only when its branch is
+# gone. A delete that still fails after the retries prints one warning, keeps the flag set and marks the branch reported
+# so a later teardown call does not repeat it; bin/cleanup.sh removes it later.
+teardown_branches() {
   if [ "$CREATED_TEST" = 1 ] && [ -n "$TEST_BRANCH" ] && [ "$TEST_DELETE_REPORTED" = 0 ]; then
     if delete_temp_branch "$TEST_BRANCH"; then
       CREATED_TEST=0
@@ -73,6 +77,12 @@ teardown_all() {
       warn_temp_branch_left "$BUILD_BRANCH"
     fi
   fi
+  return 0
+}
+
+teardown_all() {
+  local i k pr
+  teardown_branches
   i=0
   while [ "$i" -lt "$N" ]; do
     if [ "${C_MQ[$i]:-0}" = 1 ]; then
@@ -678,62 +688,55 @@ if ! mq_record_turn "$LEAD_ID" "$LEAD_PR" "$LEAD_READY"; then
 fi
 mq_status_merging "$LEAD_KEY" "$LEAD_PR" 2>/dev/null || true
 
-BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH"
-[[ "$BASE_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH"
-EARLY_ITEMS=()
-for idx in "${ACTIVE[@]}"; do
-  EARLY_ITEMS+=("${C_KEYS[$idx]}:${C_PRS[$idx]}:${C_HEADS[$idx]}")
-done
-if [ "${#EARLY_ITEMS[@]}" -gt 0 ] && early_take "$BASE_TIP" "${EARLY_ITEMS[@]}"; then
-  BATCH_SHA=$EARLY_TAKE_SHA
-  TEST_BRANCH=$EARLY_TAKE_BRANCH
-  CREATED_TEST=1
-  NEW_ACTIVE=()
-  while IFS=$'\t' read -r ek epr ehead; do
-    [ -n "$ek" ] || continue
-    for idx in "${ACTIVE[@]}"; do
-      if [ "${C_KEYS[$idx]}" = "$ek" ] && [ "${C_PRS[$idx]}" = "$epr" ] && [ "${C_HEADS[$idx]}" = "$ehead" ]; then
-        NEW_ACTIVE+=("$idx")
-      fi
-    done
-  done <<< "$EARLY_TAKE_ORDER"
-  if [ "${#NEW_ACTIVE[@]}" -eq "${#ACTIVE[@]}" ]; then
-    ACTIVE=("${NEW_ACTIVE[@]}")
-  else
-    ACTIVE=("${ACTIVE[@]}")
-  fi
-  echo "using the early test result"
-  log "" merge-batch "using the early test result"
-  early_yield || true
-else
-  early_yield || true
+# Save the normal repository check values before the batch override replaces them, only once: the complete
+# re-verification of each pull request's own head after the wait must still use these normal values. The temporary error
+# files are created once here too and reused across every round.
+NORMAL_CHECKS_RE="$CHECKS_RE"
+NORMAL_REQUIRED_COUNT="$REQUIRED_COUNT"
+OV_RE=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.checksRe|type)=="string" and (.checksRe|length)>0 then .checksRe else empty end' 2>/dev/null)
+# shellcheck disable=SC2034 # read by checks_by_name from bin/lib.sh
+[ -n "$OV_RE" ] && CHECKS_RE="$OV_RE"
+OV_COUNT=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.requiredCheckCount|type)=="number" and .requiredCheckCount>=1 and .requiredCheckCount==(.requiredCheckCount|floor) then (.requiredCheckCount|floor|tostring) else empty end' 2>/dev/null)
+# shellcheck disable=SC2034 # read by checks_ok from bin/lib.sh
+[ -n "$OV_COUNT" ] && REQUIRED_COUNT="$OV_COUNT"
+CI_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-checks.XXXXXX") || api_error "could not create a temporary file"
+MERGE_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-build-merge.XXXXXX") || api_error "could not create a temporary file"
+
+# merge_into_build_branch BRANCH HEAD KEY PR: merge one candidate into the temporary build branch with the same
+# four-attempt retry as bin/lib.sh retry (no wait on exit 3, a wait between attempts). Capture standard output only,
+# keep only the last attempt's result in BUILD_MERGE_OUT, and keep the last attempt's error text in BUILD_MERGE_ERR
+# so a temporary failure followed by success cannot contaminate the result that is compared below.
+merge_into_build_branch() {
+  local branch=$1 head=$2 k=$3 pr=$4 n=0 rc
+  BUILD_MERGE_OUT=""; BUILD_MERGE_ERR=""
+  while :; do
+    : > "$MERGE_ERR_FILE"
+    BUILD_MERGE_OUT=$(cr_merge_into "$R" "$branch" "$head" "Batch build: merge PR $pr ($k)" 2>"$MERGE_ERR_FILE"); rc=$?
+    if [ "$rc" -eq 0 ]; then BUILD_MERGE_ERR=""; return 0; fi
+    BUILD_MERGE_ERR=$(cat "$MERGE_ERR_FILE" 2>/dev/null)
+    [ "$rc" -eq 3 ] && return 3
+    n=$((n+1)); [ "$n" -ge 4 ] && return 1
+    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5
+  done
+}
+
+# build_batch ROUND: read a fresh base tip, create this round's temporary build branch (set before its create call and
+# never cleared after a failed create, so teardown tries the delete), merge every kept member into it, and create the
+# tested branch at the finished build tip. Rounds after the first get a -rN suffix after the PID so two rounds never
+# share a branch name. A conflict leaves that candidate out for the single path. Round 1 stops with exit 8 when fewer
+# than two members remain; a later round calls discard_batch instead so exit 8 can never make the caller start every
+# original candidate including a blocked one.
+build_batch() { # ROUND
+  local round=$1 suffix idx k pr head merr mout remain
+  BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH"
+  [[ "$BASE_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH"
   EPOCH=$(now_epoch)
-  BUILD_BRANCH="factory/batch-build/$PROJECT_SLUG-$EPOCH-$$"
-  TEST_BRANCH="factory/batch/$PROJECT_SLUG-$EPOCH-$$"
-  # Set each branch flag before its create call and never clear it after a failed create: teardown then tries the
-  # delete, and a branch that does not exist counts as clean. The branch names carry this process id so a delete can
-  # never hit another run's branch.
+  suffix=""
+  [ "$round" -ge 2 ] && suffix="-r$round"
+  BUILD_BRANCH="factory/batch-build/$PROJECT_SLUG-$EPOCH-$$$suffix"
+  TEST_BRANCH="factory/batch/$PROJECT_SLUG-$EPOCH-$$$suffix"
   CREATED_BUILD=1
   retry cr_create_branch "$R" "$BUILD_BRANCH" "$BASE_TIP" >/dev/null 2>&1 || api_error "could not create $BUILD_BRANCH"
-  MERGE_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-build-merge.XXXXXX") || api_error "could not create a temporary file"
-  # merge_into_build_branch BRANCH HEAD KEY PR: merge one candidate into the temporary build branch with the same
-  # four-attempt retry as bin/lib.sh retry (no wait on exit 3, a wait between attempts). Capture standard output only,
-  # keep only the last attempt's result in BUILD_MERGE_OUT, and keep the last attempt's error text in BUILD_MERGE_ERR
-  # so a temporary failure followed by success cannot contaminate the result that is compared below.
-  merge_into_build_branch() {
-    local branch=$1 head=$2 k=$3 pr=$4 n=0 rc
-    BUILD_MERGE_OUT=""; BUILD_MERGE_ERR=""
-    while :; do
-      : > "$MERGE_ERR_FILE"
-      BUILD_MERGE_OUT=$(cr_merge_into "$R" "$branch" "$head" "Batch build: merge PR $pr ($k)" 2>"$MERGE_ERR_FILE"); rc=$?
-      if [ "$rc" -eq 0 ]; then BUILD_MERGE_ERR=""; return 0; fi
-      BUILD_MERGE_ERR=$(cat "$MERGE_ERR_FILE" 2>/dev/null)
-      [ "$rc" -eq 3 ] && return 3
-      n=$((n+1)); [ "$n" -ge 4 ] && return 1
-      [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5
-    done
-  }
-
   for idx in "${ACTIVE[@]}"; do
     [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
     k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}; head=${C_HEADS[$idx]}
@@ -755,38 +758,66 @@ else
       *) api_error "unexpected cr_merge_into result for PR $pr: $mout";;
     esac
   done
-  REMAIN=0
+  remain=0
   for idx in "${ACTIVE[@]}"; do
-    [ "${C_KEPT[$idx]:-0}" = 1 ] && REMAIN=$((REMAIN+1))
+    [ "${C_KEPT[$idx]:-0}" = 1 ] && remain=$((remain+1))
   done
-  [ "$REMAIN" -ge 2 ] || fail8 "batching off: fewer than two candidates remain after conflicts"
-
+  if [ "$remain" -lt 2 ]; then
+    if [ "$round" -le 1 ]; then
+      fail8 "batching off: fewer than two candidates remain after conflicts"
+    fi
+    discard_batch "fewer than two candidates remain after conflicts"
+  fi
   BUILD_TIP=$(retry cr_branch_tip "$R" "$BUILD_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BUILD_BRANCH"
   [[ "$BUILD_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BUILD_BRANCH"
   CREATED_TEST=1
   retry cr_create_branch "$R" "$TEST_BRANCH" "$BUILD_TIP" >/dev/null 2>&1 || api_error "could not create $TEST_BRANCH"
-
   BATCH_SHA=$BUILD_TIP
-fi
+}
 
-# Save the normal repository check values before the batch override replaces them: the complete re-verification of
-# each pull request's own head after the wait must still use these normal values.
-NORMAL_CHECKS_RE="$CHECKS_RE"
-NORMAL_REQUIRED_COUNT="$REQUIRED_COUNT"
-OV_RE=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.checksRe|type)=="string" and (.checksRe|length)>0 then .checksRe else empty end' 2>/dev/null)
-# shellcheck disable=SC2034 # read by checks_by_name from bin/lib.sh
-[ -n "$OV_RE" ] && CHECKS_RE="$OV_RE"
-OV_COUNT=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.requiredCheckCount|type)=="number" and .requiredCheckCount>=1 and .requiredCheckCount==(.requiredCheckCount|floor) then (.requiredCheckCount|floor|tostring) else empty end' 2>/dev/null)
-# shellcheck disable=SC2034 # read by checks_ok from bin/lib.sh
-[ -n "$OV_COUNT" ] && REQUIRED_COUNT="$OV_COUNT"
-
-CI_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-checks.XXXXXX") || api_error "could not create a temporary file"
+# adopt_early: called under the merge-queue lock in round 1. Return 0 only when a recorded early trial result was
+# adopted; otherwise return 1 so the caller builds and tests the group as usual. No forge call happens when this
+# repository has no early trial record.
+adopt_early() {
+  local f idx ek epr ehead
+  local items=() new_active=()
+  EARLY_TAKE_SHA=""; EARLY_TAKE_BRANCH=""; EARLY_TAKE_ORDER=""
+  f=$(early_record_file)
+  [ -f "$f" ] || return 1
+  BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH"
+  [[ "$BASE_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH"
+  for idx in "${ACTIVE[@]}"; do
+    [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
+    items+=("${C_KEYS[$idx]}:${C_PRS[$idx]}:${C_HEADS[$idx]}")
+  done
+  early_take "$BASE_TIP" "${items[@]}" || return 1
+  BATCH_SHA=$EARLY_TAKE_SHA
+  TEST_BRANCH=$EARLY_TAKE_BRANCH
+  CREATED_TEST=1
+  BUILD_BRANCH=""
+  CREATED_BUILD=0
+  while IFS=$'\t' read -r ek epr ehead; do
+    [ -n "$ek" ] || continue
+    for idx in "${ACTIVE[@]}"; do
+      if [ "${C_KEYS[$idx]}" = "$ek" ] && [ "${C_PRS[$idx]}" = "$epr" ] && [ "${C_HEADS[$idx]}" = "$ehead" ]; then
+        new_active+=("$idx")
+      fi
+    done
+  done <<< "$EARLY_TAKE_ORDER"
+  if [ "${#new_active[@]}" -eq "${#ACTIVE[@]}" ]; then
+    ACTIVE=("${new_active[@]}")
+  fi
+  echo "using the early test result"
+  log "" merge-batch "using the early test result"
+  return 0
+}
 
 wait_batch_gates() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
-  local s="" rc out lasterr="" ci_done=0
+  local s="" rc out lasterr="" ci_done=0 trc i pr
   local gated=0 mac_done=1 ctx="${PMS_CTX:-}" wait_min=0 rounds=0 round=0 st detail url run_id
   WAIT_CI_MSG=""; BATCH_FAIL_MSG=""; BATCH_FAIL_SIDE=""; BATCH_CANCEL_PM=0; BATCH_PM_DONE=0; BATCH_PM_RUN=""
+  BATCH_BLOCKED=(); BATCH_BLOCKED_MSG=()
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))
@@ -800,6 +831,7 @@ wait_batch_gates() {
     wait_min=$(pre_merge_status_wait_minutes)
     rounds=$(( wait_min * 2 ))
     [ "$rounds" -ge 1 ] || rounds=1
+    thread_poll_start
   fi
   while :; do
     [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
@@ -807,6 +839,27 @@ wait_batch_gates() {
       refresh_all_locks || api_error "lost a batch lock while waiting for required checks"
     else
       refresh_all_locks || api_error "lost a batch lock while waiting for $ctx"
+    fi
+    if [ "$gated" = 1 ] && thread_poll_due; then
+      # Read every kept member's review threads at the steady interval. A failed or malformed read for one member is
+      # logged once and the other members are still read; any blocked members are recorded together and the wait ends
+      # with return 2 so the caller leaves only them out of the group.
+      i=0
+      while [ "$i" -lt "$N" ]; do
+        if [ "${C_KEPT[$i]:-0}" = 1 ]; then
+          pr=${C_PRS[$i]}
+          open_threads_read "$R" "$pr"; trc=$?
+          if [ "$trc" -eq 2 ]; then
+            echo "could not read the review threads of PR $pr while waiting, still waiting"
+            log "" merge-batch "could not read the review threads of PR $pr while waiting, still waiting"
+          elif [ "$trc" -eq 1 ]; then
+            BATCH_BLOCKED+=("$i")
+            BATCH_BLOCKED_MSG+=("$THREAD_MSG")
+          fi
+        fi
+        i=$((i+1))
+      done
+      [ "${#BATCH_BLOCKED[@]}" -gt 0 ] && return 2
     fi
     if [ "$ci_done" = 0 ]; then
       total=$((total+1))
@@ -933,31 +986,77 @@ discard_batch() { # REASON
 }
 
 PMS_CTX=$(pre_merge_status)
-BATCH_PMS_GATED=0
-if [ -n "$PMS_CTX" ]; then
-  if [ "$FORGE" = gitlab ]; then
-    log "" merge-batch "preMergeStatus ignored on GitLab"
+ROUND=0
+while :; do
+  ROUND=$((ROUND+1))
+  if [ "$ROUND" -eq 1 ]; then
+    adopt_early; adopted=$?
+    early_yield || true
+    [ "$adopted" -eq 0 ] || build_batch 1
   else
-    BATCH_PMS_GATED=1
+    build_batch "$ROUND"
   fi
-fi
-if ! wait_batch_gates; then
-  if [ "$BATCH_FAIL_SIDE" = pm ]; then
-    batch_check_failed "${BATCH_FAIL_MSG:-preMergeStatus $PMS_CTX failed}"
+  BATCH_PMS_GATED=0
+  if [ -n "$PMS_CTX" ]; then
+    if [ "$FORGE" = gitlab ]; then
+      log "" merge-batch "preMergeStatus ignored on GitLab"
+    else
+      BATCH_PMS_GATED=1
+    fi
   fi
-  batch_check_failed "$WAIT_CI_MSG"
-fi
-# Once both sides finished, read the configured status again on the exact batch commit about to be merged. An early
-# pass remembered while the Linux checks were still running must not hide a later failed, pending, missing or unreadable
-# status on that same commit.
-if [ "$BATCH_PMS_GATED" = 1 ]; then
-  pm_final=$(confirm_pre_merge_status "$R" "$BATCH_SHA" "$PMS_CTX"); pm_final_rc=$?
-  if [ "$pm_final_rc" -eq 6 ]; then api_error "$pm_final"; fi
-  if [ "$pm_final_rc" -ne 0 ]; then
-    BATCH_FAIL_SIDE=pm
-    batch_check_failed "$pm_final"
+  wait_batch_gates; wrc=$?
+  if [ "$wrc" -eq 2 ]; then
+    # A new open review thread blocked one or more kept members during the gated wait. Leave only those out, report
+    # each under its own ticket key, release their locks and claim locks at once so repair does not wait for the group,
+    # and never mark them dropped or start them on the single path; their claims keep their stage.
+    bi=0
+    while [ "$bi" -lt "${#BATCH_BLOCKED[@]}" ]; do
+      bidx=${BATCH_BLOCKED[$bi]}
+      bmsg=${BATCH_BLOCKED_MSG[$bi]}
+      bk=${C_KEYS[$bidx]}; bpr=${C_PRS[$bidx]}
+      echo "NEEDS HUMAN: $bmsg ($bk PR $bpr left out of the batch group)"
+      log "$bk" merge "NEEDS HUMAN: $bmsg ($bk PR $bpr left out of the batch group)"
+      C_KEPT[$bidx]=0
+      release_candidate "$bidx"
+      bi=$((bi + 1))
+    done
+    # Cancel this group's macOS run when it is still pending on this round's batch commit, after the blocked members
+    # were released and before the temporary branches are deleted.
+    if [ "$BATCH_PMS_GATED" = 1 ] && [ "${BATCH_PM_DONE:-0}" != 1 ] && [ -n "${PMS_CTX:-}" ]; then
+      cancel_pre_merge_run "" "$R" "$BATCH_SHA" "$PMS_CTX" cancel_wait_refresh "" "$BATCH_PM_RUN"
+    fi
+    teardown_branches
+    CREATED_BUILD=0; CREATED_TEST=0; BUILD_DELETE_REPORTED=0; TEST_DELETE_REPORTED=0
+    remain=0
+    i=0
+    while [ "$i" -lt "$N" ]; do
+      [ "${C_KEPT[$i]:-0}" = 1 ] && remain=$((remain + 1))
+      i=$((i + 1))
+    done
+    if [ "$remain" -ge 2 ]; then
+      continue
+    fi
+    discard_batch "fewer than two candidates remain after a review thread stop"
   fi
-fi
+  if [ "$wrc" -ne 0 ]; then
+    if [ "$BATCH_FAIL_SIDE" = pm ]; then
+      batch_check_failed "${BATCH_FAIL_MSG:-preMergeStatus $PMS_CTX failed}"
+    fi
+    batch_check_failed "$WAIT_CI_MSG"
+  fi
+  # Once both sides finished, read the configured status again on the exact batch commit about to be merged. An early
+  # pass remembered while the Linux checks were still running must not hide a later failed, pending, missing or unreadable
+  # status on that same commit.
+  if [ "$BATCH_PMS_GATED" = 1 ]; then
+    pm_final=$(confirm_pre_merge_status "$R" "$BATCH_SHA" "$PMS_CTX"); pm_final_rc=$?
+    if [ "$pm_final_rc" -eq 6 ]; then api_error "$pm_final"; fi
+    if [ "$pm_final_rc" -ne 0 ]; then
+      BATCH_FAIL_SIDE=pm
+      batch_check_failed "$pm_final"
+    fi
+  fi
+  break
+done
 
 # After the checks and any preMergeStatus passed, run the complete verification again for every kept candidate. A
 # failed condition discards the batch; a forge API error merges nothing and exits 6. The pull request's own head is

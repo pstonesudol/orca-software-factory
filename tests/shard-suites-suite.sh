@@ -27,15 +27,50 @@ epsilon-suite	30
 EOF
 
 echo "--- real repository coverage"
-real_expected="$(cd "$D" && printf '%s\n' tests/*-suite.sh | sort)"
+real_expected="$(cd "$D" && for f in tests/*-suite.sh; do grep -q '^# suite-parts:' "$f" || printf '%s\n' "$f"; done | sort)"
 real_union="$(for i in 1 2 3 4 5 6 7 8; do bash "$PLANNER" --shards 8 "$i"; done | sort)"
-ok "union of shards 1 to 8 equals tests/*-suite.sh exactly" '[ "$real_union" = "$real_expected" ]'
+ok "union of shards 1 to 8 equals tests/*-suite.sh without wrappers exactly" '[ "$real_union" = "$real_expected" ]'
 ok "no duplicate suite path across the eight shards" '[ "$(printf "%s\n" "$real_union" | wc -l | tr -d " ")" = "$(printf "%s\n" "$real_union" | sort -u | wc -l | tr -d " ")" ]'
+real_wrappers="$(cd "$D" && grep -l '^# suite-parts:' tests/*-suite.sh 2>/dev/null | sort || true)"
+if [ -n "$real_wrappers" ]; then
+  wrapper_planned=0
+  for w in $real_wrappers; do
+    if printf '%s\n' "$real_union" | grep -Fxq "$w"; then wrapper_planned=1; fi
+  done
+  ok "no real wrapper suite is planned by the shards" '[ "$wrapper_planned" = 0 ]'
+fi
 
 echo "--- default planner group count"
 default_lines="$(bash "$PLANNER" --plan | grep -c "^shard ")"
 ok "planner default --plan prints exactly eight shard lines" '[ "$default_lines" = 8 ]'
 ok "planner --help says --shards 8" 'bash "$PLANNER" --help | grep -Fq -- "--shards 8"'
+
+echo "--- wrappers are excluded and their parts shard at 8 and 5 shards"
+wrap="$T/wrap/tests"
+mkdir -p "$wrap"
+for n in part-a part-b part-c; do
+  : > "$wrap/$n-suite.sh"
+done
+: > "$wrap/other-suite.sh"
+printf '#!/bin/bash\n# suite-parts: part-a-suite.sh part-b-suite.sh\nexec bash "$(dirname "$0")/run-parts.sh" "$0" "$@"\n' > "$wrap/wrapped-suite.sh"
+wrap_expected="$(printf '%s\n' "$wrap"/part-*-suite.sh "$wrap"/other-suite.sh | sort)"
+for shards in 8 5; do
+  if bash "$PLANNER" --shards "$shards" --dir "$wrap" --verify > "$T/verify-wrap-$shards.out" 2>&1; then wrap_v=0; else wrap_v=$?; fi
+  ok "wrapper fixture verifies at $shards shards" '[ "$wrap_v" = 0 ]'
+  wrap_union="$(for i in $(seq 1 "$shards"); do bash "$PLANNER" --shards "$shards" --dir "$wrap" "$i"; done | sort)"
+  ok "wrapper fixture parts and other suites are covered exactly once at $shards shards" '[ "$wrap_union" = "$wrap_expected" ]'
+  ok "wrapper fixture never plans the wrapper at $shards shards" '! printf "%s\n" "$wrap_union" | grep -q "wrapped-suite.sh"'
+done
+mkdir -p "$T/bad-wrap/tests"
+: > "$T/bad-wrap/tests/alpha-suite.sh"
+printf '#!/bin/bash\n# suite-parts: alpha-suite.sh gone-suite.sh\n' > "$T/bad-wrap/tests/missing-suite.sh"
+if bash "$PLANNER" --shards 2 --dir "$T/bad-wrap/tests" --plan > "$T/bad-wrap.out" 2>&1; then bw=0; else bw=$?; fi
+ok "a wrapper naming a missing part is an error" '[ "$bw" != 0 ] && grep -q "missing part: gone-suite.sh" "$T/bad-wrap.out"'
+mkdir -p "$T/empty-wrap/tests"
+: > "$T/empty-wrap/tests/alpha-suite.sh"
+printf '#!/bin/bash\n# suite-parts:\n' > "$T/empty-wrap/tests/empty-suite.sh"
+if bash "$PLANNER" --shards 2 --dir "$T/empty-wrap/tests" --plan > "$T/empty-wrap.out" 2>&1; then ew=0; else ew=$?; fi
+ok "a wrapper naming no parts is an error" '[ "$ew" != 0 ] && grep -q "empty suite-parts line" "$T/empty-wrap.out"'
 
 echo "--- verify"
 if bash "$PLANNER" --shards 8 --verify > "$T/verify-real.out" 2>&1; then verify_real=0; else verify_real=$?; fi
@@ -106,21 +141,21 @@ ok "heaviest shard is no more than max(heaviest suite, 1.35 * total / 8)" '[ "$b
 
 echo "--- macOS weights coverage and balance"
 if [ -f "$D/tests/suite-weights-macos.tsv" ]; then
-  if bash "$PLANNER" --shards 4 --weights "$D/tests/suite-weights-macos.tsv" --verify > "$T/verify-macos.out" 2>&1; then verify_macos=0; else verify_macos=$?; fi
-  ok "shard-suites.sh --shards 4 --verify passes with the macOS weights" '[ "$verify_macos" = 0 ]'
-  mac_union="$(for i in 1 2 3 4; do bash "$PLANNER" --shards 4 --weights "$D/tests/suite-weights-macos.tsv" "$i"; done | sort)"
+  if bash "$PLANNER" --shards 5 --weights "$D/tests/suite-weights-macos.tsv" --verify > "$T/verify-macos.out" 2>&1; then verify_macos=0; else verify_macos=$?; fi
+  ok "shard-suites.sh --shards 5 --verify passes with the macOS weights" '[ "$verify_macos" = 0 ]'
+  mac_union="$(for i in 1 2 3 4 5; do bash "$PLANNER" --shards 5 --weights "$D/tests/suite-weights-macos.tsv" "$i"; done | sort)"
   mac_union_count="$(printf '%s\n' "$mac_union" | wc -l | tr -d ' ')"
   mac_union_unique="$(printf '%s\n' "$mac_union" | sort -u | wc -l | tr -d ' ')"
-  ok "the four macOS groups cover every tests/*-suite.sh exactly once" '[ "$mac_union" = "$real_expected" ] && [ "$mac_union_count" = "$mac_union_unique" ]'
-  mac_plan="$(bash "$PLANNER" --shards 4 --weights "$D/tests/suite-weights-macos.tsv" --plan)"
+  ok "the five macOS groups cover every tests/*-suite.sh exactly once" '[ "$mac_union" = "$real_expected" ] && [ "$mac_union_count" = "$mac_union_unique" ]'
+  mac_plan="$(bash "$PLANNER" --shards 5 --weights "$D/tests/suite-weights-macos.tsv" --plan)"
   mac_max_shard="$(printf '%s\n' "$mac_plan" | sed -n "s/^shard [0-9][0-9]*: total \\([0-9][0-9]*\\)s\$/\\1/p" | sort -nr | head -n 1)"
   mac_total="$(printf '%s\n' "$mac_plan" | sed -n "s/^shard [0-9][0-9]*: total \\([0-9][0-9]*\\)s\$/\\1/p" | awk "{ s += \$1 } END { print s + 0 }")"
   mac_max_suite="$(awk -F '\t' '!/^[[:space:]]*#/ && NF >= 2 { v = $2; gsub(/[[:space:]]/, "", v); if (v ~ /^[0-9]+$/ && v > m) m = v } END { print m + 0 }' "$D/tests/suite-weights-macos.tsv")"
   mac_balanced=0
-  if awk -v m="$mac_max_shard" -v s="$mac_max_suite" -v t="$mac_total" 'BEGIN { limit = 1.35 * t / 4; if (s > limit) limit = s; exit !(m > 0 && m <= limit) }'; then
+  if awk -v m="$mac_max_shard" -v s="$mac_max_suite" -v t="$mac_total" 'BEGIN { limit = 1.35 * t / 5; if (s > limit) limit = s; exit !(m > 0 && m <= limit) }'; then
     mac_balanced=1
   fi
-  ok "heaviest macOS group is no more than max(heaviest suite, 1.35 * total / 4)" '[ "$mac_balanced" = 1 ]'
+  ok "heaviest macOS group is no more than max(heaviest suite, 1.35 * total / 5)" '[ "$mac_balanced" = 1 ]'
 else
   fail=$((fail + 1))
   echo "FAIL  tests/suite-weights-macos.tsv is missing"
@@ -304,11 +339,12 @@ ok "every ci-macos job is guarded on the ci: macos label name in an if" '[ "$all
 ok "the label name is never interpolated into a run block or expression except the concurrency guard" '! grep -n "github\.event\.label\.name" "$mac" | grep -Ev "^[0-9]+:    if: .*github\.event\.label\.name == '"'"'ci: macos'"'"'|^[0-9]+:  group: .*github\.event\.label\.name == '"'"'ci: macos'"'"'"'
 ok "concurrency group is shared only by ci: macos label events and keyed by run id for other labels" 'grep -Fxq "  group: \"ci-macos-\${{ github.event.label.name == '"'"'ci: macos'"'"' && github.event.pull_request.number || github.run_id }}\"" "$mac"'
 ok "macOS suites job runs on macos-latest" '[ "$(grep -E "^    runs-on:" "$T/mac-suites.yml")" = "    runs-on: macos-latest" ]'
-ok "macOS suites job declares shard matrix [1, 2, 3, 4]" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/mac-suites.yml"'
+ok "macOS suites job declares shard matrix [1, 2, 3, 4, 5]" 'grep -Fq "shard: [1, 2, 3, 4, 5]" "$T/mac-suites.yml"'
 ok "macOS suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/mac-suites.yml"'
 ok "macOS suites job checks out the pull request head sha or the push sha explicitly" 'grep -Fq "ref: \${{ github.event.pull_request.head.sha || github.sha }}" "$T/mac-suites.yml"'
 ok "macOS suites job passes the shard through env SHARD, not run interpolation" 'grep -Fq "SHARD: \${{ matrix.shard }}" "$T/mac-suites.yml" && ! grep -Eq "^ *(run:|- run:).*matrix\.shard" "$T/mac-suites.yml"'
-ok "macOS suites job runs run-suites.sh with four shards, two jobs and the macOS weights" 'grep -Fq "scripts/run-suites.sh --shards 4" "$T/mac-suites.yml" && grep -Fq -- "--jobs 2" "$T/mac-suites.yml" && grep -Fq -- "--weights tests/suite-weights-macos.tsv" "$T/mac-suites.yml"'
+ok "macOS suites job runs run-suites.sh with five shards, two jobs and the macOS weights" 'grep -Fq "scripts/run-suites.sh --shards 5" "$T/mac-suites.yml" && grep -Fq -- "--jobs 2" "$T/mac-suites.yml" && grep -Fq -- "--weights tests/suite-weights-macos.tsv" "$T/mac-suites.yml"'
+ok "macOS suites job passes a 2100 second suite timeout to run-suites.sh" 'grep -Eq "^[[:space:]]*bash scripts/run-suites\.sh --shards 5 --jobs 2 --timeout 2100([[:space:]]|$)" "$T/mac-suites.yml"'
 ok "ci-macos.yml declares no workflow_dispatch" '! grep -Eq "workflow_dispatch" "$mac"'
 mac_syntax_line="$(grep -n -E "^      - name: Syntax check every script$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
 mac_shard_line="$(grep -n -E "^      - name: Test suites shard$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"

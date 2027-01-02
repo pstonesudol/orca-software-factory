@@ -488,4 +488,48 @@ jq '.startedAt="not-a-time"' "$REC" > "$T/r" && mv "$T/r" "$REC"
 rc=$(run_eb)
 ok "F5: a skipped record with an unreadable start time is replaced and the now-ready pair starts" "[ $rc = 0 ] && jq -e '.state==\"testing\" and (.members|length)==2' '$REC' >/dev/null"
 
+echo "--- adoption then a new thread: adopted group of three rebuilds the other two and never keeps the adopted commit"
+B2=dddddddddddddddddddddddddddddddddddddddd
+reset_all; enable_flag
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z
+ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+ready_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+rc=$(run_eb); rc=$(run_eb)
+ok "adopt thread prep: three-member record is passed" "jq -e '.state==\"passed\" and (.members|length)==3' '$REC' >/dev/null"
+ADOPT_BRANCH=$(jq -r .branch "$REC")
+printf '%s' "$B2" > "$STUB_CTRL/build-tip-r2"
+printf '0' > "$STUB_CTRL/threads-open-after-6"
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_LOG.refs"; : > "$STUB_LOG.merges"
+rc=$(run_mb FACTORY_THREAD_POLL_SECONDS=0)
+ok "adopt thread: exits 0 and only the other two merge" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q '^pr merge 7 ' '$STUB_LOG.merges' && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges'"
+ok "adopt thread: the adopted branch is deleted and exactly one -r2 build branch is made" "grep -qx \"delete $ADOPT_BRANCH\" '$STUB_LOG.refs' && [ \$(grep -c '^create factory/batch-build/test-app-[0-9]*-[0-9]*-r2 ' '$STUB_LOG.refs') = 1 ] && ! grep -q '^create factory/batch-build/test-app-[0-9]*-[0-9]* ' '$STUB_LOG.refs'"
+ok "adopt thread: the rebuilt group merges only the other two heads into the new build tip" "grep -q \"^merge-into factory/batch-build/test-app-[0-9]*-[0-9]*-r2 $H1\\\$\" '$STUB_LOG.mi' && grep -q \"^merge-into factory/batch-build/test-app-[0-9]*-[0-9]*-r2 $H3\\\$\" '$STUB_LOG.mi' && ! grep -q \"^merge-into factory/batch-build/.*-r2 $H2\\\$\" '$STUB_LOG.mi' && grep -q \"^create factory/batch/test-app-[0-9]*-[0-9]*-r2 $B2\\\$\" '$STUB_LOG.refs'"
+ok "adopt thread: no early branch, lock or record is left" "[ \"\$(find '$STUB_CTRL' -maxdepth 1 -name 'branch-factory_batch_early-*' | wc -l | tr -d ' ')\" = 0 ] && [ \"\$(find '$STUB_CTRL' -maxdepth 1 -name 'branch-factory_batch*' | wc -l | tr -d ' ')\" = 0 ] && locks_free && [ ! -f '$REC' ]"
+
+echo "--- adoption then a new thread: adopted group of two merges nothing and exits 9"
+reset_all; enable_flag
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+ready_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z
+ready_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+rc=$(run_eb); rc=$(run_eb)
+ok "adopt thread two prep: two-member record is passed" "jq -e '.state==\"passed\" and (.members|length)==2' '$REC' >/dev/null"
+ADOPT_BRANCH=$(jq -r .branch "$REC")
+printf '0' > "$STUB_CTRL/threads-open-after-6"
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_LOG.refs"; : > "$STUB_LOG.merges"
+rc=$(run_mb FACTORY_THREAD_POLL_SECONDS=0); wait_for_lines "$STUB_LOG.single" 1
+ok "adopt thread two: exits 9 and nothing merges" "[ $rc = 9 ] && [ ! -s '$STUB_LOG.merges' ]"
+ok "adopt thread two: the adopted branch is deleted and no early branch or lock is left" "grep -qx \"delete $ADOPT_BRANCH\" '$STUB_LOG.refs' && [ \"\$(find '$STUB_CTRL' -maxdepth 1 -name 'branch-factory_batch_early-*' | wc -l | tr -d ' ')\" = 0 ] && locks_free && [ ! -f '$REC' ]"
+
+echo "--- no record file: a batch makes no extra base tip read before its build"
+reset_all
+add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_LOG"
+rc=$(run_mb)
+ok "no record: the batch takes the normal path and builds a branch" "[ $rc = 0 ] && grep -q '^create factory/batch-build/' '$STUB_LOG.refs'"
+ok "no record: base tip is read exactly twice, with no extra read before the build" "[ \$(grep -c 'api repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG') = 2 ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]

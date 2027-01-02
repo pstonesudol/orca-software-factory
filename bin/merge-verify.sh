@@ -190,3 +190,62 @@ verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global 
     *) fail "no factory review comment with verdict APPROVED for the latest head on PR $PR (bin/review-comment.sh)${CARRY_REASON:+: $CARRY_REASON}";;
   esac
 }
+
+# Poll interval, in seconds, for open review threads while a gated wait runs. FACTORY_THREAD_POLL_SECONDS overrides it
+# for tests (0 means every round); an invalid value falls back to 180. The first read happens one interval after the
+# wait starts. THREAD_MSG names the open thread from the most recent open_threads_read result 1.
+THREAD_POLL_SECONDS=180
+THREAD_POLL_LAST=0
+# shellcheck disable=SC2034 # read by the sourcing merge scripts after open_threads_read sets it
+THREAD_MSG=""
+# shellcheck disable=SC2034 # read by the sourcing merge scripts after the helpers set them
+thread_poll_start() {
+  local v=${FACTORY_THREAD_POLL_SECONDS:-180}
+  if [[ "$v" =~ ^[0-9]+$ ]]; then THREAD_POLL_SECONDS=$v; else THREAD_POLL_SECONDS=180; fi
+  THREAD_POLL_LAST=$(now_epoch)
+}
+# thread_poll_due: return 0 when an interval passed since the last read, updating THREAD_POLL_LAST even when that read
+# fails so a failed read waits a full interval before the next attempt. Otherwise return 1.
+thread_poll_due() {
+  local now
+  now=$(now_epoch)
+  if [ $(( now - THREAD_POLL_LAST )) -ge "$THREAD_POLL_SECONDS" ]; then
+    THREAD_POLL_LAST=$now
+    return 0
+  fi
+  return 1
+}
+# open_threads_read REPO PR: read the review threads of one pull request once, no retry. Returns 2 when the call fails
+# or the answer is not an array whose items all carry a boolean isResolved, 0 when every thread is resolved, and 1 when
+# at least one is open with THREAD_MSG set to "unresolved review threads: <count>: <name>". The name names the author,
+# path:line and url (or the thread id when there is no url) of the first open thread and adds "and N more" when several
+# are open; untrusted fields have control characters stripped, dashes replaced and the name capped at 300 characters.
+# The comment body is never printed, and the JSON is always piped to jq on standard input, never passed as an argument.
+open_threads_read() { # REPO PR
+  local repo=$1 pr=$2 out rc msg
+  THREAD_MSG=""
+  out=$(cr_list_review_threads "$repo" "$pr" 2>/dev/null); rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  [ -n "$out" ] || return 2
+  printf '%s' "$out" | jq -e 'type=="array" and all(.[]; (type=="object") and ((.isResolved|type)=="boolean"))' >/dev/null 2>&1 || return 2
+  msg=$(printf '%s' "$out" | jq -r '
+    def clean: tostring | gsub("[[:cntrl:]]"; "") | gsub("[\u2013\u2014]"; "-");
+    def cap300: .[0:300];
+    [ .[] | select(.isResolved == false) ] as $open
+    | ($open | length) as $n
+    | if $n == 0 then empty
+      else
+        ($open[0]) as $t
+        | (($t.author // "") | clean | cap300) as $author
+        | (($t.path // "") | clean | cap300) as $path
+        | (($t.line // "") | tostring | if . == "null" then "" else clean | .[0:40] end) as $line
+        | (if (($t.url // "") | tostring | length) > 0 then (($t.url // "") | clean | cap300) else (($t.id // "") | clean | cap300) end) as $where
+        | ("\($author) \($path):\($line) \($where)" | cap300) as $name
+        | "unresolved review threads: \($n): \($name)\(if $n > 1 then " and \($n - 1) more" else "" end)"
+      end
+  ' 2>/dev/null) || return 2
+  [ -n "$msg" ] || return 0
+  # shellcheck disable=SC2034 # read by the sourcing merge scripts after open_threads_read returns 1
+  THREAD_MSG=$msg
+  return 1
+}

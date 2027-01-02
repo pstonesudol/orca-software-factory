@@ -29,18 +29,19 @@
 # dispatch is kept at the stage so it counts as an active claim); an exit of 128 or higher (killed by a signal) is
 # read by its callers as the same unknown start result, because run.sh died before it could report or record
 # anything; exit 8 the root-cause step was started (no fix worker started, no fix round charged); exit 9 the root-cause
-# step ended twice without a written note (no fix worker started; bin/remediate.sh asks the owner); other nonzero =
-# clear failure (no worker was started, retry next sweep).
+# step ended twice without a written note (no fix worker started; bin/remediate.sh asks the owner); exit 10 the plan size
+# check handled the ticket and started no worker (the plan went back to the architect, the ticket was held with
+# needs-human, or a split proposal was posted); other nonzero = clear failure (no worker was started, retry next sweep).
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 # record_start_failure RC: when a scripted sweep sets FACTORY_START_FAILURES, append one line for a
-# failed worker start. Busy, review-limit, unknown, root-cause, owner-ask and signal exits are not
-# failed starts; a write error must never change the exit code or the lock release.
+# failed worker start. Busy, review-limit, unknown, root-cause, owner-ask, plan-size and signal exits are
+# not failed starts; a write error must never change the exit code or the lock release.
 record_start_failure() {
   local rc=${1:-0} line reason target
   [ -n "${FACTORY_START_FAILURES:-}" ] || return 0
   case "$rc" in ''|*[!0-9]*) return 0;; esac
-  case "$rc" in 0|5|6|7|8|9) return 0;; esac
+  case "$rc" in 0|5|6|7|8|9|10) return 0;; esac
   [ "$rc" -lt 128 ] || return 0
   target="$FACTORY_START_FAILURES"
   line="${K} ${START_STAGE:-$S}: worker did not start (run.sh exit $rc)"
@@ -167,6 +168,60 @@ case "$SF_START_PROBE" in
     log "$K" "$S" "claim busy: a start is already in progress and Orca could not be read"
     exit 5;;
 esac
+# Plan size gate for spec and dev. A claim whose developer already ran is not checked again. On a valid
+# split at dev the proposal is posted and no worker starts. A malformed or missing Size section goes back
+# to the architect once, then holds with needs-human.
+if [ "$S" = spec ] || [ "$S" = dev ]; then
+  PLAN_CLAIM_F="$(claim_dir "$K")/state.json"
+  if ! plan_dev_started "$PLAN_CLAIM_F"; then
+    PLAN_OUT=$("$SF/bin/plan-size.sh" "$K"); PLAN_RC=$?
+    if [ "$PLAN_RC" = 4 ]; then
+      PLAN_PROBLEMS=$(printf '%s' "$PLAN_OUT" | jq -r '(.problems // []) | join("; ")' 2>/dev/null) || PLAN_PROBLEMS=""
+      [ -n "$PLAN_PROBLEMS" ] || PLAN_PROBLEMS="plan Size section is missing or malformed"
+      if jq -e 'has("planSentBack") and .planSentBack != null' "$PLAN_CLAIM_F" >/dev/null 2>&1; then
+        PLAN_BODY="$TMP/$K-plan-hold.md"
+        {
+          echo "The plan Size check failed again after one send-back to the architect: $PLAN_PROBLEMS"
+          echo
+          echo "Add a valid ## Size section with Estimated changed lines, Decision and Reason, plus a ### Proposed split list when the decision is split, then remove needs-human."
+          echo
+          echo "Authored by AI"
+        } > "$PLAN_BODY" || { echo "$K: could not write the plan hold comment" >&2; exit 1; }
+        if ! plan_hold "$K" "$PLAN_BODY" "plan Size section failed again after one send-back: $PLAN_PROBLEMS"; then exit 1; fi
+        echo "plan size check: $K held with needs-human ($PLAN_PROBLEMS)"
+        exit 10
+      else
+        PLAN_SENT=$(jq -nc --arg r "$PLAN_PROBLEMS" --arg at "$(date -u +%FT%TZ)" '{by:"plan-size",reason:$r,at:$at}')
+        if ! "$SF/bin/claimctl.sh" set-json "$K" planSentBack "$PLAN_SENT"; then exit 1; fi
+        if ! "$SF/bin/claimctl.sh" set-stage "$K" architect; then exit 1; fi
+        log "$K" "$S" "plan size check sent the plan back to the architect: $PLAN_PROBLEMS"
+        echo "plan size check: $K sent back to the architect ($PLAN_PROBLEMS)"
+        exit 10
+      fi
+    fi
+    if [ "$PLAN_RC" != 0 ] && [ "$PLAN_RC" != 3 ]; then
+      echo "$K: plan-size.sh exited $PLAN_RC" >&2
+      log "$K" "$S" "plan size check failed: plan-size.sh exited $PLAN_RC"
+      exit 1
+    fi
+    if [ "$PLAN_RC" = 3 ] && [ "$S" = spec ]; then
+      : # The spec-validator judges the proposed split.
+    elif [ "$PLAN_RC" = 3 ] && [ "$S" = dev ]; then
+      PLAN_SIZE_JSON=$(printf '%s' "$PLAN_OUT" | jq -c '{estimate,limit,decision,reason}' 2>/dev/null) || PLAN_SIZE_JSON=""
+      [ -n "$PLAN_SIZE_JSON" ] || { echo "$K: plan-size.sh returned unreadable JSON" >&2; exit 1; }
+      if ! "$SF/bin/claimctl.sh" set-json "$K" planSize "$PLAN_SIZE_JSON"; then exit 1; fi
+      log "$K" "$S" "plan size: estimate $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.estimate') limit $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.limit') decision split" "$(jq -nc --argjson ps "$PLAN_SIZE_JSON" '{event:"plan_size"} + $ps')"
+      if ! PLAN_SPLIT_CLAIM_LOCK_HELD=1 "$SF/bin/plan-split-post.sh" "$K"; then exit 1; fi
+      echo "plan size check: split proposed for $K, no developer started"
+      exit 10
+    elif [ "$S" = dev ]; then
+      PLAN_SIZE_JSON=$(printf '%s' "$PLAN_OUT" | jq -c '{estimate,limit,decision,reason}' 2>/dev/null) || PLAN_SIZE_JSON=""
+      [ -n "$PLAN_SIZE_JSON" ] || { echo "$K: plan-size.sh returned unreadable JSON" >&2; exit 1; }
+      if ! "$SF/bin/claimctl.sh" set-json "$K" planSize "$PLAN_SIZE_JSON"; then exit 1; fi
+      log "$K" "$S" "plan size: estimate $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.estimate') limit $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.limit') decision $(printf '%s' "$PLAN_SIZE_JSON" | jq -r '.decision')" "$(jq -nc --argjson ps "$PLAN_SIZE_JSON" '{event:"plan_size"} + $ps')"
+    fi
+  fi
+fi
 # Record that a worker start is under way before any candidate can start a worker. Both the
 # per-ticket claim lock and the start-<slug>-<KEY> lock are held, and one mark covers every
 # candidate because they all use the same worktree. An unknown result with no dispatch id

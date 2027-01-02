@@ -104,6 +104,17 @@ for bad in '0' '1.5' '"4"' 'true' 'null'; do
 done
 jq 'del(.limits.maxConcurrentChecks)' "$SFT/intake-policy.json" > "$T/mcc-missing.json"; "$V" "$T/mcc-missing.json" >"$T/log/mcc-missing" 2>&1; rc=$?
 ok "a policy with no limits.maxConcurrentChecks validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/mcc-missing'"
+echo "--- DEV-911: limits.planSplitLines validation"
+for good in 1 800 1500; do
+  jq ".limits.planSplitLines=$good" "$SFT/intake-policy.json" > "$T/psl-good.json"; "$V" "$T/psl-good.json" >"$T/log/psl-good" 2>&1; rc=$?
+  ok "limits.planSplitLines=$good validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/psl-good' && grep -q '^PASS  limits.planSplitLines' '$T/log/psl-good'"
+done
+for bad in '0' '1.5' '"800"' 'true' 'null' '-5'; do
+  jq ".limits.planSplitLines=$bad" "$SFT/intake-policy.json" > "$T/psl-bad.json"; "$V" "$T/psl-bad.json" >"$T/log/psl-bad" 2>&1; rc=$?
+  ok "limits.planSplitLines=$bad FAILs validation" "[ $rc = 1 ] && grep -q '^FAIL  limits.planSplitLines' '$T/log/psl-bad'"
+done
+jq 'del(.limits.planSplitLines)' "$SFT/intake-policy.json" > "$T/psl-missing.json"; "$V" "$T/psl-missing.json" >"$T/log/psl-missing" 2>&1; rc=$?
+ok "a policy with no limits.planSplitLines validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/psl-missing'"
 echo "--- DEV-606: validate-policy.sh checks merge.ciTotalWaitMaxMinutes"
 jq '.merge.ciTotalWaitMaxMinutes=45' "$SFT/intake-policy.json" > "$T/ctw-ok.json"; "$V" "$T/ctw-ok.json" >"$T/log/ctw-ok" 2>&1; rc=$?
 ok "a valid merge.ciTotalWaitMaxMinutes validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/ctw-ok' && grep -q '^PASS  merge.ciTotalWaitMaxMinutes' '$T/log/ctw-ok'"
@@ -116,6 +127,16 @@ ok "merge.ciTotalWaitMaxMinutes above limits.ciWaitMaxMinutes is a WARN, not a F
 for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["triage","spec"]' '.repositories["Test App"].stages.skip=["spec"]' '.repositories["Test App"].stages.skip=[]'; do
   jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
+done
+echo "--- DEV-868: validate-policy.sh checks the short-plan and normal-plan labels"
+for good in '.stages.shortPlanLabel="short-plan"' '.stages.normalPlanLabel="normal-plan"' '.stages.shortPlanLabel=""' '.stages.normalPlanLabel=""' 'del(.stages.shortPlanLabel,.stages.normalPlanLabel)'; do
+  jq "$good" "$SFT/intake-policy.json" > "$T/planlbl-ok.json"; "$V" "$T/planlbl-ok.json" >"$T/log/planlbl-ok" 2>&1; rc=$?
+  ok "short-plan label setting validates: $good" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/planlbl-ok'"
+done
+for bad in '.stages.shortPlanLabel=5|shortPlanLabel as a non-string' '.stages.shortPlanLabel=[]|shortPlanLabel as a list' '.stages.shortPlanLabel=true|shortPlanLabel as a boolean' '.stages.normalPlanLabel=5|normalPlanLabel as a non-string' '.stages.normalPlanLabel={}|normalPlanLabel as an object' '.stages.normalPlanLabel=null|normalPlanLabel as null' '.stages.shortPlanLabel="   "|a whitespace-only shortPlanLabel' '.stages.normalPlanLabel="normal,plan"|a normalPlanLabel with a comma' '.stages.shortPlanLabel="short\u0007plan"|a shortPlanLabel with a control character'; do
+  expr="${bad%%|*}"; label="${bad#*|}"; key="shortPlanLabel"; case "$expr" in *normalPlanLabel*) key="normalPlanLabel";; esac
+  jq "$expr" "$SFT/intake-policy.json" > "$T/planlbl-bad.json"; "$V" "$T/planlbl-bad.json" >"$T/log/planlbl-bad" 2>&1; rc=$?
+  ok "validate-policy fails on $label" "[ $rc = 1 ] && grep -q '^FAIL  stages.$key' '$T/log/planlbl-bad'"
 done
 for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.limits.ciWaitMaxMinutes="60"|a string ciWaitMaxMinutes' '.limits.ciWaitMaxMinutes=0|ciWaitMaxMinutes 0' '.limits.maxHeldClaims="10"|a string maxHeldClaims' '.limits.maxHeldClaims=0|maxHeldClaims 0' '.limits.workerSilenceMinutes="30"|a string workerSilenceMinutes' '.limits.workerSilenceMinutes=0|workerSilenceMinutes 0' '.limits.workerHardCapMinutes="180"|a string workerHardCapMinutes' '.limits.workerHardCapMinutes=0|workerHardCapMinutes 0' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.combineSessions="yes"|scoring.combineSessions as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name' '.scoring.judgeModels="x"|scoring.judgeModels as a string' '.scoring.judgeModels=[]|an empty scoring.judgeModels list' '.scoring.judgeModels=["<provider>/<judge-model>"]|a placeholder scoring.judgeModels id' '.watch.enabled="yes"|watch.enabled as a non-boolean' '.watch.label="factory,watch"|a watch.label with a comma' '.watch.label="factory\u0007watch"|a watch.label with a control character' '.watch.stateDir="/tmp/watch"|an absolute watch.stateDir' '.watch.stateDir="../watch"|a watch.stateDir containing ..'; do
   expr="${pc%%|*}"; label="${pc#*|}"; case "$expr" in .*) ;; *) expr=".$expr";; esac

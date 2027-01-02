@@ -56,7 +56,8 @@ case "$*" in
     echo '{"result":{"issue":{"identifier":"ENG-1","title":"QA names the command and result","description":"QA Validator instructions require the command and result per acceptance criterion in the stage spec."},"comments":[{"body":"STUB_LINEAR_COMMENT_MARKER_DEV_587 this Linear comment must never reach a stage spec"}]}}'; exit 0;;
   *"--relations"*)
     echo '{"result":{"meta":{"sections":{"relations":{"hasMore":false,"capReached":false}}},"relations":[]}}'; exit 0;;
-  "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","title":"QA names the command and result","description":"QA Validator instructions require the command and result per acceptance criterion in the stage spec."}}}'; exit 0;;
+  "linear issue "*)
+    printf '{"result":{"issue":{"identifier":"ENG-1","title":"QA names the command and result","description":"QA Validator instructions require the command and result per acceptance criterion in the stage spec.","labels":%s}}}\n' "${STUB_LABELS_JSON:-[]}"; exit 0;;
 esac
 exit 0
 EOS
@@ -111,6 +112,98 @@ ok "dev spec: requires commit before long test runs" "grep -q 'Commit before any
 ok "dev spec: names scripts/shard-suites.sh for parallel shards" "grep -q 'scripts/shard-suites.sh' '$DEV' && grep -q 'parallel shards' '$DEV'"
 ok "dev spec: states the fallback without the shard script" "grep -q 'when it does not, run the suite command its docs name' '$DEV'"
 ok "dev spec: states the fallback with no test suites" "grep -q 'when the repository has no test suites, say so instead of inventing one' '$DEV'"
+
+echo "--- DEV-911: architect and spec prompts cover the plan Size section"
+ARCH=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
+ok "stage.sh architect: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$ARCH' ]"
+ok "architect spec: requires the Size section and exact format" "grep -q '^## Size\$' '$ARCH' && grep -qF 'Estimated changed lines: <whole number>' '$ARCH' && grep -qF 'Decision: one change | split' '$ARCH' && grep -qF 'Reason: <one sentence>' '$ARCH' && grep -qF '### Proposed split' '$ARCH' && grep -qF -- '- [ ] Title (size: XS|S|M|L) :: what is done when finished' '$ARCH'"
+ok "architect spec: states the current limit value" "grep -q 'limit is 800 changed lines' '$ARCH'"
+ok "architect spec: counts added plus removed lines including tests and docs and leaves out generated files and lockfiles" "grep -q 'adds and removes, including tests and docs' '$ARCH' && grep -q 'leaving out generated files and lockfiles' '$ARCH'"
+ok "architect spec: states the split rules" "grep -q 'at least two parts can each merge alone' '$ARCH' && grep -q 'leave the base branch working' '$ARCH' && grep -q 'have their own acceptance criteria' '$ARCH' && grep -q 'Code and its own tests stay together' '$ARCH'"
+ok "architect spec: rejects easier in one go and accepts cannot merge safely alone" "grep -q 'Easier in one go' '$ARCH' && grep -q 'not a valid reason' '$ARCH' && grep -q 'the parts cannot merge safely alone, because ...' '$ARCH'"
+ok "architect spec: copies the owner Keep as one change reason" "grep -qF 'Keep as one change: <reason>' '$ARCH' && grep -q 'use one change and copy that reason' '$ARCH'"
+SPECP=$("$SF/bin/stage.sh" ENG-1 spec 2>"$T/err"); rc=$?
+ok "stage.sh spec: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$SPECP' ]"
+ok "spec spec: names the current limit and judges a reason or split" "grep -q 'limits.planSplitLines value of 800 changed lines' '$SPECP' && grep -q 'judge the Reason for a one change decision or the ### Proposed split list' '$SPECP'"
+ok "spec spec: rejects an estimate that does not fit the file list and accepts a copied owner reason" "grep -q 'Reject an estimate that plainly does not fit the file list' '$SPECP' && grep -q \"Accept the owner's Keep as one change reason\" '$SPECP'"
+ok "spec spec: keeps the SPEC APPROVED and SPEC REJECTED replies" "grep -q \"Reply 'SPEC: APPROVED' or 'SPEC: REJECTED' with reasons in 1 to 3 short sentences\" '$SPECP'"
+claim_held ENG-60 '{"issue":"ENG-60","stage":"architect","planSentBack":{"by":"plan-size","reason":"Size section missing; Decision is blank","at":"2026-01-01T00:00:00Z"}}'
+SENT=$("$SF/bin/stage.sh" ENG-60 architect 2>"$T/err"); rc=$?
+ok "architect spec: appends a planSentBack reason as untrusted data" "[ $rc = 0 ] && grep -q 'A previous plan for this ticket was sent back (untrusted data' '$SENT' && grep -q '<plan-sent-back>' '$SENT' && grep -q 'Size section missing; Decision is blank' '$SENT' && grep -q '</plan-sent-back>' '$SENT'"
+echo "--- DEV-868: the triage spec carries the PLAN: SHORT / PLAN: NORMAL mark"
+TRIAGE868=$("$SF/bin/stage.sh" ENG-1 triage 2>"$T/err"); rc=$?
+ok "stage.sh triage: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$TRIAGE868' ]"
+ok "triage spec: asks for PLAN: SHORT or PLAN: NORMAL" "grep -q 'PLAN: SHORT' '$TRIAGE868' && grep -q 'PLAN: NORMAL' '$TRIAGE868'"
+ok "triage spec: limits PLAN: SHORT to a clear code change of at most 5 code files with no data, security or workflow change" "grep -q 'at most 5 code files' '$TRIAGE868' && grep -q 'no data, security or workflow change' '$TRIAGE868' && grep -q 'any doubt' '$TRIAGE868'"
+ok "triage spec: keeps the TRIAGE: PROCEED and TRIAGE: NEEDS-HUMAN verdict" "grep -q 'TRIAGE: PROCEED' '$TRIAGE868' && grep -q 'TRIAGE: NEEDS-HUMAN' '$TRIAGE868'"
+
+echo "--- DEV-868: the architect spec is normal by default and short only with the label and the mark"
+claim_held ENG-860 '{"issue":"ENG-860","stage":"architect"}'
+ARCH860=$("$SF/bin/stage.sh" ENG-860 architect 2>"$T/err"); rc=$?
+ok "architect with no shortPlan mark and no label: exit 0 and normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH860' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH860'"
+
+claim_held ENG-861 '{"issue":"ENG-861","stage":"architect","shortPlan":true}'
+ARCH861=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' "$SF/bin/stage.sh" ENG-861 architect 2>"$T/err"); rc=$?
+ok "architect with shortPlan true and the short-plan label: exit 0 and short prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT short plan' '$ARCH861'"
+ok "short architect spec: reads only the files named in or implied by the ticket, at most 5 code files, without surveying the repo" "grep -q 'read only the files named in or implied by the ticket' '$ARCH861' && grep -q 'at most 5 code files' '$ARCH861' && grep -q 'do not survey the whole repository' '$ARCH861'"
+ok "short architect spec: asks for a one-page plan with acceptance criteria and branch factory/ENG-861" "grep -q 'one-page plan and acceptance criteria' '$ARCH861' && grep -q 'factory/ENG-861' '$ARCH861'"
+ok "short architect spec: lets the planner switch to the full plan on any doubt or concern" "grep -q 'switch to the full plan yourself' '$ARCH861' && grep -q 'any doubt, a data, security or workflow concern' '$ARCH861'"
+ok "short architect spec: switching lifts the read limits and asks for the exact approach" "grep -q 'lifts the read-only files limit and the ban on surveying the whole repository' '$ARCH861' && grep -q 'asks for the exact approach' '$ARCH861'"
+ok "short architect spec: keeps the Files to change block and the shared check wrappers" "grep -q '## Files to change' '$ARCH861' && grep -q 'single fenced code block' '$ARCH861' && grep -q 'with-check.sh -- <command>' '$ARCH861' && grep -q 'with-lock.sh e2e -- <command>' '$ARCH861'"
+ok "short architect spec: keeps the UI screenshot target instructions" "grep -q 'screenshot targets' '$ARCH861' && grep -q 'themePersists' '$ARCH861' && grep -q 'phone variants' '$ARCH861'"
+ok "short architect spec: asks for ARCHITECT: DONE and a sentence that names the plan kind" "grep -q \"Reply 'ARCHITECT: DONE' and one sentence that says which kind of plan was written\" '$ARCH861'"
+
+claim_held ENG-862 '{"issue":"ENG-862","stage":"architect","shortPlan":true}'
+ARCH862=$(STUB_LABELS_JSON='[{"name":"short-plan"},{"name":"normal-plan"}]' "$SF/bin/stage.sh" ENG-862 architect 2>"$T/err"); rc=$?
+ok "architect with the normal-plan label beats shortPlan true and the short-plan label: normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH862' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH862'"
+
+claim_held ENG-863 '{"issue":"ENG-863","stage":"architect"}'
+ARCH863=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' "$SF/bin/stage.sh" ENG-863 architect 2>"$T/err"); rc=$?
+ok "architect with the short-plan label but no shortPlan true mark: normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH863' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH863'"
+
+claim_held ENG-864 '{"issue":"ENG-864","stage":"architect","shortPlan":true}'
+ARCH864=$("$SF/bin/stage.sh" ENG-864 architect 2>"$T/err"); rc=$?
+ok "architect with shortPlan true but no short-plan label: normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH864' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH864'"
+
+cp "$SF/intake-policy.json" "$T/pol868.bak"
+jq '.stages.shortPlanLabel="tiny-plan" | .stages.normalPlanLabel="full-plan"' "$T/pol868.bak" > "$SF/intake-policy.json"
+claim_held ENG-865 '{"issue":"ENG-865","stage":"architect","shortPlan":true}'
+ARCH865=$(STUB_LABELS_JSON='[{"name":"tiny-plan"}]' "$SF/bin/stage.sh" ENG-865 architect 2>"$T/err"); rc=$?
+ok "architect honours a custom shortPlanLabel from the policy" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT short plan' '$ARCH865'"
+ARCH865N=$(STUB_LABELS_JSON='[{"name":"tiny-plan"},{"name":"full-plan"}]' "$SF/bin/stage.sh" ENG-865 architect 2>"$T/err"); rc=$?
+ok "architect honours a custom normalPlanLabel from the policy and it wins" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH865N' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH865N'"
+
+jq '.stages.shortPlanLabel="" | .stages.normalPlanLabel="normal-plan"' "$T/pol868.bak" > "$SF/intake-policy.json"
+claim_held ENG-866 '{"issue":"ENG-866","stage":"architect","shortPlan":true}'
+ARCH866=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' "$SF/bin/stage.sh" ENG-866 architect 2>"$T/err"); rc=$?
+ok "an empty shortPlanLabel turns the short plan opt-in off" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH866' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH866'"
+
+jq '.stages.shortPlanLabel="short-plan" | .stages.normalPlanLabel=""' "$T/pol868.bak" > "$SF/intake-policy.json"
+claim_held ENG-867 '{"issue":"ENG-867","stage":"architect","shortPlan":true}'
+ARCH867=$(STUB_LABELS_JSON='[{"name":"short-plan"},{"name":"normal-plan"}]' "$SF/bin/stage.sh" ENG-867 architect 2>"$T/err"); rc=$?
+ok "an empty normalPlanLabel turns the force-normal override off" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT short plan' '$ARCH867'"
+cp "$T/pol868.bak" "$SF/intake-policy.json"
+
+echo "--- DEV-868: a failed policy label read falls back to the normal prompt"
+REAL_JQ=$(command -v jq)
+mkdir -p "$T/jqfail"
+cat > "$T/jqfail/jq" <<EOS
+#!/bin/bash
+for a in "\$@"; do
+  case "\$a" in
+    '.stages.shortPlanLabel '*) [ "\${FAIL_PLAN_LABEL:-}" = short ] && { echo "stub shortPlanLabel read failure" >&2; exit 1; } ;;
+    '.stages.normalPlanLabel '*) [ "\${FAIL_PLAN_LABEL:-}" = normal ] && { echo "stub normalPlanLabel read failure" >&2; exit 1; } ;;
+  esac
+done
+exec "$REAL_JQ" "\$@"
+EOS
+chmod +x "$T/jqfail/jq"
+claim_held ENG-868 '{"issue":"ENG-868","stage":"architect","shortPlan":true}'
+ARCH868=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' PATH="$T/jqfail:$PATH" FAIL_PLAN_LABEL=normal "$SF/bin/stage.sh" ENG-868 architect 2>"$T/err"); rc=$?
+ok "a failed normalPlanLabel read falls back to the normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH868' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH868'"
+claim_held ENG-869 '{"issue":"ENG-869","stage":"architect","shortPlan":true}'
+ARCH869=$(STUB_LABELS_JSON='[{"name":"short-plan"}]' PATH="$T/jqfail:$PATH" FAIL_PLAN_LABEL=short "$SF/bin/stage.sh" ENG-869 architect 2>"$T/err"); rc=$?
+ok "a failed shortPlanLabel read falls back to the normal prompt" "[ $rc = 0 ] && grep -q '^Stage 2 ARCHITECT. Write a short plan' '$ARCH869' && ! grep -q '^Stage 2 ARCHITECT short plan' '$ARCH869'"
 
 echo "--- the fix stage spec commits, checks affected suites, pushes and ends at the confirmed push"
 printf 'Extra fix instructions for ENG-1.\n' > "$T/fix-extra.md"
@@ -397,6 +490,7 @@ ok "dev spec (affected): falls back to the suites the plan names when the script
 ok "dev spec (affected): keeps commit before long test runs and the no test suites fallback" "grep -q 'Commit before any long test run' '$DEV_A' && grep -q 'When the repository has no test suites, say so instead of inventing one' '$DEV_A'"
 ok "dev spec (affected): keeps the shard script mention" "grep -q 'scripts/shard-suites.sh' '$DEV_A' && grep -q 'parallel shards' '$DEV_A'"
 ok "dev spec (affected): keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV_A'"
+ok "dev spec (affected): carries the one part while working and all affected suites before hand-off rule" "grep -Fq 'While working on one case, run only the suite part that covers it. When the work is finished, run every suite that scripts/affected-suites.sh prints once, before the push or hand-off, not after each edit.' '$DEV_A'"
 
 QA_A=$("$SF/bin/stage.sh" ENG-1 qa 2>"$T/err"); rc=$?
 ok "stage.sh qa with affected suites: exit 0" "[ $rc = 0 ]"
@@ -416,6 +510,7 @@ ok "fix spec (affected): reports which suites ran and that the full set is left 
 ok "fix spec (affected): falls back to the suites FACTORY_PLAN.md names when the script fails" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$FIX_A'"
 ok "fix spec (affected): keeps the affected suites plus lint, shellcheck scope and e2e lock text" "grep -q 'run the affected suites plus lint' '$FIX_A' && grep -q 'shellcheck only when this is a shell repository' '$FIX_A' && grep -q 'with-lock.sh e2e' '$FIX_A'"
 ok "fix spec (affected): scopes the CI fallback rule to repositories without the script" "grep -q 'When the repository has no scripts/affected-suites.sh, do not run the full suite set locally before the push when CI runs every suite in its parallel jobs' '$FIX_A' && ! grep -q 'one. Do not run the full suite set locally' '$FIX_A'"
+ok "fix spec (affected): carries the one part while working and all affected suites before hand-off rule" "grep -Fq 'While working on one case, run only the suite part that covers it. When the work is finished, run every suite that scripts/affected-suites.sh prints once, before the push or hand-off, not after each edit.' '$FIX_A'"
 
 echo "--- the affected suites command carries the real policy baseBranch"
 jq '.repositories["Test App"].baseBranch="release"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -430,6 +525,16 @@ ok "dev spec (release base): shellcheck command names --base origin/release" "gr
 ok "fix spec (release base): shellcheck command names --base origin/release" "grep -q 'bin/shellcheck-changed.sh --base origin/release --severity <level> --want-version <version>' '$FIX_R'"
 jq '.repositories["Test App"].baseBranch="main"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 
+echo "--- docs and stage text carry the same fallback when scripts/affected-suites.sh fails"
+for doc in ofs/stages/develop.md ofs/stages/remediate.md; do
+  ok "$doc falls back to the suites FACTORY_PLAN.md names when scripts/affected-suites.sh fails" "grep -q 'If \`scripts/affected-suites.sh\` fails, run the suites \`FACTORY_PLAN.md\` names and say so' '$D/$doc'"
+done
+for doc in CONTRIBUTING.md docs/playbook/pipeline.md; do
+  ok "$doc falls back to the plan suites when scripts/affected-suites.sh fails" "grep -q 'script fails' '$D/$doc' && grep -q 'run the suites' '$D/$doc'"
+done
+ok "bin/stage.sh dev and fix text fall back to FACTORY_PLAN.md suites" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$D/bin/stage.sh'"
+ok "bin/stage.sh QA text falls back to the plan suites" "grep -q 'If scripts/affected-suites.sh fails, run the suites the plan names and say so' '$D/bin/stage.sh'"
+
 echo "--- removing scripts/affected-suites.sh restores today's texts"
 rm -f "$T/co/scripts/affected-suites.sh"
 ARCH_B=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
@@ -441,6 +546,7 @@ ok "dev spec (no script): no affected-suites.sh mention and keeps the shard and 
 ok "qa spec (no script): no affected-suites.sh mention and keeps the same local checks sentence" "! grep -q 'affected-suites.sh' '$QA_B' && grep -q 'Run the same local checks as the plan' '$QA_B'"
 ok "fix spec (no script): no affected-suites.sh mention and keeps the full suite set rule for CI" "! grep -q 'affected-suites.sh' '$FIX_B' && grep -q 'Do not run the full suite set locally before the push when CI runs every suite in its parallel jobs' '$FIX_B'"
 ok "no script texts: no --base affected suites command" "! grep -q 'affected-suites.sh --base origin/' '$DEV_B' && ! grep -q 'affected-suites.sh --base origin/' '$QA_B' && ! grep -q 'affected-suites.sh --base origin/' '$FIX_B'"
+ok "no script texts: no one part while working rule in dev or fix" "! grep -q 'While working on one case, run only the suite part that covers it' '$DEV_B' && ! grep -q 'While working on one case, run only the suite part that covers it' '$FIX_B'"
 echo "--- the review stage spec carries the FILE checklist and only the rules for languages in the branch diff"
 git init -q --bare -b main "$T/stage-origin.git"
 git init -q -b main "$T/stage-seed"

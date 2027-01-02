@@ -62,7 +62,7 @@ cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
-  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Run one stage worker","description":"A description long enough for the run stage stub to accept."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Run one stage worker","description":"A description long enough for the run stage stub to accept."},"comments":[],"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false},"comments":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration worker-start")
     FROM=""
     PREV=""
@@ -231,7 +231,11 @@ env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=
 ok "install exits 0" "[ $rc = 0 ]"
 jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .models["code-reviewer"]=["claude/claude-sonnet-5-6","claude/claude-opus-5-6"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-1-wt"
+write_valid_plan() {
+  printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n\n## Size\nEstimated changed lines: 10\nDecision: one change\n' > "$1/FACTORY_PLAN.md"
+}
+mkwt() { mkdir -p "$1"; write_valid_plan "$1"; }
+mkwt "$HOME/orca/workspaces/test-app/eng-1-wt"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 LOCK="$SFT/state/locks/claim-test-app-ENG-1"
 
@@ -283,7 +287,7 @@ ok "a handed-over run.sh releases the lock on a failure exit path" "[ $rc = 1 ] 
 # prove the lock is not held for the whole worker lifetime. The stub worker-start returns a dispatch id
 # immediately and simulates the still-running worker with a background marker gated on a release file.
 "$SFT/bin/claimctl.sh" claim ENG-2 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-2-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-2-wt"
 LOCK2="$SFT/state/locks/claim-test-app-ENG-2"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 mkdir -p "$T/async"
@@ -298,7 +302,7 @@ ok "worker-start returns at once: the worker finishes on its own afterwards" "[ 
 
 # A provider-reported cost lands in the worker_start line.
 "$SFT/bin/claimctl.sh" claim ENG-3 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-3-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-3-wt"
 : > "$SFT/logs/factory.jsonl"
 WORKER_COST=0.42 "$SFT/bin/run.sh" ENG-3 dev stub/model > "$T/run5.out" 2>&1
 ok "a reported cost is recorded on the worker_start line" "jq -se 'map(select(.event==\"worker_start\")) | length==1 and .[0].cost==0.42 and .[0].issue==\"ENG-3\"' '$SFT/logs/factory.jsonl' >/dev/null"
@@ -326,7 +330,7 @@ EOF
 echo "--- DEV-550: qa with a hung docker gets the skip-docker line"
 hung_docker
 "$SFT/bin/claimctl.sh" claim ENG-4 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-4-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-4-wt"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
 rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-4 qa stub/model > "$T/run6.out" 2>&1 || rc=$?
 S="$SFT/tmp/ENG-4-qa.md"
@@ -340,7 +344,7 @@ echo "--- DEV-550: fix with a hung docker gets the same line"
 hung_docker
 printf 'Extra instructions for the fix.\n' > "$T/fix-extra.md"
 "$SFT/bin/claimctl.sh" claim ENG-5 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-5-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-5-wt"
 : > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
 rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-5 fix stub/model "$T/fix-extra.md" > "$T/run7.out" 2>&1 || rc=$?
 S="$SFT/tmp/ENG-5-fix.md"
@@ -349,7 +353,7 @@ ok "fix hung: run.sh exits 0 and the spec ends with the skip-docker line" "[ $rc
 echo "--- DEV-550: qa with a usable docker gets no skip-docker line"
 usable_docker
 "$SFT/bin/claimctl.sh" claim ENG-6 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-6-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-6-wt"
 : > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
 rc=0; "$SFT/bin/run.sh" ENG-6 qa stub/model > "$T/run8.out" 2>&1 || rc=$?
 S="$SFT/tmp/ENG-6-qa.md"
@@ -358,7 +362,7 @@ ok "qa usable: run.sh exits 0 and the spec has no skip-docker line" "[ $rc = 0 ]
 echo "--- DEV-550: dev with a hung docker gets no skip-docker line"
 hung_docker
 "$SFT/bin/claimctl.sh" claim ENG-7 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-7-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-7-wt"
 : > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
 rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-7 dev stub/model > "$T/run9.out" 2>&1 || rc=$?
 S="$SFT/tmp/ENG-7-dev.md"
@@ -367,7 +371,7 @@ ok "dev hung: run.sh did not probe docker at all" "[ ! -s '$DOCKER_CALL_LOG' ]"
 
 echo "--- DEV-845: run.sh passes the extra file to the dev stage spec"
 "$SFT/bin/claimctl.sh" claim ENG-850 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-850-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-850-wt"
 printf 'ENG850_FINDINGS: the retry test fails after a timeout.\n' > "$T/eng850-findings.md"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-850 dev stub/model "$T/eng850-findings.md" > "$T/run850.out" 2>&1 || rc=$?
@@ -377,7 +381,7 @@ ok "run.sh dev with findings file: the spec carries the findings" "grep -q 'ENG8
 
 echo "--- DEV-845: a missing extra file makes run.sh refuse the dev start and release the lock"
 "$SFT/bin/claimctl.sh" claim ENG-851 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-851-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-851-wt"
 F851="$SFT/state/claims/test-app/ENG-851/state.json"
 LOCK851="$SFT/state/locks/claim-test-app-ENG-851"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
@@ -391,7 +395,7 @@ ok "run.sh dev with missing findings file: releases the claim lock" "[ ! -d '$LO
 echo "--- DEV-550: qa with a hung docker still starts one worker and records the dispatch"
 hung_docker
 "$SFT/bin/claimctl.sh" claim ENG-8 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-8-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-8-wt"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
 rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-8 qa stub/model > "$T/run10.out" 2>&1 || rc=$?
 ok "qa hung: still starts exactly one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
@@ -400,7 +404,7 @@ ok "qa hung: still records the dispatch on the claim" "jq -e '.dispatchId==\"dis
 echo "--- DEV-550: a missing docker-ok helper does not read as an unusable docker"
 mv "$SFT/bin/docker-ok.sh" "$T/docker-ok.sh.keep"
 "$SFT/bin/claimctl.sh" claim ENG-9 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-9-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-9-wt"
 : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-9 qa stub/model > "$T/run11.out" 2>&1 || rc=$?
 S="$SFT/tmp/ENG-9-qa.md"
@@ -411,7 +415,7 @@ mv "$T/docker-ok.sh.keep" "$SFT/bin/docker-ok.sh"
 echo "--- DEV-550: a broken docker-ok helper (exit 2, no status) does not read as an unusable docker"
 printf '#!/bin/bash\nexit 2\n' > "$SFT/bin/docker-ok.sh"
 "$SFT/bin/claimctl.sh" claim ENG-10 || exit 1
-mkdir -p "$HOME/orca/workspaces/test-app/eng-10-wt"
+mkwt "$HOME/orca/workspaces/test-app/eng-10-wt"
 : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-10 qa stub/model > "$T/run12.out" 2>&1 || rc=$?
 S="$SFT/tmp/ENG-10-qa.md"
@@ -421,7 +425,7 @@ ok "broken helper: logs the probe failure rather than docker not usable" "jq -se
 echo "--- DEV-582: claude/ model starts in Claude Code and model fallback"
 new_claim() { # KEY
   "$SFT/bin/claimctl.sh" claim "$1" || exit 1
-  mkdir -p "$HOME/orca/workspaces/test-app/$(echo "$1" | tr A-Z a-z)-wt"
+  mkwt "$HOME/orca/workspaces/test-app/$(echo "$1" | tr A-Z a-z)-wt"
 }
 
 # 1. claude/<model> starts in Claude Code with the prefix stripped.
@@ -1449,5 +1453,28 @@ ok "DEV-904 unset FACTORY_START_FAILURES: same exit 1 and the claim lock is rele
 new_claim ENG-909
 rc=0; FACTORY_START_FAILURES="$T/no-such-dir/start-failures" WORKER_FAIL_MODELS="stub/model" "$SFT/bin/run.sh" ENG-909 dev stub/model > "$T/run909.out" 2>&1 || rc=$?
 ok "DEV-904 unwritable FACTORY_START_FAILURES: same exit 1 and the claim lock is released" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-909' ]"
+echo "--- DEV-911: plan size start gate"
+new_claim ENG-911
+F911="$SFT/state/claims/test-app/ENG-911/state.json"
+WT911="$HOME/orca/workspaces/test-app/eng-911-wt"
+printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n' > "$WT911/FACTORY_PLAN.md"
+FF911="$T/start-failures-911"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; FACTORY_START_FAILURES="$FF911" "$SFT/bin/run.sh" ENG-911 dev stub/a > "$T/run911.out" 2>&1 || rc=$?
+ok "plan gate: a malformed or missing Size section exits 10 and starts no worker" "[ $rc = 10 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'sent back to the architect' '$T/run911.out'"
+ok "plan gate: exit 10 is not recorded as a failed start" "[ ! -s '$FF911' ]"
+ok "plan gate: the first failure records planSentBack and moves the claim to architect" "jq -e '.stage==\"architect\" and .planSentBack.by==\"plan-size\" and (.planSentBack.reason|contains(\"Size section\")) and ((.startInProgress // null)==null)' '$F911' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-911 dev stub/a > "$T/run911b.out" 2>&1 || rc=$?
+ok "plan gate: the second failure holds with needs-human and starts no worker" "[ $rc = 10 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q '^orca linear label add ENG-911 --label needs-human' '$STUB_LOG' && grep -q '^orca linear comment add ENG-911 ' '$STUB_LOG' && grep -q 'held with needs-human' '$T/run911b.out'"
+ok "plan gate: the hold sets the ticket to Todo and releases the claim" "grep -q '^orca linear status set ENG-911 --to Todo' '$STUB_LOG' && jq -e '.stage==\"released\" and ((.factoryReleaseReason // \"\")|contains(\"plan Size section failed again\"))' '$F911' >/dev/null"
+new_claim ENG-912
+F912="$SFT/state/claims/test-app/ENG-912/state.json"
+WT912="$HOME/orca/workspaces/test-app/eng-912-wt"
+printf '# Plan\n\n## Files to change\n\n```text\nbin/a.sh\n```\n\n## Size\nEstimated changed lines: 900\nDecision: split\n### Proposed split\n- [ ] Part A (size: S) :: do a\n- [ ] Part B (size: M) :: do b\n' > "$WT912/FACTORY_PLAN.md"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-912 spec stub/a > "$T/run912.out" 2>&1 || rc=$?
+ok "plan gate: a valid split still starts the spec worker" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start .*--spec-file' '$STUB_LOG'"
+ok "plan gate: the spec start leaves no planSize on the claim" "jq -e '.stage==\"spec\" and (has(\"planSize\")|not)' '$F912' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
