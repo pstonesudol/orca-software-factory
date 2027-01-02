@@ -156,7 +156,7 @@ req() {
 }
 # WAIT_CI_MSG: the Linux required-check reason from the most recent wait_gates call, for the caller's own fail or
 # api_error message; PM_MSG is the matching reason for the macOS preMergeStatus side. GATE_FAIL_SIDE names which side
-# failed (ci or pm) and is set on every failure return so the caller can pick the right message and failure path.
+# failed (ci, pm or thread) and is set on every failure return so the caller can pick the right message and failure path.
 WAIT_CI_MSG=""
 GATE_FAIL_SIDE=""
 # check_gate_head CONTEXT MAC_DONE HEAD: re-read the PR head while waiting for the preMergeStatus context. Returns 0 when
@@ -179,7 +179,7 @@ check_gate_head() { # CONTEXT MAC_DONE HEAD
 wait_gates() { # [CONTEXT]
   local ctx=${1:-} gated=0
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
-  local s="" rc lasterr="" ci_done=0 last_read_ok=0 active_reset_head=""
+  local s="" rc lasterr="" ci_done=0 last_read_ok=0 active_reset_head="" trc
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
   local label st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
   local tr_poll="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
@@ -206,6 +206,7 @@ wait_gates() { # [CONTEXT]
     [ "$pm_rounds" -ge 1 ] || pm_rounds=1
     restart_after=$(( pm_rounds / 2 ))
     [ "$restart_after" -ge 1 ] || restart_after=1
+    thread_poll_start
   fi
   # Pin the head for the ungated wait too, but only for rerun decisions; a failed read leaves it empty and never
   # blocks today's path.
@@ -220,6 +221,21 @@ wait_gates() { # [CONTEXT]
       # Read the head on every gated round, including while only the Linux side is still pending after the macOS
       # status already passed, so a moved head ends as exit 6 instead of a CI failure on stale results.
       check_gate_head "$ctx" "$mac_done" "$head" || return 6
+      # Read the review threads at the steady interval while the gated wait runs. A failed or malformed read is logged
+      # once and the wait continues, leaving the final verify_common check unchanged; an open thread ends the wait after
+      # re-reading the head so a moved head still wins with exit 6.
+      if thread_poll_due; then
+        open_threads_read "$R" "$PR"; trc=$?
+        if [ "$trc" -eq 2 ]; then
+          echo "could not read the review threads of PR $PR while waiting, still waiting"
+          log "$K" merge "could not read the review threads of PR $PR while waiting, still waiting"
+        elif [ "$trc" -eq 1 ]; then
+          check_gate_head "$ctx" "$mac_done" "$head" || return 6
+          echo "$THREAD_MSG"
+          GATE_FAIL_SIDE=thread
+          return 1
+        fi
+      fi
     fi
     if [ "$ci_done" = 0 ]; then
       total=$((total+1))
@@ -903,11 +919,13 @@ if [ "$wrc" -ne 0 ]; then
     if [ "$wrc" -eq 6 ]; then api_error "$PM_MSG"; fi
     fail "$PM_MSG"
   fi
-  # Cancel a macOS run this merge started only on the Linux failure path, and only while it is still pending on the
-  # exact head being gated. A run that was already pending, a run on another commit and an ungated merge are left alone.
+  # Cancel a macOS run this merge started on the Linux failure path or when a new open review thread ends the wait,
+  # and only while it is still pending on the exact head being gated. A run that was already pending, a run on another
+  # commit and an ungated merge are left alone.
   if [ "$PMS_GATED" = 1 ] && [ "$PM_STARTED_HERE" = 1 ] && [ "$PM_DONE" != 1 ] && [ "$PM_RUN_HEAD" = "$PM_WAIT_HEAD" ]; then
     cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX" cancel_wait_refresh "$PM_REPLACED_RUN" "$PM_RUN_ID"
   fi
+  if [ "$GATE_FAIL_SIDE" = thread ]; then fail "$THREAD_MSG"; fi
   if [ "$wrc" -eq 6 ]; then api_error "$WAIT_CI_MSG"; fi
   fail "CI not green after update-branch: $WAIT_CI_MSG"
 fi
