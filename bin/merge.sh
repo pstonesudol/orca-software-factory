@@ -182,7 +182,7 @@ wait_gates() { # [CONTEXT]
   local s="" rc lasterr="" ci_done=0 last_read_ok=0 active_reset_head="" trc
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
   local label st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
-  local tr_poll="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
+  local tr_poll="" tr_st="" pm_poll="" pm_state="" offer="" names="" stop_out="" stop_rid="" stop_checks=""
   local st_eff="" nh="" pm_offer_inflight=0
   WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
   # shellcheck disable=SC2034 # read by bin/test-rerun.sh
@@ -208,10 +208,14 @@ wait_gates() { # [CONTEXT]
     [ "$restart_after" -ge 1 ] || restart_after=1
     thread_poll_start
   fi
-  # Pin the head for the ungated wait too, but only for rerun decisions; a failed read leaves it empty and never
-  # blocks today's path.
+  # Pin the head for the ungated wait too, but only for rerun decisions: read it up front only when the claim already
+  # tracks a rerun, otherwise a failure or the active limit reads it when needed. A failed read leaves it empty and
+  # never blocks today's path.
   if [ -z "$head" ]; then
-    head=$(cr_view "$R" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || head=""
+    tr_st=$(_tr_state_json "$K" 2>/dev/null) || tr_st=""
+    if [ -n "$tr_st" ] && [ "$tr_st" != "{}" ]; then
+      head=$(cr_view "$R" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || head=""
+    fi
   fi
   while :; do
     [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
@@ -268,6 +272,9 @@ wait_gates() { # [CONTEXT]
           if [ "$gated" = 1 ]; then check_gate_head "$ctx" "$mac_done" "$head" || return 6; fi
           names=$(printf '%s\n' "$s" | awk -F'\t' '$1=="fail"{print $2}')
           offer="none"
+          if [ -z "$head" ]; then
+            head=$(cr_view "$R" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || head=""
+          fi
           if [ -n "$head" ]; then offer=$(test_rerun_offer "$K" "$R" "$head" ci "$names" "$PR" 2>/dev/null) || offer="none"; fi
           case "$offer" in
             requested) active=0; last_queued=0;;
@@ -286,6 +293,9 @@ wait_gates() { # [CONTEXT]
         if [ "$gated" = 1 ]; then check_gate_head "$ctx" "$mac_done" "$head" || return 6; fi
         if [ "$active" -ge "$active_budget" ] && [ "$total" -lt "$total_budget" ] && [ "$last_read_ok" = 1 ] && { [ -z "$head" ] || [ "$active_reset_head" != "$head" ]; }; then
           stop_out=""
+          if [ -n "$s" ] && [ -z "$head" ]; then
+            head=$(cr_view "$R" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || head=""
+          fi
           if [ -n "$head" ] && [ -n "$s" ]; then
             # shellcheck disable=SC2034 # read by bin/test-rerun.sh
             TR_HEAD_PR=$PR
@@ -440,7 +450,7 @@ start_pre_merge_run() { # CONTEXT LABEL HEAD
   return 0
 }
 request_pre_merge_status() { # CONTEXT
-  local ctx=$1 head detail st url rc label run_id rs
+  local ctx=$1 head detail st url rc label run_id rs pass_avail
   PM_MSG=""; PM_HEAD=""; PM_STARTED=0; PM_STARTED_HERE=0; PM_RUN_HEAD=""; PM_WAIT_HEAD=""; PM_REPLACED_RUN=""; PM_RUN_ID=""; PM_DONE=0
   gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
@@ -451,7 +461,17 @@ request_pre_merge_status() { # CONTEXT
   url=$(printf '%s\n' "$detail" | sed -n '2p')
   case "$st" in
     pass)
-      PM_HEAD="$head"; PM_DONE=1
+      # A rerun that finished while no merge ran leaves a pass to be logged by the next one, so an unfinished entry
+      # keeps the gated wait polling this side; otherwise the pass is accepted as today.
+      PM_HEAD="$head"
+      if pass_avail=$(_tr_get_entry "$K" "$head" "$ctx" 2>/dev/null) && [ -n "$pass_avail" ] \
+        && printf '%s' "$pass_avail" | jq -e '(.result // null) == null' >/dev/null 2>&1; then
+        PM_STARTED=1
+        log "$K" merge "preMergeStatus $ctx passed on ${head:0:12}, following test rerun"
+        echo "preMergeStatus $ctx passed on ${head:0:12}"
+        return 0
+      fi
+      PM_DONE=1
       log "$K" merge "preMergeStatus $ctx already passed on ${head:0:12}"
       echo "preMergeStatus $ctx already passed on ${head:0:12}"
       return 0;;

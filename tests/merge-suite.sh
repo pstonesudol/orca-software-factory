@@ -2580,6 +2580,19 @@ fresh_claim
 rm -f "$T/macos-count"
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_MACOS_STATUS=failure STUB_MACOS_SUCCESS_AFTER_READS=4 STUB_MACOS_FAIL_FROM_READS=5 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/650' run)
 ok "Mac passes on rerun but a failed final status read prevents the merge" "[ $rc = 2 ] && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl' && grep -q 'preMergeStatus tests macOS failed on abc123 before merging' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ]"
+
+# A Mac rerun that passed while no merge.sh was running is logged by the next merge on the same commit.
+actions_reset
+actions_detail 660 2 completed success 1
+actions_detail 660 2 completed success 2
+actions_detail 660 2 completed success
+actions_jobs 660 "$(actions_job_obj 661 "macOS suites 1" completed failure)"
+actions_log 661 $'2026-01-02T00:00:01.0000000Z FAILED: tests/mac-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  mac late pass test'
+checks_last '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'
+fresh_claim
+jq '.attempts=1 | .testReruns={abc123:{"tests macOS":{runId:660,attempt:1,phase:"requested",at:"2026-01-01T00:00:00Z",jobs:[{name:"macOS suites 1",suites:["tests/mac-suite.sh"],tests:["mac late pass test"],readable:true}],result:null}}}' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/ch" && mv "$T/ch" "$SF/state/claims/test-app/ENG-1/state.json"
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_MACOS_STATUS=success STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/660' run)
+ok "a Mac rerun pass that happened before this merge run is logged once without a new POST and the merge proceeds" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 0 ] && [ \"\$(grep -c 'test_rerun_pass' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: tests macOS on abc123: macOS suites 1: suites tests/mac-suite.sh; tests mac late pass test' '$SF/logs/factory.jsonl' && grep '\"event\":\"test_rerun_pass\"' '$SF/logs/factory.jsonl' | grep -q '\"prs\":\\[5\\]' && jq -e '.testReruns.abc123[\"tests macOS\"].result==\"pass\" and .attempts==1 and .reviewApproved==true' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 echo "--- DEV-862: review thread polling during the gated merge wait"
 cat > "$T/d862-updated.sh" <<EOS
 #!/bin/bash
