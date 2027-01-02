@@ -13,6 +13,8 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+JQEXPR=""; _prev=""
+for _a in "$@"; do [ "$_prev" = "--jq" ] && JQEXPR="$_a"; _prev="$_a"; done
 gh_head() {
   local n
   if [ -n "${STUB_HEAD_MOVE_AFTER:-}" ] || [ -n "${STUB_HEAD_FAIL_N:-}" ]; then
@@ -66,6 +68,11 @@ case "$*" in
   *"--json state,mergeCommit"*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; else echo '{"state":"open","mergeCommitSha":null}'; fi; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
+    if [ -n "${STUB_CHECKS_SEQ_DIR:-}" ] && [ -d "$STUB_CHECKS_SEQ_DIR" ]; then
+      SC=$(cat "$STUB_CHECKS_SEQ_DIR/count" 2>/dev/null || echo 0); SC=$((SC+1)); echo "$SC" > "$STUB_CHECKS_SEQ_DIR/count"
+      if [ -f "$STUB_CHECKS_SEQ_DIR/checks-$SC.json" ]; then cat "$STUB_CHECKS_SEQ_DIR/checks-$SC.json"; exit 0; fi
+      if [ -f "$STUB_CHECKS_SEQ_DIR/checks-last.json" ]; then cat "$STUB_CHECKS_SEQ_DIR/checks-last.json"; exit 0; fi
+    fi
     CC=$(cat "$STUB_CHECKS_COUNTER" 2>/dev/null || echo 0); CC=$((CC+1)); echo "$CC" > "$STUB_CHECKS_COUNTER"
     if [ -n "${STUB_CHECKS_UPDATE_MARKER:-}" ] && [ -f "$STUB_CHECKS_UPDATE_MARKER" ]; then
       UC=$(cat "${STUB_CHECKS_UPDATE_MARKER}.count" 2>/dev/null || echo 0); UC=$((UC+1)); echo "$UC" > "${STUB_CHECKS_UPDATE_MARKER}.count"
@@ -194,6 +201,8 @@ case "$*" in
       if [ -n "${STUB_MACOS_PENDING_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_PENDING_READS" ]; then st=pending; fi
       if [ -n "${STUB_MACOS_NONE_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_NONE_READS" ]; then st=""; fi
       if [ -n "${STUB_MACOS_FAIL_AFTER_READS:-}" ] && [ "$cnt" -gt "$STUB_MACOS_FAIL_AFTER_READS" ]; then st=failure; fi
+      if [ -n "${STUB_MACOS_SUCCESS_AFTER_READS:-}" ] && [ "$cnt" -ge "$STUB_MACOS_SUCCESS_AFTER_READS" ]; then st=success; fi
+      if [ -n "${STUB_MACOS_FAIL_FROM_READS:-}" ] && [ "$cnt" -ge "$STUB_MACOS_FAIL_FROM_READS" ]; then st=failure; fi
     fi
     lf="$HOME/.orca/software-factory/state/locks/merge-queue-test-app/owner.json"
     if [ -n "${STUB_MACOS_AGE_LOCK_AT:-}" ] && [ "$cnt" = "$STUB_MACOS_AGE_LOCK_AT" ] && [ -f "$lf" ]; then
@@ -218,12 +227,67 @@ case "$*" in
       ctxs=$(jq -cn --arg c "${STUB_MACOS_CONTEXT:-tests macOS}" --arg s "$st" --arg u "$url" '[{context:$c,state:$s,target_url:(if $u=="" then null else $u end)}]')
     fi
     printf '{"state":"pending","statuses":%s}\n' "$ctxs"; exit 0;;
+  "api repos/acme/test-app/actions/runs?head_sha="*" --paginate --jq "*)
+    sha=${2#*head_sha=}; sha=${sha%%&*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/runs-$sha.fail" ] && { echo "stub commit runs failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/runs-$sha.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/runs-$sha.raw"; else cat "$STUB_ACTIONS_DIR/runs-$sha.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api repos/acme/test-app/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
+    rest=${2#repos/acme/test-app/actions/runs/}; rid=${rest%%/jobs*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.fail" ] && { echo "stub run jobs failure" >&2; exit 1; }
+      if [ -n "${STUB_RUN_JOBS_SEQ:-}" ]; then
+        n=$(cat "$STUB_ACTIONS_DIR/run-jobs-$rid.count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ACTIONS_DIR/run-jobs-$rid.count"
+        f="$STUB_ACTIONS_DIR/run-jobs-$rid-$n.raw"; [ -f "$f" ] || f="$STUB_ACTIONS_DIR/run-jobs-$rid.raw"
+        if [ -f "$f" ]; then
+          if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$f"; else cat "$f"; fi
+          exit $?
+        fi
+      elif [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; else cat "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api --allow-escape-sequences repos/acme/test-app/actions/jobs/"*"/logs")
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/job-log-$jid.fail" ] && { echo "stub job log failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    fi
+    [ "${STUB_JOB_LOG_UNREADABLE:-0}" = 1 ] && { echo "stub job log failure" >&2; exit 1; }
+    exit 0;;
+  "api repos/acme/test-app/actions/jobs/"*"/logs")
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    exit 0;;
+  "api -X POST repos/acme/test-app/actions/runs/"*"/rerun-failed-jobs")
+    rest=${4#repos/acme/test-app/actions/runs/}; rid=${rest%/rerun-failed-jobs}
+    echo "$rid" >> "$STUB_LOG.rerun"
+    [ "${STUB_RERUN_FAIL:-0}" = 1 ] && { echo "stub rerun failure" >&2; exit 1; }
+    echo '{}'; exit 0;;
   "api repos/acme/test-app/actions/runs/"*)
+    rid=${2#repos/acme/test-app/actions/runs/}; rid=${rid%%/*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -n "$rid" ]; then
+      if [ -f "$STUB_ACTIONS_DIR/run-detail-$rid.fail" ]; then echo "stub run detail failure" >&2; exit 1; fi
+      if compgen -G "$STUB_ACTIONS_DIR/run-detail-$rid*.json" >/dev/null 2>&1; then
+        n=$(cat "$STUB_ACTIONS_DIR/run-detail-$rid.count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ACTIONS_DIR/run-detail-$rid.count"
+        f="$STUB_ACTIONS_DIR/run-detail-$rid-$n.json"; [ -f "$f" ] || f="$STUB_ACTIONS_DIR/run-detail-$rid.json"
+        if [ -f "$f" ]; then cat "$f"; exit 0; fi
+      fi
+    fi
     if [ "${STUB_RUN_STATE_FAIL:-0}" = 1 ]; then echo "stub run state failure" >&2; exit 1; fi
     case "${STUB_RUN_STATE:-live}" in
-      cancelled) echo '{"status":"completed","conclusion":"cancelled"}';;
-      completed) echo '{"status":"completed","conclusion":"success"}';;
-      *) echo '{"status":"in_progress","conclusion":null}';;
+      cancelled) echo '{"id":424242,"name":"CI","run_attempt":1,"status":"completed","conclusion":"cancelled","head_sha":"abc123"}';;
+      completed) echo '{"id":424242,"name":"CI","run_attempt":1,"status":"completed","conclusion":"success","head_sha":"abc123"}';;
+      *) echo '{"id":424242,"name":"CI","run_attempt":1,"status":"in_progress","conclusion":null,"head_sha":"abc123"}';;
     esac
     exit 0;;
   "api -X POST repos/acme/test-app/actions/runs/"*"/cancel")
@@ -318,7 +382,7 @@ echo "sleep $*" >> "$STUB_LOG"
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count" STUB_COMMENTS_COUNTER="$T/comments-count" STUB_THREADS_COUNTER="$T/threads-count" STUB_UNRESOLVED_COUNTER="$T/unresolved-count"
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count" STUB_COMMENTS_COUNTER="$T/comments-count" STUB_THREADS_COUNTER="$T/threads-count" STUB_UNRESOLVED_COUNTER="$T/unresolved-count" STUB_ACTIONS_DIR="$T/actions" STUB_CHECKS_SEQ_DIR="$T/checks"
 git_init_fast "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"

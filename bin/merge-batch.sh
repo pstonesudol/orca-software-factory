@@ -17,6 +17,7 @@
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 . "$(dirname "$0")/merge-queue.sh" || exit 2
 . "$(dirname "$0")/merge-verify.sh" || exit 2
+. "$(dirname "$0")/test-rerun.sh" || exit 2
 
 B="$SF/bin"; R="$REPO_GH"
 HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0; BUILD_DELETE_REPORTED=0; TEST_DELETE_REPORTED=0
@@ -828,12 +829,29 @@ build_batch() { # ROUND
   BATCH_SHA=$BUILD_TIP
 }
 
+batch_kept_keys() {
+  local idx list=""
+  for idx in "${ACTIVE[@]}"; do
+    [ "${C_KEPT[$idx]:-0}" = 1 ] && list="${list}${list:+ }${C_KEYS[$idx]}"
+  done
+  printf '%s' "$list"
+}
 wait_batch_gates() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
-  local s="" rc out lasterr="" ci_done=0 trc i pr
+  local s="" rc out lasterr="" ci_done=0 last_read_ok=0 active_reset_head="" trc i pr
   local gated=0 mac_done=1 ctx="${PMS_CTX:-}" wait_min=0 rounds=0 round=0 st detail url run_id
+  local bkeys="" tr_poll="" pm_poll="" pm_state="" st_eff="" offer="" names="" stop_out="" stop_rid=""
   WAIT_CI_MSG=""; BATCH_FAIL_MSG=""; BATCH_FAIL_SIDE=""; BATCH_CANCEL_PM=0; BATCH_PM_DONE=0; BATCH_PM_RUN=""
   BATCH_BLOCKED=(); BATCH_BLOCKED_MSG=()
+  # shellcheck disable=SC2034 # read by bin/test-rerun.sh
+  TR_BATCH=1
+  bkeys=$(batch_kept_keys)
+  local _idx _prs=""
+  for _idx in "${ACTIVE[@]}"; do
+    [ "${C_KEPT[$_idx]:-0}" = 1 ] && _prs="${_prs}${_prs:+,}${C_PRS[$_idx]}"
+  done
+  # shellcheck disable=SC2034 # read by bin/test-rerun.sh
+  TR_PRS_JSON="[${_prs}]"
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))
@@ -879,25 +897,43 @@ wait_batch_gates() {
     fi
     if [ "$ci_done" = 0 ]; then
       total=$((total+1))
+      tr_poll=""
+      if [ -n "$bkeys" ]; then tr_poll=$(test_rerun_poll "$bkeys" "$R" "$BATCH_SHA" ci 2>/dev/null) || tr_poll=""; fi
       out=$(retry cr_commit_checks "$R" "$BATCH_SHA" 2>"$CI_ERR_FILE"); rc=$?
       if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | jq -e 'type=="array"' >/dev/null 2>&1; then
         rc=1
         echo "invalid check-runs response" > "$CI_ERR_FILE"
       fi
       if [ "$rc" -eq 0 ]; then
+        last_read_ok=1
         s=$(printf '%s' "$out" | checks_by_name)
-        if printf '%s\n' "$s" | grep -q $'^fail\t'; then
-          WAIT_CI_MSG="CI failed: $(checks_brief "$s")"
-          echo "$WAIT_CI_MSG"
-          BATCH_FAIL_SIDE=ci
-          if [ "$gated" = 1 ] && [ "$BATCH_PM_DONE" != 1 ]; then BATCH_CANCEL_PM=1; fi
-          return 1
+        if [ -n "$tr_poll" ]; then s=$(apply_test_rerun_poll "$s" "$tr_poll"); fi
+        if [ "$gated" = 1 ] && [ -n "$ctx" ]; then s=$(_tr_mask_premerge_ctx "$s" "$ctx"); fi
+        if [ -n "$tr_poll" ] && printf '%s\n' "$tr_poll" | grep -q $'^readerr\t'; then
+          lasterr="could not read the test rerun run"
         fi
-        if checks_ok "$s"; then ci_done=1; WAIT_CI_MSG=""
+        if printf '%s\n' "$s" | grep -q $'^fail\t'; then
+          names=$(printf '%s\n' "$s" | awk -F'\t' '$1=="fail"{print $2}')
+          offer="none"
+          if [ -n "$bkeys" ]; then offer=$(test_rerun_offer "$bkeys" "$R" "$BATCH_SHA" ci "$names" "" 2>/dev/null) || offer="none"; fi
+          case "$offer" in
+            requested) active=0; last_queued=0;;
+            wait)
+              # A live test run with jobs still running counts as active time; only a pure queue wait freezes it.
+              if checks_queued_wait "$s"; then last_queued=1; else active=$((active+1)); last_queued=0; fi;;
+            *)
+              WAIT_CI_MSG="CI failed: $(checks_brief "$s")"
+              echo "$WAIT_CI_MSG"
+              BATCH_FAIL_SIDE=ci
+              if [ "$gated" = 1 ] && [ "$BATCH_PM_DONE" != 1 ]; then BATCH_CANCEL_PM=1; fi
+              return 1;;
+          esac
+        elif checks_ok "$s"; then ci_done=1; WAIT_CI_MSG=""
         elif checks_queued_wait "$s"; then last_queued=1
         else active=$((active+1)); last_queued=0
         fi
       else
+        last_read_ok=0
         active=$((active+1))
         last_queued=0
         lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
@@ -910,6 +946,19 @@ wait_batch_gates() {
         fi
       fi
       if [ "$ci_done" = 0 ] && { [ "$active" -ge "$active_budget" ] || [ "$total" -ge "$total_budget" ]; }; then
+        if [ "$active" -ge "$active_budget" ] && [ "$total" -lt "$total_budget" ] && [ "$last_read_ok" = 1 ] && [ -n "$bkeys" ] && [ "$active_reset_head" != "$BATCH_SHA" ]; then
+          stop_out=$(test_rerun_stop_check "$bkeys" "$R" "$BATCH_SHA" ci "$s" 2>/dev/null) || stop_out=""
+          if [ "${stop_out%%$'\t'*}" = stopping ]; then
+            stop_rid=$(printf '%s\n' "$stop_out" | awk -F'\t' '{print $2}')
+            active_reset_head=$BATCH_SHA
+            active=0; last_queued=0
+            log "" merge "test rerun: active limit reached, stopping run $stop_rid on ${BATCH_SHA:0:12} to rerun failed jobs"
+            cr_cancel_run "$R" "$stop_rid" >/dev/null 2>&1 || true
+            s=""
+            [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
+            continue
+          fi
+        fi
         if [ "$active" -ge "$active_budget" ]; then
           if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
         elif [ "$last_queued" = 1 ]; then
@@ -927,11 +976,35 @@ wait_batch_gates() {
     fi
     if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
       round=$((round+1))
+      pm_poll=""
+      if [ -n "$bkeys" ]; then pm_poll=$(test_rerun_poll "$bkeys" "$R" "$BATCH_SHA" pm 2>/dev/null) || pm_poll=""; fi
+      pm_state=$(printf '%s\n' "$pm_poll" | awk -F'\t' -v c="$ctx" '$2==c{print $1; exit}')
+      if [ "$pm_state" = readerr ]; then api_error "could not read the test rerun run for $ctx on ${BATCH_SHA:0:12}"; fi
       detail=$(retry cr_commit_status_detail "$R" "$BATCH_SHA" "$ctx" 2>/dev/null); rc=$?
       [ "$rc" -eq 0 ] || api_error "could not read commit status $ctx on ${BATCH_SHA:0:12}"
       st=$(printf '%s\n' "$detail" | sed -n '1p')
       url=$(printf '%s\n' "$detail" | sed -n '2p')
+      st_eff=$st
+      if [ "$pm_state" = failed ]; then
+        st_eff=fail
+      else
       case "$st" in
+        pass)
+          [ "$pm_state" = inflight ] && st_eff=pending;;
+        fail)
+          case "$pm_state" in
+            inflight|passed) st_eff=pending;;
+            failed) st_eff=fail;;
+            *)
+              offer="none"
+              if [ -n "$bkeys" ]; then offer=$(test_rerun_offer "$bkeys" "$R" "$BATCH_SHA" pm "" "" "$ctx" 2>/dev/null) || offer="none"; fi
+              case "$offer" in requested|wait) st_eff=pending;; *) st_eff=fail;; esac;;
+          esac;;
+        pending) [ -n "$pm_state" ] && st_eff=pending;;
+        none) case "$pm_state" in inflight|passed) st_eff=pending;; esac;;
+      esac
+      fi
+      case "$st_eff" in
         pass)
           BATCH_PM_DONE=1; mac_done=1
           log "" merge-batch "preMergeStatus $ctx passed on ${BATCH_SHA:0:12}";;
@@ -940,11 +1013,13 @@ wait_batch_gates() {
           BATCH_FAIL_SIDE=pm
           return 1;;
         pending)
-          # Record the run id as soon as the status names the run started for this batch commit, so a later run that
-          # replaced it behind the status is never cancelled as this batch's own.
-          if [ -z "${BATCH_PM_RUN:-}" ] && [ -n "$url" ]; then
-            run_id=$(pre_merge_run_id "$url") || run_id=""
-            [[ "$run_id" =~ ^[0-9]+$ ]] && BATCH_PM_RUN="$run_id"
+          if [ "$st" = pending ]; then
+            # Record the run id as soon as the status names the run started for this batch commit, so a later run that
+            # replaced it behind the status is never cancelled as this batch's own.
+            if [ -z "${BATCH_PM_RUN:-}" ] && [ -n "$url" ]; then
+              run_id=$(pre_merge_run_id "$url") || run_id=""
+              [[ "$run_id" =~ ^[0-9]+$ ]] && BATCH_PM_RUN="$run_id"
+            fi
           fi;;
         none) ;;
         *)

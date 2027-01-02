@@ -172,6 +172,55 @@ forge_github_run_state() { # REPO RUN_ID -> cancelled|completed|live
   printf '%s\n' "$out"
 }
 
+forge_github_commit_runs() { # REPO SHA -> [{id,name,attempt,status,conclusion,headSha,createdAt}]
+  local out rc
+  out=$(gh api "repos/$1/actions/runs?head_sha=$2&per_page=100" --paginate --jq \
+    '.workflow_runs[] | {id, name, attempt: .run_attempt, status, conclusion, headSha: .head_sha, createdAt: .created_at}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '
+    if type == "array" and all(.[]; type == "object" and ((.attempt | type) == "number") and .attempt > 0) then .
+    else error("unreadable") end' || return 1
+}
+
+forge_github_run_detail() { # REPO RUN_ID -> {id,name,attempt,status,conclusion,headSha,createdAt}
+  local raw rc out
+  raw=$(gh api "repos/$1/actions/runs/$2"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s' "$raw" | jq -c '
+    if type != "object" or (.id // null) == null then error("unreadable")
+    elif ((.run_attempt | type) != "number") or (.run_attempt <= 0) then error("unreadable")
+    else {id, name, attempt: .run_attempt, status, conclusion, headSha: .head_sha, createdAt: .created_at} end') || return 1
+  printf '%s\n' "$out"
+}
+
+forge_github_run_jobs() { # REPO RUN_ID -> [{id,name,status,conclusion}] latest attempt, all pages
+  local out rc
+  out=$(gh api "repos/$1/actions/runs/$2/jobs?per_page=100" --paginate --jq \
+    '.jobs[] | {id, name, status, conclusion: (.conclusion // null)}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s 'if type == "array" then . else error("unreadable") end' || return 1
+}
+
+forge_github_job_log() { # REPO JOB_ID -> raw log text on stdout
+  local out rc errf err
+  errf=$(mktemp "${TMPDIR:-/tmp}/forge-github-log.XXXXXX") || return 1
+  out=$(gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" 2>"$errf"); rc=$?
+  if [ $rc -ne 0 ]; then
+    err=$(cat "$errf" 2>/dev/null)
+    if printf '%s' "$err" | grep -Eqi 'unknown flag|flag provided but not defined|unknown shorthand flag|unrecognized flag'; then
+      out=$(gh api "repos/$1/actions/jobs/$2/logs" 2>"$errf"); rc=$?
+    fi
+  fi
+  err=$(cat "$errf" 2>/dev/null); rm -f "$errf"
+  if [ $rc -ne 0 ]; then
+    [ -n "$err" ] && printf '%s\n' "$err" >&2
+    return $rc
+  fi
+  printf '%s' "$out"
+}
+
 forge_github_compare_diff() { # REPO BASE HEAD -> raw unified diff of BASE...HEAD, merge-base relative (three-dot compare)
   # PR 19 discussion r4941172543 asked whether this has the same permanent-vs-transient ambiguity as
   # forge_gitlab_compare_diff (bin/forge-gitlab.sh). It does not: this endpoint, requested with the diff media type,
@@ -480,6 +529,10 @@ forge_github_delete_branch() { # REPO BRANCH
 
 forge_github_cancel_run() { # REPO RUN_ID
   gh api -X POST "repos/$1/actions/runs/$2/cancel" >/dev/null
+}
+
+forge_github_rerun_failed() { # REPO RUN_ID -> reruns failed jobs and their dependents
+  gh api -X POST "repos/$1/actions/runs/$2/rerun-failed-jobs" >/dev/null
 }
 
 forge_github_merge_into() { # REPO BRANCH HEAD_SHA MESSAGE -> merged|uptodate|conflict

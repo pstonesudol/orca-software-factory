@@ -114,7 +114,7 @@ else
     fi
   fi
 fi
-for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/checks.sh bin/merge.sh bin/merge-verify.sh bin/merge-batch.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/checks.sh bin/test-rerun.sh bin/merge.sh bin/merge-verify.sh bin/merge-batch.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
   bin/plan-size.sh bin/plan-split-post.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   bin/sweep.sh bin/eligible.sh bin/intake-start.sh bin/handoffs.sh bin/sweep-report.sh \

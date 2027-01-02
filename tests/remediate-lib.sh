@@ -14,10 +14,60 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+JQEXPR=""; _prev=""
+for _a in "$@"; do [ "$_prev" = "--jq" ] && JQEXPR="$_a"; _prev="$_a"; done
 lbl_init() { [ -f "$STUB_LABELS_FILE" ] || : > "$STUB_LABELS_FILE"; }
 case "$*" in
   "auth status") exit 0;;
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api repos/acme/test-app/actions/runs?head_sha="*" --paginate --jq "*)
+    sha=${2#*head_sha=}; sha=${sha%%&*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/runs-$sha.fail" ] && { echo "gh: stub commit runs failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/runs-$sha.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/runs-$sha.raw"; else cat "$STUB_ACTIONS_DIR/runs-$sha.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api repos/acme/test-app/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
+    rest=${2#repos/acme/test-app/actions/runs/}; rid=${rest%%/jobs*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ]; then
+      [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.fail" ] && { echo "gh: stub run jobs failure" >&2; exit 1; }
+      if [ -f "$STUB_ACTIONS_DIR/run-jobs-$rid.raw" ]; then
+        if [ -n "$JQEXPR" ]; then jq -c "$JQEXPR" < "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; else cat "$STUB_ACTIONS_DIR/run-jobs-$rid.raw"; fi
+        exit $?
+      fi
+    fi
+    exit 0;;
+  "api --allow-escape-sequences repos/acme/test-app/actions/jobs/"*"/logs")
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    exit 0;;
+  "api repos/acme/test-app/actions/jobs/"*"/logs")
+    ep=""; for _arg in "$@"; do case "$_arg" in repos/acme/test-app/actions/jobs/*/logs) ep=$_arg;; esac; done
+    rest=${ep#repos/acme/test-app/actions/jobs/}; jid=${rest%/logs}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -f "$STUB_ACTIONS_DIR/job-log-$jid.txt" ]; then cat "$STUB_ACTIONS_DIR/job-log-$jid.txt"; exit 0; fi
+    exit 0;;
+  "api -X POST repos/acme/test-app/actions/runs/"*"/rerun-failed-jobs")
+    rest=${4#repos/acme/test-app/actions/runs/}; rid=${rest%/rerun-failed-jobs}
+    echo "$rid" >> "$STUB_RERUN_LOG"
+    echo '{}'; exit 0;;
+  "api repos/acme/test-app/actions/runs/"*)
+    rid=${2#repos/acme/test-app/actions/runs/}; rid=${rid%%/*}
+    if [ -n "${STUB_ACTIONS_DIR:-}" ] && [ -n "$rid" ]; then
+      if [ -f "$STUB_ACTIONS_DIR/run-detail-$rid.fail" ]; then echo "gh: stub run detail failure" >&2; exit 1; fi
+      if compgen -G "$STUB_ACTIONS_DIR/run-detail-$rid*.json" >/dev/null 2>&1; then
+        n=$(cat "$STUB_ACTIONS_DIR/run-detail-$rid.count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ACTIONS_DIR/run-detail-$rid.count"
+        f="$STUB_ACTIONS_DIR/run-detail-$rid-$n.json"; [ -f "$f" ] || f="$STUB_ACTIONS_DIR/run-detail-$rid.json"
+        if [ -f "$f" ]; then cat "$f"; exit 0; fi
+      fi
+    fi
+    exit 0;;
+  "api repos/acme/test-app/commits/"*"/status")
+    [ -n "${STUB_COMMIT_STATUS_JSON:-}" ] && printf '%s\n' "$STUB_COMMIT_STATUS_JSON"
+    exit 0;;
   "pr list --repo "*)
     [ "${STUB_PRLIST_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
     [ "${STUB_PRLIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
@@ -228,7 +278,7 @@ esac
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments" STUB_FAIL_ONCE_DIR="$T/once"
+export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments" STUB_FAIL_ONCE_DIR="$T/once" STUB_ACTIONS_DIR="$T/actions" STUB_RERUN_LOG="$T/log/rerun"
 mkdir -p "$STUB_FAIL_ONCE_DIR"
 
 git_init_fast "$T/co"

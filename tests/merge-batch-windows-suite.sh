@@ -298,6 +298,148 @@ printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed"
 rc=$(run_mb FACTORY_CI_POLL_SECONDS=3000); wait_for_lines "$STUB_LOG.single" 3
 ok "F2 a failed commit status read does not pass the batch" "[ $rc = 9 ] && [ ! -s '$STUB_LOG.merges' ] && grep -q 'batch checks failed: CI timeout' '$T/out'"
 
+echo "--- DEV-857: one automatic rerun of a failed test group in bin/merge-batch.sh"
+# Pass on rerun: one POST on the batch commit, state on every member, batch pass line, merges once with no single fallback.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+actions_set_runs "$BUILD_TIP" "$(actions_run_obj 800 1 completed failure)"
+actions_detail 800 1 completed failure 1
+actions_detail 800 2 completed success 2
+actions_detail 800 2 completed success
+actions_jobs 800 "$(actions_job_obj 801 test completed failure)"
+actions_log 801 $'2026-01-02T00:00:01.0000000Z FAILED: tests/batch-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  batch flaky test'
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+n=\$(cat "$STUB_CTRL/hook-count" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$STUB_CTRL/hook-count"
+cp "\$0" "$STUB_CTRL/hook-after-checks"
+if [ "\$n" -ge 1 ]; then
+  printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+fi
+EOF
+chmod +x "$STUB_CTRL/hook-after-checks"
+rc=$(run_mb)
+ok "batch pass on rerun merges the group once with one POST and no single fallback" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.single' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 800 '$STUB_LOG.rerun' && refs_cleaned && locks_free"
+ok "batch rerun state is saved on every member and the batch pass is logged once with issues and PRs" "jq -e --arg s '$BUILD_TIP' '.testReruns[\$s].test.result==\"pass\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s].test.result==\"pass\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null && [ \"\$(grep -c 'test_rerun_pass' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: test on b1b1b1b1b1b1: test: suites tests/batch-suite.sh; tests batch flaky test' '$SF/logs/factory.jsonl' && grep -q '\"issues\":\[\"ENG-1\",\"ENG-2\"\]' '$SF/logs/factory.jsonl' && grep -q '\"prs\":\[5,6\]' '$SF/logs/factory.jsonl'"
+
+# Second failure: exit 9, cleanup and fallbacks, one POST, fail saved on every member.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+actions_set_runs "$BUILD_TIP" "$(actions_run_obj 810 1 completed failure)"
+actions_detail 810 1 completed failure 1
+actions_detail 810 2 completed failure 2
+actions_detail 810 2 completed failure
+actions_jobs 810 "$(actions_job_obj 811 test completed failure)"
+actions_log 811 $'2026-01-02T00:00:01.0000000Z FAIL  batch still broken'
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "batch second failure exits 9 with cleanup and single fallbacks, one POST and fail on every member" "[ $rc = 9 ] && grep -q 'batch checks failed: CI failed' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s].test.result==\"fail\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s].test.result==\"fail\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null && refs_cleaned && locks_free"
+
+# Unreadable run: no POST, exit 9 with single fallbacks.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+actions_set_runs "$BUILD_TIP" "$(actions_run_obj 820 1 completed failure)"
+touch "$T/actions/run-detail-820.fail"
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "an unreadable batch rerun run sends no POST and exits 9 with fallbacks" "[ $rc = 9 ] && grep -q 'batch checks failed: CI failed' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 0 ] && refs_cleaned && locks_free"
+
+# Mac side of the batch: a failed preMergeStatus is rerun once and its pass lets the group merge.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+actions_detail 830 1 completed failure 1
+actions_detail 830 2 in_progress none 2
+actions_detail 830 2 completed success 3
+actions_detail 830 2 completed success
+actions_jobs 830 "$(actions_job_obj 831 "macOS suites 1" completed failure)"
+actions_log 831 $'2026-01-02T00:00:01.0000000Z FAIL  batch mac flake'
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+: > "$STUB_CTRL/status-seq-$BUILD_TIP"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-1"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-2"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-3"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP-4"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP-5"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP"
+printf 'https://github.com/acme/test-app/actions/runs/830' > "$STUB_CTRL/status-url-$BUILD_TIP"
+rc=$(run_mb)
+ok "batch Mac rerun pass merges the group once with one POST and no single fallback" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.single' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 830 '$STUB_LOG.rerun' && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl' && refs_cleaned && locks_free"
+
+# The configured preMergeStatus context inside checksRe is routed through the PM rerun path, not the CI job lookup.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS" | .repositories["Test App"].checksRe="^(build|test|tests macOS)$" | .repositories["Test App"].requiredCheckCount=2' "$P" > "$T/p" && mv "$T/p" "$P"
+actions_detail 860 1 completed failure 1
+actions_detail 860 2 in_progress none 2
+actions_detail 860 2 completed success 3
+actions_detail 860 2 completed success
+actions_jobs 860 "$(actions_job_obj 861 "macOS suites 1" completed failure)"
+actions_log 861 $'2026-01-02T00:00:01.0000000Z FAIL  batch mac ctx flake'
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+printf '[{"context":"tests macOS","state":"failure","created_at":"2026-01-01T00:00:00Z"}]' > "$STUB_CTRL/statuses-$BUILD_TIP.json"
+: > "$STUB_CTRL/status-seq-$BUILD_TIP"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-1"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-2"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-3"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP-4"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP-5"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP"
+printf 'https://github.com/acme/test-app/actions/runs/860' > "$STUB_CTRL/status-url-$BUILD_TIP"
+rc=$(run_mb)
+ok "a preMergeStatus context inside checksRe uses the PM rerun path and merges the group once" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.single' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 860 '$STUB_LOG.rerun' && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl' && refs_cleaned && locks_free"
+
+# A lost lock during the rerun exits 6 and merges nothing.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+actions_set_runs "$BUILD_TIP" "$(actions_run_obj 840 1 completed failure)"
+actions_detail 840 1 completed failure 1
+actions_detail 840 2 in_progress none 2
+actions_detail 840 2 in_progress none
+actions_jobs 840 "$(actions_job_obj 841 test completed failure)"
+actions_log 841 $'2026-01-02T00:00:01.0000000Z FAIL  lost lock test'
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+n=\$(cat "$STUB_CTRL/hook-count" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$STUB_CTRL/hook-count"
+cp "\$0" "$STUB_CTRL/hook-after-checks"
+if [ "\$n" -ge 2 ]; then
+  lf="$SF/state/locks/merge-queue-test-app/owner.json"
+  [ -f "\$lf" ] && jq '.owner="other-owner"' "\$lf" > "\$lf.tmp" && mv "\$lf.tmp" "\$lf"
+fi
+EOF
+chmod +x "$STUB_CTRL/hook-after-checks"
+rc=$(run_mb)
+ok "a lost lock during the rerun exits 6 with the lost lock message and merges nothing" "[ $rc = 6 ] && grep -q 'lost a batch lock while waiting for required checks' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ ! -s '$STUB_LOG.single' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && refs_cleaned"
+rm -rf "$SF/state/locks/merge-queue-test-app"
+
+# A failed test check with a sibling job still running counts as active time so the batch also reaches the stop path.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.merge.ciTotalWaitMaxMinutes=43' "$P" > "$T/p" && mv "$T/p" "$P"
+actions_set_runs "$BUILD_TIP" "$(actions_run_obj 850 1 in_progress "")"
+_inprog_job=$(jq -cn '{total_count:1,jobs:[{id:851,name:"test",status:"in_progress",conclusion:null}]}')
+_cancelled_job=$(jq -cn '{total_count:1,jobs:[{id:851,name:"test",status:"completed",conclusion:"cancelled"}]}')
+_i=1; while [ "$_i" -le 42 ]; do printf '%s\n' "$_inprog_job" > "$T/actions/run-jobs-850-$_i.raw"; _i=$((_i+1)); done
+printf '%s\n' "$_cancelled_job" > "$T/actions/run-jobs-850-43.raw"
+actions_detail 850 1 in_progress ""
+actions_detail 850 1 completed cancelled 42
+actions_detail 850 2 completed success 43
+actions_detail 850 2 completed success 44
+actions_log 851 $'2026-01-02T00:00:01.0000000Z FAILED: tests/batch-active-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  batch active clock flake'
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"FAILURE","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+n=\$(cat "$STUB_CTRL/hook-count" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$STUB_CTRL/hook-count"
+cp "\$0" "$STUB_CTRL/hook-after-checks"
+if [ "\$n" -ge 41 ]; then
+  printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+fi
+EOF
+chmod +x "$STUB_CTRL/hook-after-checks"
+rc=$(run_mb FACTORY_CI_POLL_SECONDS=60 STUB_RUN_JOBS_SEQ=1)
+ok "a failed batch test check with a running sibling counts active time and reaches the stop-and-rerun path" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.single' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 850 '$STUB_LOG.rerun' && grep -qx 850 '$STUB_LOG.cancel' && grep -q 'test rerun: active limit reached, stopping run 850' '$SF/logs/factory.jsonl' && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl' && refs_cleaned && locks_free"
+
 echo "--- a signal during the merges reports a partial batch once and keeps the exit code"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"

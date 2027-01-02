@@ -74,6 +74,7 @@ fi
 FORGE_READONLY=1   # this precheck only ever lists pull requests; refuse any forge write by mistake
 . "$SF/bin/forge.sh" || err "cannot load forge.sh"
 . "$SF/bin/checks.sh" || err "cannot load checks.sh"
+. "$SF/bin/test-rerun.sh" || err "cannot load test-rerun.sh"
 NAMES=$(policy_projects) || err "cannot list repositories"
 [ -n "$NAMES" ] || exit 1
 jq -e '[.repositories[]|(.forge//"github")]|index("github")!=null' "$P" >/dev/null 2>&1 && { command -v gh >/dev/null 2>&1 || err "gh not found in PATH ($PATH)"; }
@@ -540,8 +541,20 @@ while IFS= read -r FACTORY_PROJECT; do
       # pull request keeps checking its other blockers instead of waking on CI alone.
       if [ "$PR_NEEDS_HUMAN" != 1 ]; then
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-        wake "pr-ci-fail $NUM $REPO project=$FACTORY_PROJECT"
-        if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
+        # Stay quiet while every failing required check has a testReruns entry for the current head whose run is really
+        # live; a missing or unreadable claim, head or run wakes as today.
+        RERUN_LIVE=0
+        if [ -n "$CS" ]; then
+          RERUN_HEAD=$(cr_view "$REPO" "$NUM" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || RERUN_HEAD=""
+          RERUN_FAIL_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail"{print $2}')
+          if [ -n "$RERUN_HEAD" ] && [ -n "$RERUN_FAIL_NAMES" ]; then
+            test_rerun_precheck_live "$CS" "$REPO" "$RERUN_HEAD" "$RERUN_FAIL_NAMES" && RERUN_LIVE=1
+          fi
+        fi
+        if [ "$RERUN_LIVE" != 1 ]; then
+          wake "pr-ci-fail $NUM $REPO project=$FACTORY_PROJECT"
+          if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
+        fi
       fi
     fi
     THREADS=$(cr_unresolved_threads "$REPO" "$NUM" 2>"$ERRF"); RC=$?

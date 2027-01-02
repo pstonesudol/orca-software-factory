@@ -100,7 +100,13 @@ A status that already passed on the head is reused without requesting another ru
 Before treating a pending status as a run already in flight, bin/merge.sh reads the real state of the run named by the status target url: when that run was cancelled it starts one new run at once by removing and re-adding the label, because the macOS workflow skips its report for a cancelled run and leaves the status pending forever.
 A live, completed or unreadable run state counts as still running, so no second run ever starts beside a live one.
 A missing status removes and re-adds preMergeStatusLabel (default ci: macos) once to start the run, waiting up to preMergeStatusWaitMinutes (default 180 minutes, covering a one-hour macOS queue plus the 50 minute shard step limit and 55 minute job limit) with a 5 minute start grace period.
-A failed or errored status ends as needs human (exit 2) at once without waiting for the required checks, and a failed Linux check ends the wait at once without another status poll.
+A failed or errored status ends as needs human (exit 2) at once without waiting for the required checks, unless the one automatic test rerun below covers it, and a failed Linux check ends the wait at once without another status poll, unless the same rerun covers it.
+When a required Mac or Linux test group fails or times out on a commit, the factory reruns the failed jobs of that workflow run once on the same commit and continues only if the full result is a pass.
+Only test groups qualify: the required checks whose names are test checks (a whole word test, tests, suite or suites, never lint, PR title or PR description) and the configured preMergeStatus context.
+A check that failed first and passed on the second try is logged once with the check, job and the suite and test names read from the job log, or with a line saying the names were not readable.
+The overall wait limits do not grow and the rerun gets no extra time; the 40 minute active Linux limit stops a live test-only run once per commit and reruns its failed jobs inside the existing total wait.
+A second failure, an unreadable result, a moved commit, a cancelled by someone else job or a failing lint, title or description check follows today's path unchanged.
+A rerun does not count a repair round and keeps the owner's approval.
 The failure message names the side that failed: the Linux side keeps the CI not green after update-branch prefix and the macOS side keeps the preMergeStatus context prefix.
 A merge needs both sides passed on the exact head being merged; a failed, missing or timed out result on either side never merges.
 After both sides finish, bin/merge.sh reads the configured commit status again on the exact commit being merged and requires a pass, so an early pass remembered while the Linux checks were still running cannot hide a later failed, pending, missing or unreadable status on that commit.

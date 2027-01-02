@@ -69,3 +69,9 @@ The default is `1h` for every role, and the example policy ships `1h` for all se
 Set a role back to `1h` or remove it to switch it back, and there is no per-repository override.
 Nothing uses this setting yet because `orca orchestration worker-start` has no per-worker environment option and a computer-wide setting is not allowed, so every worker and bot stays on the one-hour cache.
 Live checks and the cost comparison come in a later change.
+
+## Tests passed on the second try
+
+The weekly report printed by `bin/worker-report.sh` lists every test group that passed on its one automatic rerun, in both the text output and `test_reruns` in the JSON output.
+Each line names the check, commit, job and the suite and test names read from the job log, or says the names were not readable.
+A batch pass lists the issues and pull requests of its group.

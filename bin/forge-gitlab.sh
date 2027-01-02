@@ -696,6 +696,31 @@ forge_gitlab_cancel_run() { # REPO RUN_ID -> unsupported
   return "$FG_UNSUPPORTED"
 }
 
+forge_gitlab_commit_runs() { # REPO SHA -> unsupported
+  echo "forge-gitlab: reading workflow runs for a commit is not supported on GitLab (cr_commit_runs)" >&2
+  return "$FG_UNSUPPORTED"
+}
+
+forge_gitlab_run_detail() { # REPO RUN_ID -> unsupported
+  echo "forge-gitlab: reading a workflow run is not supported on GitLab (cr_run_detail)" >&2
+  return "$FG_UNSUPPORTED"
+}
+
+forge_gitlab_run_jobs() { # REPO RUN_ID -> unsupported
+  echo "forge-gitlab: reading workflow run jobs is not supported on GitLab (cr_run_jobs)" >&2
+  return "$FG_UNSUPPORTED"
+}
+
+forge_gitlab_job_log() { # REPO JOB_ID -> unsupported
+  echo "forge-gitlab: reading a job log is not supported on GitLab (cr_job_log)" >&2
+  return "$FG_UNSUPPORTED"
+}
+
+forge_gitlab_rerun_failed() { # REPO RUN_ID -> unsupported
+  echo "forge-gitlab: rerunning failed jobs is not supported on GitLab (cr_rerun_failed)" >&2
+  return "$FG_UNSUPPORTED"
+}
+
 forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   _gl_split "$1"
   local raw rc out

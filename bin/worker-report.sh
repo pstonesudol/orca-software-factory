@@ -70,6 +70,21 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   def ts_ok: ((type == "string") and test(TS)) and ((try (fromdateiso8601 | todateiso8601) catch null) != null);
   def day_of: try (fromdateiso8601 | strftime("%Y-%m-%d")) catch null;
   def proj_name: if (type == "string") and length > 0 then . else null end;
+  def tr_ok:
+    (type == "object") and ((.event // "") == "test_rerun_pass")
+    and ((.check | type) == "string" and (.check | length) > 0)
+    and ((.commit | type) == "string" and (.commit | length) > 0)
+    and (((.jobs // []) | type) == "array")
+    and (((.prs // []) | type) == "array")
+    and (((.issues // []) | type) == "array");
+  def tr_jobs($js):
+    if (($js | type) != "array") or (($js | length) == 0) then []
+    else [ $js[] | select(type == "object") | {
+      name: (if (.name | type) == "string" then .name else "" end),
+      suites: (if ((.suites // []) | type) == "array" then [(.suites // [])[] | tostring] else [] end),
+      tests: (if ((.tests // []) | type) == "array" then [(.tests // [])[] | tostring] else [] end),
+      readable: (.readable == true)
+    } ] end;
   def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
   def repo_slug($v):
     ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
@@ -86,6 +101,16 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
   | ($valid_objs | map(select(.time >= $cutoff))) as $all
   | ($all | map(select(.event == "worker_start" and .issue != null))) as $w
   | ($all | map(select(.event == "merged" and .issue != null))) as $m
+  | ($all | map(select(tr_ok)) | map({
+      time: .time,
+      project: (.project | proj_name),
+      issues: (if (((.issues // []) | length) > 0) then (.issues | map(tostring))
+               elif .issue != null then [.issue | tostring] else [] end),
+      prs: ((.prs // []) | map(if type == "number" or type == "string" then . else tostring end)),
+      check: .check,
+      commit: .commit,
+      jobs: tr_jobs(.jobs)
+    })) as $tr_passes
   | ($m | map(.issue) | unique) as $merged
   | ($w | map(select(.cost != null))) as $c
   | ($all | map(select(.event == "fix_round"))) as $fr_raw
@@ -138,6 +163,7 @@ DATA=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -Rn --arg cutoff "$CUTOF
      unmerged_workers:(($w | length) - $mw),
      by_stage:($w | group_by(.stage) | map({stage:.[0].stage, workers:length})),
      fix_rounds:{total:($fr | length), by_cause:$by_cause, not_recorded:$not_recorded},
+     test_reruns:{total:($tr_passes | length), passes:$tr_passes},
      cost:{reported_lines:($c | length), total:(if ($c | length) == 0 then null else ($c | map(.cost) | add) end)},
      usage:($usagefile[0] // null),
      log_first_time:$log_first,
@@ -171,6 +197,19 @@ echo "$DATA" | jq -r --arg usage_status "$USAGE_STATUS" '
     elif $c.usd == null then "unpriced (\($c.unpriced_tokens) tokens)"
     elif $c.unpriced_tokens > 0 then ((($c.usd) | money) + " plus \($c.unpriced_tokens) unpriced tokens")
     else ($c.usd | money) end;
+  def tr_jobs_text($js):
+    if (($js | type) != "array") or (($js | length) == 0) then "suite and test names were not readable"
+    else
+      ([ $js[] | select(type == "object") |
+        (if ((.name // "") | length) > 0 then .name else "job" end) as $n
+        | if (.readable == true) and ((((.suites // []) | length) > 0) or (((.tests // []) | length) > 0)) then
+            $n + ": " + ([
+              (if (((.suites // []) | length) > 0) then "suites " + ((.suites // []) | join(", ")) else empty end),
+              (if (((.tests // []) | length) > 0) then "tests " + ((.tests // []) | join(", ")) else empty end)
+            ] | map(select(length > 0)) | join("; "))
+          else $n + ": suite and test names were not readable" end
+      ] | join("; "))
+    end;
   def per_pr_cost($c; $n):
     {usd:(if $c.usd == null then null else ($c.usd / $n) end),
      unpriced_tokens:($c.unpriced_tokens / $n)};
@@ -261,6 +300,8 @@ echo "$DATA" | jq -r --arg usage_status "$USAGE_STATUS" '
   "  restart: \(.fix_rounds.by_cause.restart)",
   "  unknown: \(.fix_rounds.by_cause.unknown)",
   (if .fix_rounds.not_recorded > 0 then "  not recorded: \(.fix_rounds.not_recorded)" else empty end),
+  "tests passed on the second try: \(.test_reruns.total)",
+  (.test_reruns.passes[] | "  \(.time) \(if (.issues | length) > 0 then (.issues | join(",")) else "-" end)\(if (.prs | length) > 0 then " PR " + (.prs | join(",")) else "" end) \(.check) on \(.commit[0:12]): \(tr_jobs_text(.jobs))"),
   (if .cost.total == null then "cost: not reported" else "cost: \(.cost.total) over \(.cost.reported_lines) lines" end),
   (if $usage_status == "failed" then "tokens: not reported (usage.sh failed)"
    elif $usage_status == "skipped" then empty

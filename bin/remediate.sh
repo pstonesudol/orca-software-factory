@@ -65,6 +65,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
+. "$(dirname "$0")/test-rerun.sh" || exit 2
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 # Remove the temporary files approval-diff.sh writes for every exit path. remediate.sh registers no other EXIT trap.
 cleanup_tmp() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; }
@@ -1244,6 +1245,144 @@ while [ "$i" -lt "$COUNT" ]; do
       STALE_CLASH_REVIEW=1
     else
       HAS_NON_CLASH=1
+    fi
+  fi
+  # One automatic rerun of failed Mac or Linux test groups per commit: at stage fix with no live worker, when the
+  # failing required checks are the only blocker, ask the helper whether to request it, wait for it or skip while it
+  # is in flight. A rerun never counts a round or starts a worker; a stale in-flight entry follows today's path.
+  if [ "$STAGE" = fix ] && [ -n "$CUR_HEAD" ]; then
+    # shellcheck disable=SC2034 # read by bin/test-rerun.sh
+    TR_PRS_JSON="[$PR]"
+    # shellcheck disable=SC2034 # read by bin/test-rerun.sh
+    TR_PR=$PR
+    TR_POLL=""
+    if [ "$DRY" != 1 ]; then TR_POLL=$(test_rerun_poll "$K" "$REPO_GH" "$CUR_HEAD" 2>/dev/null) || TR_POLL=""; fi
+    # A poll can save a pass for a run whose old failure row was read before it. Re-read the required checks and treat
+    # that check as pending until its fresh row catches up, so the stale failure snapshot cannot start a repair round.
+    if [ -n "$TR_POLL" ] && printf '%s\n' "$TR_POLL" | grep -q $'^passed\t'; then
+      TR_OLD_FAILED="$CHECKS_FAILED_NAMES"
+      CHECKS_FAILED_NAMES=""
+      CHECKS_OTHER_NAMES=""
+      CHECKS_RUNNING_COUNT=0
+      CHECKS_READ_FAILED=0
+      if [ -z "$CHECKS_RE" ] || [[ ! "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+        CHECKS_READ_FAILED=1
+      else
+        CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
+        if [ "$CHECKS_RC" -eq 3 ]; then
+          CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
+        elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+          CHECKS_READ_FAILED=1
+        else
+          CHECKS_LINES=$(printf '%s' "$CHECKS_RAW" | checks_by_name) || CHECKS_READ_FAILED=1
+          if [ "$CHECKS_READ_FAILED" = 0 ]; then
+            CHECKS_LINES=$(apply_test_rerun_poll "$CHECKS_LINES" "$TR_POLL")
+            CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+          fi
+          if [ "$CHECKS_READ_FAILED" = 0 ]; then
+            CHECKS_OTHER_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="other"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+          fi
+          if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && [ -z "$CHECKS_OTHER_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
+            CHECKS_RUNNING_COUNT=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="pending" || $1=="queued"' | wc -l | tr -d ' ')
+            if [ "$CHECKS_RUNNING_COUNT" = 0 ]; then
+              CHECKS_SEEN=$(printf '%s\n' "$CHECKS_LINES" | grep -c . || true)
+              CHECKS_RUNNING_COUNT=$(( REQUIRED_COUNT > CHECKS_SEEN ? REQUIRED_COUNT - CHECKS_SEEN : 1 ))
+            fi
+          fi
+        fi
+      fi
+      if [ "$CHECKS_READ_FAILED" = 1 ]; then
+        echo "skip $K PR $PR: could not read the required checks"
+        log "$K" remediate "could not read the required checks of PR $PR, skipping"
+        unlock_claim; continue
+      fi
+      if [ -n "$TR_OLD_FAILED" ]; then
+        TR_NEW_BLOCKERS=()
+        for TR_BLOCKER in "${BLOCKERS[@]}"; do
+          [ "$TR_BLOCKER" = "failing required checks: $TR_OLD_FAILED" ] || TR_NEW_BLOCKERS+=("$TR_BLOCKER")
+        done
+        BLOCKERS=("${TR_NEW_BLOCKERS[@]}")
+      fi
+      if [ -n "$CHECKS_FAILED_NAMES" ]; then
+        BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
+      fi
+      HAS_NON_REVIEW=0
+      if [ "${REVIEW_THREADS:-0}" -gt 0 ] || [ "$HAS_CLASH" = 1 ] || [ "${CR_UNHANDLED:-0}" = 1 ] \
+        || [ "${STALE_INVOLVED:-0}" = 1 ] || [ "$CHECKS_READ_FAILED" = 1 ] || [ -n "$CHECKS_FAILED_NAMES" ]; then
+        HAS_NON_REVIEW=1
+      fi
+    fi
+    if [ -n "$CHECKS_FAILED_NAMES" ] && [ "${#BLOCKERS[@]}" -eq 1 ] && [ "${BLOCKERS[0]}" = "failing required checks: $CHECKS_FAILED_NAMES" ]; then
+      # Read the failing names straight from the tab separated check lines, never by splitting the comma joined
+      # display string: a check name may itself hold a comma, as GitHub's matrix job names do.
+      TR_FAIL_NAMES=$(printf '%s\n' "${CHECKS_LINES:-}" | awk -F'\t' '$1=="fail"{print $2}' 2>/dev/null) || TR_FAIL_NAMES=""
+      TR_ELIGIBLE=0
+      if [ -n "$TR_FAIL_NAMES" ] && [ "${FORGE:-github}" = github ]; then
+        TR_ELIGIBLE=1
+        while IFS= read -r TR_CHK; do
+          [ -n "$TR_CHK" ] || continue
+          is_test_check "$TR_CHK" || { TR_ELIGIBLE=0; break; }
+        done <<< "$TR_FAIL_NAMES"
+      fi
+      if [ "$TR_ELIGIBLE" = 1 ]; then
+        TR_ACTIVE=$(test_rerun_active_names "$K" "$CUR_HEAD" "$TR_FAIL_NAMES" "$(ci_total_wait_minutes)" 2>/dev/null) || TR_ACTIVE=""
+        if [ -n "$TR_ACTIVE" ]; then
+          TR_NAMES=$(printf '%s\n' "$TR_ACTIVE" | tr '\n' ',' | sed 's/,$//')
+          echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+          [ "$DRY" = 1 ] || log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
+          unlock_claim; continue
+        fi
+        # The configured preMergeStatus context is a commit status, not a workflow job name. Offer it through the pm
+        # path when it fails, and offer the other failing test checks through the Linux path, even when both fail
+        # together and checksRe includes the context.
+        TR_CTX=$(pre_merge_status 2>/dev/null) || TR_CTX=""
+        TR_CI_NAMES=""
+        TR_PM_NAMES=""
+        while IFS= read -r TR_CHK; do
+          [ -n "$TR_CHK" ] || continue
+          if [ -n "$TR_CTX" ] && [ "$TR_CHK" = "$TR_CTX" ]; then
+            TR_PM_NAMES="$TR_CHK"
+          else
+            TR_CI_NAMES="${TR_CI_NAMES}${TR_CI_NAMES:+
+}$TR_CHK"
+          fi
+        done <<< "$TR_FAIL_NAMES"
+        TR_OFFER_ANY=0
+        if [ -n "$TR_CI_NAMES" ]; then
+          TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$TR_CI_NAMES" 2>/dev/null) || TR_PRESENT=""
+          if [ -z "$TR_PRESENT" ]; then
+            if [ "$DRY" = 1 ]; then TR_DRY=1; export TR_DRY; fi
+            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" ci "$TR_CI_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
+            if [ "$DRY" = 1 ]; then TR_DRY=0; export TR_DRY; fi
+            case "$TR_OFFER" in
+              requested) TR_OFFER_ANY=1;;
+              wait) [ "$DRY" = 1 ] || TR_OFFER_ANY=1;;
+            esac
+          fi
+        fi
+        if [ -n "$TR_PM_NAMES" ]; then
+          TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$TR_PM_NAMES" 2>/dev/null) || TR_PRESENT=""
+          if [ -z "$TR_PRESENT" ]; then
+            if [ "$DRY" = 1 ]; then TR_DRY=1; export TR_DRY; fi
+            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" pm "" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
+            if [ "$DRY" = 1 ]; then TR_DRY=0; export TR_DRY; fi
+            case "$TR_OFFER" in
+              requested) TR_OFFER_ANY=1;;
+              wait) [ "$DRY" = 1 ] || TR_OFFER_ANY=1;;
+            esac
+          fi
+        fi
+        if [ "$TR_OFFER_ANY" = 1 ]; then
+          if [ "$DRY" = 1 ]; then
+            echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
+          else
+            TR_NAMES=$(printf '%s\n' "$TR_FAIL_NAMES" | tr '\n' ',' | sed 's/,$//')
+            echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+            log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
+          fi
+          unlock_claim; continue
+        fi
+      fi
     fi
   fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
