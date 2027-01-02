@@ -1174,6 +1174,14 @@ prep_bot_wait ENG-92 11 '' abcdef1234567890abcdef1234567890abcdef12
 printf '{"ok":true,"result":{"chats":[{"id":"c92other","closed":false,"title":"Code review for ENG-92 PR 12 head 9999999","lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}\n' > "$T/chats92other"
 REVIEW_CHATS_JSON="$T/chats92other" "$SFT/bin/review-stage.sh" check ENG-92 > "$T/log/r92b" 2>&1; rc=$?
 ok "DEV-864 title lookup: another head does not match and falls back" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r92b' && [ \"\$(field ENG-92 reviewRoute)\" = worker-fallback ]"
+prep_bot_wait ENG-92 11 '' abcdef1234567890abcdef1234567890abcdef12
+printf '{"ok":true,"result":{"chats":[{"id":"c92follow","closed":false,"title":"Code review for ENG-92 PR 12 head abcdef1: file checklist incomplete","lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}\n' > "$T/chats92follow"
+REVIEW_CHATS_JSON="$T/chats92follow" "$SFT/bin/review-stage.sh" check ENG-92 > "$T/log/r92c" 2>&1; rc=$?
+ok "DEV-864 title lookup: finds a working checklist follow-up chat when botChatId is missing" "[ $rc = 0 ] && ! grep -q 'FALLBACK' '$T/log/r92c' && grep -q 'still working after 11 minutes' '$T/log/r92c' && [ \"\$(field ENG-92 reviewRoute)\" = bot ]"
+prep_bot_wait ENG-92 11 '' abcdef1234567890abcdef1234567890abcdef12
+printf '{"ok":true,"result":{"chats":[{"id":"c92followother","closed":false,"title":"Code review for ENG-92 PR 12 head 9999999: file checklist incomplete","lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}\n' > "$T/chats92followother"
+REVIEW_CHATS_JSON="$T/chats92followother" "$SFT/bin/review-stage.sh" check ENG-92 > "$T/log/r92d" 2>&1; rc=$?
+ok "DEV-864 title lookup: a checklist follow-up chat for another head does not match and falls back" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r92d' && [ \"\$(field ENG-92 reviewRoute)\" = worker-fallback ]"
 
 # No Orca bot chats call inside the reply window.
 prep_bot_wait ENG-93 5 chat-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

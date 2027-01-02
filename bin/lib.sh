@@ -567,7 +567,8 @@ bot_wait_state() { # KEY FILE
        else
          ([$chats[] | select(type == "object" and .closed != true
               and ((.title // "") | contains("Code review for " + $key + " PR "))
-              and ((.title // "") | endswith(" head " + $head7)))]
+              and (((.title // "") | endswith(" head " + $head7))
+                   or ((.title // "") | endswith(" head " + $head7 + ": file checklist incomplete"))))]
           | sort_by(.lastActivityAt) | if length > 0 then last else null end)
        end) as $chat
     | if $chat == null then "none"
