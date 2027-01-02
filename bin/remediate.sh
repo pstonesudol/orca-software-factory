@@ -1296,10 +1296,12 @@ while [ "$i" -lt "$COUNT" ]; do
         log "$K" remediate "could not read the required checks of PR $PR, skipping"
         unlock_claim; continue
       fi
-      if [ -n "$TR_OLD_FAILED" ] && [ "${#BLOCKERS[@]}" -gt 0 ] && [ "${BLOCKERS[${#BLOCKERS[@]}-1]}" = "failing required checks: $TR_OLD_FAILED" ]; then
-        TR_BLEN=${#BLOCKERS[@]}
-        unset "BLOCKERS[$((TR_BLEN - 1))]"
-        BLOCKERS=("${BLOCKERS[@]}")
+      if [ -n "$TR_OLD_FAILED" ]; then
+        TR_NEW_BLOCKERS=()
+        for TR_BLOCKER in "${BLOCKERS[@]}"; do
+          [ "$TR_BLOCKER" = "failing required checks: $TR_OLD_FAILED" ] || TR_NEW_BLOCKERS+=("$TR_BLOCKER")
+        done
+        BLOCKERS=("${TR_NEW_BLOCKERS[@]}")
       fi
       if [ -n "$CHECKS_FAILED_NAMES" ]; then
         BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
