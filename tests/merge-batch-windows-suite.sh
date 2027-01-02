@@ -366,6 +366,29 @@ printf 'https://github.com/acme/test-app/actions/runs/830' > "$STUB_CTRL/status-
 rc=$(run_mb)
 ok "batch Mac rerun pass merges the group once with one POST and no single fallback" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.single' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 830 '$STUB_LOG.rerun' && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl' && refs_cleaned && locks_free"
 
+# The configured preMergeStatus context inside checksRe is routed through the PM rerun path, not the CI job lookup.
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS" | .repositories["Test App"].checksRe="^(build|test|tests macOS)$" | .repositories["Test App"].requiredCheckCount=2' "$P" > "$T/p" && mv "$T/p" "$P"
+actions_detail 860 1 completed failure 1
+actions_detail 860 2 in_progress none 2
+actions_detail 860 2 completed success 3
+actions_detail 860 2 completed success
+actions_jobs 860 "$(actions_job_obj 861 "macOS suites 1" completed failure)"
+actions_log 861 $'2026-01-02T00:00:01.0000000Z FAIL  batch mac ctx flake'
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+printf '[{"context":"tests macOS","state":"failure","created_at":"2026-01-01T00:00:00Z"}]' > "$STUB_CTRL/statuses-$BUILD_TIP.json"
+: > "$STUB_CTRL/status-seq-$BUILD_TIP"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-1"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-2"
+printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP-3"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP-4"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP-5"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP"
+printf 'https://github.com/acme/test-app/actions/runs/860' > "$STUB_CTRL/status-url-$BUILD_TIP"
+rc=$(run_mb)
+ok "a preMergeStatus context inside checksRe uses the PM rerun path and merges the group once" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.single' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 860 '$STUB_LOG.rerun' && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && jq -e --arg s '$BUILD_TIP' '.testReruns[\$s][\"tests macOS\"].result==\"pass\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null && grep -q 'test_rerun_pass' '$SF/logs/factory.jsonl' && refs_cleaned && locks_free"
+
 # A lost lock during the rerun exits 6 and merges nothing.
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"

@@ -302,4 +302,38 @@ jq '.attempts=1 | .testReruns={abc123:{"tests macOS":{runId:660,attempt:1,phase:
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_MACOS_STATUS=success STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/660' run)
 ok "a Mac rerun pass that happened before this merge run is logged once without a new POST and the merge proceeds" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 0 ] && [ \"\$(grep -c 'test_rerun_pass' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: tests macOS on abc123: macOS suites 1: suites tests/mac-suite.sh; tests mac late pass test' '$SF/logs/factory.jsonl' && grep '\"event\":\"test_rerun_pass\"' '$SF/logs/factory.jsonl' | grep -q '\"prs\":\\[5\\]' && jq -e '.testReruns.abc123[\"tests macOS\"].result==\"pass\" and .attempts==1 and .reviewApproved==true' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 
+# F7: lint already failed beside a failed macOS status on the updated head: no Mac rerun is requested.
+set_repo_pol '.enabled=true | .merge.allowBotMerge=true | .merge.mode="auto" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes) | .repositories["Test App"].checksRe="^(lint|test)$" | .repositories["Test App"].requiredCheckCount=2'
+actions_reset
+actions_detail 700 1 completed failure 1 def456
+actions_detail 700 2 in_progress none 2 def456
+actions_detail 700 2 completed success 3 def456
+actions_detail 700 2 completed success def456
+actions_jobs 700 "$(actions_job_obj 701 "macOS suites 1" completed failure)"
+actions_log 701 $'2026-01-02T00:00:01.0000000Z FAIL  mac flake beside lint'
+checks_seq 1 '[{"name":"lint","state":"pass"},{"name":"test","state":"pass"}]'
+checks_seq 2 '[{"name":"lint","state":"fail"},{"name":"test","state":"pass"}]'
+checks_last '[{"name":"lint","state":"fail"},{"name":"test","state":"pass"}]'
+fresh_claim
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=behind STUB_UPDATE_HEAD=def456 STUB_MACOS_STATUS=failure STUB_MACOS_STATUS_SHA=def456 STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/700' run)
+ok "F7: a failed lint check beside the failed macOS status sends no Mac rerun POST and exits 2" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS failed on def456' '$T/out' && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 0 ] && [ ! -e '$STUB_LOG.merge' ] && jq -e '.testReruns == null' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null"
+
+# The configured preMergeStatus context included in checksRe does not fail the CI side before the PM rerun runs.
+set_repo_pol '.enabled=true | .merge.allowBotMerge=true | .merge.mode="auto" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes) | .repositories["Test App"].checksRe="^(build|tests macOS)$" | .repositories["Test App"].requiredCheckCount=2'
+actions_reset
+actions_detail 700 1 completed failure 1 def456
+actions_detail 700 2 in_progress none 2 def456
+actions_detail 700 2 completed success 3 def456
+actions_detail 700 2 completed success def456
+actions_jobs 700 "$(actions_job_obj 701 "macOS suites 1" completed failure)"
+actions_log 701 $'2026-01-02T00:00:01.0000000Z FAILED: tests/mac-suite.sh (exit 1)\n2026-01-02T00:00:02.0000000Z FAIL  mac ctx flake'
+checks_seq 1 '[{"name":"build","state":"pass"},{"name":"tests macOS","state":"pass"}]'
+checks_seq 2 '[{"name":"build","state":"pass"},{"name":"tests macOS","state":"fail"}]'
+checks_seq 3 '[{"name":"build","state":"pass"},{"name":"tests macOS","state":"fail"}]'
+checks_last '[{"name":"build","state":"pass"},{"name":"tests macOS","state":"pass"}]'
+fresh_claim
+rm -f "$T/macos-count"
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGE_STATE_PR=behind STUB_UPDATE_HEAD=def456 STUB_MACOS_STATUS=failure STUB_MACOS_STATUS_SHA=def456 STUB_MACOS_SUCCESS_AFTER_READS=4 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/700' run)
+ok "a preMergeStatus context inside checksRe waits on the PM rerun and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && [ \"\$(grep -c . '$STUB_LOG.rerun')\" = 1 ] && grep -qx 700 '$STUB_LOG.rerun' && [ \"\$(grep -c 'test_rerun_pass' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'test rerun passed: tests macOS on def456' '$SF/logs/factory.jsonl'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

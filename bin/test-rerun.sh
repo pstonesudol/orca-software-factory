@@ -391,6 +391,15 @@ _tr_find_run_for_check() { # RUNS_JSON REPO CHECK
 # _tr_name_lines NAMES: prints one name per line.
 _tr_name_lines() { printf '%s\n' "$1" | sed '/^[[:space:]]*$/d'; }
 
+# _tr_mask_premerge_ctx LINES CTX: marks the configured preMergeStatus context line as pass in the CI check lines.
+# The gated wait tracks that context on the PM side separately, so its own state must not trigger a CI rerun offer
+# or a CI failure. The name is compared exactly.
+_tr_mask_premerge_ctx() { # LINES CTX
+  local lines=$1 ctx=$2
+  [ -n "$ctx" ] || { printf '%s\n' "$lines"; return 0; }
+  printf '%s\n' "$lines" | awk -F'\t' -v c="$ctx" 'BEGIN{OFS="\t"} $2==c{$1="pass"} {print}'
+}
+
 # apply_test_rerun_poll LINES POLL: adjust per-name check lines for the rerun entries reported by test_rerun_poll.
 # In-flight or unreadable entries and a pass whose check row has not caught up yet (stale fail or vanished row)
 # count as pending, so that side can never be accepted as passed until the fresh row does. Names are compared exactly.
@@ -768,10 +777,23 @@ test_rerun_stop_check() { # KEYS REPO SHA SIDE CHECKS_LINES [CTX]
   printf 'stopping\t%s\t%s\n' "$common" "$(printf '%s' "$unfinished" | tr '\n' ',' | sed 's/,$//')"
 }
 
-# test_rerun_resume KEY REPO SHA CTX PR: used by request_pre_merge_status when the status failed. Prints 0 and returns 0
-# when a rerun is already tracked unfinished or can still be requested on this head; returns 1 otherwise.
+# _tr_failing_required_names REPO PR: prints the currently failing required check names, or returns 1 when the checks
+# cannot be read.
+_tr_failing_required_names() { # REPO PR
+  local repo=$1 pr=$2 raw lines
+  raw=$(retry cr_checks "$repo" "$pr" 2>/dev/null) || return 1
+  printf '%s' "$raw" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+  lines=$(printf '%s' "$raw" | checks_by_name 2>/dev/null) || return 1
+  printf '%s\n' "$lines" | awk -F'\t' '$1=="fail"{print $2}'
+  return 0
+}
+
+# test_rerun_resume KEY REPO SHA CTX PR: used by request_pre_merge_status when the status failed. Returns 0 when a
+# rerun is already tracked unfinished or can still be requested on this head; returns 1 otherwise. Before any request
+# it reads the failing required checks, so a failing lint, title, description or unidentified check beside the failed
+# status means today's path and no rerun.
 test_rerun_resume() { # KEY REPO SHA CTX PR
-  local key=$1 repo=$2 sha=$3 ctx=$4 pr=$5 entry
+  local key=$1 repo=$2 sha=$3 ctx=$4 pr=$5 entry failing name
   [ "${FORGE:-github}" = github ] || return 1
   entry=$(_tr_get_entry "$key" "$sha" "$ctx" 2>/dev/null) || entry=""
   if [ -n "$entry" ]; then
@@ -781,6 +803,11 @@ test_rerun_resume() { # KEY REPO SHA CTX PR
       *) return 1;;
     esac
   fi
+  failing=$(_tr_failing_required_names "$repo" "$pr") || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    is_test_check "$name" || return 1
+  done <<< "$failing"
   TR_PR=$pr
   TR_PRS_JSON="[$pr]"
   case "$(test_rerun_offer "$key" "$repo" "$sha" pm "$ctx" "$pr" "$ctx")" in

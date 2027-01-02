@@ -908,6 +908,7 @@ wait_batch_gates() {
         last_read_ok=1
         s=$(printf '%s' "$out" | checks_by_name)
         if [ -n "$tr_poll" ]; then s=$(apply_test_rerun_poll "$s" "$tr_poll"); fi
+        if [ "$gated" = 1 ] && [ -n "$ctx" ]; then s=$(_tr_mask_premerge_ctx "$s" "$ctx"); fi
         if [ -n "$tr_poll" ] && printf '%s\n' "$tr_poll" | grep -q $'^readerr\t'; then
           lasterr="could not read the test rerun run"
         fi
