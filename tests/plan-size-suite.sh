@@ -49,7 +49,7 @@ case "$1 $2" in
     ' "$T/ticket-$k.json"
     exit 0;;
   "linear list-issues")
-    label=""; team=""; project=""; assignee=""
+    label=""; team=""; project=""; assignee=""; state=""
     shift 2
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -57,13 +57,21 @@ case "$1 $2" in
         --team) team=$2; shift;;
         --project) project=$2; shift;;
         --assignee) assignee=$2; shift;;
+        --state) state=$2; shift;;
       esac
       shift
     done
     files=()
     for f in "$T"/ticket-*.json; do [ -f "$f" ] && files+=("$f"); done
     if [ "${#files[@]}" -eq 0 ]; then echo '{"result":{"issues":[]}}'; exit 0; fi
-    jq -s --arg l "$label" --arg a "$assignee" '{result:{issues:[.[] | select((.labels|index($l))!=null) | select(($a=="") or ($a=="me" and (.assignee // "")=="me")) | {identifier:.identifier, state:{name:.state}, labels:(.labels|map({name:.}))}]}}' "${files[@]}"
+    jq -s --arg l "$label" --arg a "$assignee" --arg st "$state" '{result:{issues:[.[]
+      | select($l=="" or ((.labels // [])|index($l))!=null)
+      | select($st=="" or (.state // "")==$st)
+      | select(($a=="")
+          or ($a=="me" and (.assignee // "")=="me")
+          or ($a=="null" and ((.assignee // null)==null or (.assignee // "")==""))
+          or ($a!="me" and $a!="null" and (.assignee // "")==$a))
+      | {identifier:.identifier, title:(.title // ""), priority:(.priority // 0), createdAt:(.createdAt // ""), state:{name:.state}, labels:((.labels // [])|map({name:.})), assignee:(.assignee // null)}]}}' "${files[@]}"
     exit 0;;
   "linear comment")
     if [ "$3" = add ]; then
@@ -104,7 +112,7 @@ case "$1 $2" in
     fi
     exit 1;;
   "linear create")
-    title=""; bodyfile=""; labels=" "; state=""; parent=""
+    title=""; bodyfile=""; labels=" "; state=""; parent=""; assignee=""
     shift 2
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -113,7 +121,8 @@ case "$1 $2" in
         --label) labels="$labels$2 "; shift;;
         --state) state=$2; shift;;
         --parent) parent=$2; shift;;
-        --team|--project|--assignee) shift;;
+        --assignee) assignee=$2; shift;;
+        --team|--project) shift;;
         --json) ;;
       esac
       shift
@@ -122,7 +131,7 @@ case "$1 $2" in
     echo $((n + 1)) > "$T/next-child"
     ck="ENG-$n"
     body=$(cat "$bodyfile" 2>/dev/null || true)
-    printf '%s\n' "$labels" | tr ' ' '\n' | jq -R 'select(length>0)' | jq -sc --arg k "$ck" --arg title "$title" --arg body "$body" --arg state "$state" '{identifier:$k,title:$title,description:$body,state:$state,labels:.,comments:[],nextId:1}' > "$T/ticket-$ck.json"
+    printf '%s\n' "$labels" | tr ' ' '\n' | jq -R 'select(length>0)' | jq -sc --arg k "$ck" --arg title "$title" --arg body "$body" --arg state "$state" --arg assignee "$assignee" '{identifier:$k,title:$title,description:$body,state:$state,labels:.,assignee:(if $assignee=="" then null else $assignee end),comments:[],nextId:1}' > "$T/ticket-$ck.json"
     printf '{"result":{"issue":{"identifier":"%s"}}}\n' "$ck"
     exit 0;;
   "orchestration worker-start")
@@ -221,6 +230,80 @@ ok "an unassigned handover assigns the ticket to the owner and completes" "[ $rc
 jq '.labels += ["approve-split"]' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
 "$SF/bin/idea-list.sh" > "$T/list-unassigned"
 ok "after the handover idea-list prints SPLIT for the approved ticket" "grep -qx 'SPLIT ENG-1' '$T/list-unassigned'"
+reset_policy
+
+eligible_lists() { # KEY
+  local out
+  out=$("$SF/bin/eligible.sh" 2>"$T/eligible.err") || return 2
+  printf '%s\n' "$out" | grep -qxF "$(printf 'Test App\t%s' "$1")"
+}
+eligible_lists_not() { # KEY
+  local out
+  out=$("$SF/bin/eligible.sh" 2>"$T/eligible.err") || return 2
+  ! printf '%s\n' "$out" | grep -qxF "$(printf 'Test App\t%s' "$1")"
+}
+owner_keep_steps() { # KEY
+  jq '.description = (.description + "\nKeep as one change: The parts cannot merge safely alone.") | .labels = ((.labels | map(select(. != "spec-ready"))) + ["agent-ready"])' "$T/ticket-$1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-$1.json"
+}
+
+echo "--- keep-as-one round trip under unassigned clears the assignee and intake sees the ticket"
+reset_policy
+jq '.linear.assignee="unassigned"' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rm -f "$T"/ticket-*.json "$T/next-child"
+setup_key ENG-1 agent-ready
+jq '.assignee=null' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+write_plan ENG-1 "$(split_plan_801)"
+rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/keep-unassigned.out" 2>&1 || rc=$?
+ok "the unassigned proposal comment gives the assignee step in both choices" "[ $rc = 0 ] && jq -e '.comments[0].body | contains(\"remove plan-approval-required, add agent-ready, and clear the assignee so intake can pick it up\") and contains(\"remove spec-ready, add agent-ready, and clear the assignee so intake can pick it up\")' '$T/ticket-ENG-1.json' >/dev/null"
+owner_keep_steps ENG-1
+ok "the kept ticket is not eligible while the assignee is still the owner" "eligible_lists_not ENG-1"
+jq '.assignee=null' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+ok "the kept ticket is eligible once the owner clears the assignee" "eligible_lists ENG-1"
+
+echo "--- keep-as-one round trip under a configured user id assigns the ticket to that user"
+reset_policy
+jq '.linear.assignee="user-123"' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rm -f "$T"/ticket-*.json "$T/next-child"
+setup_key ENG-1 agent-ready
+jq '.assignee="user-123"' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+write_plan ENG-1 "$(split_plan_801)"
+rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/keep-userid.out" 2>&1 || rc=$?
+ok "the user id proposal comment names the configured user in both choices" "[ $rc = 0 ] && jq -e '.comments[0].body | contains(\"remove plan-approval-required, add agent-ready, and assign it to user-123 so intake can pick it up\") and contains(\"remove spec-ready, add agent-ready, and assign the ticket to user-123 so intake can pick it up\")' '$T/ticket-ENG-1.json' >/dev/null"
+owner_keep_steps ENG-1
+ok "the kept ticket is not eligible while only the owner is assigned" "eligible_lists_not ENG-1"
+jq '.assignee="user-123"' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+ok "the kept ticket is eligible once the owner assigns the configured user" "eligible_lists ENG-1"
+
+echo "--- keep-as-one round trip under me keeps the comment unchanged and needs no assignee step"
+reset_policy
+rm -f "$T"/ticket-*.json "$T/next-child"
+setup_key ENG-1 agent-ready
+write_plan ENG-1 "$(split_plan_801)"
+rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/keep-me.out" 2>&1 || rc=$?
+ok "the me proposal comment has no extra assignee step" "[ $rc = 0 ] && jq -e '.comments[0].body | (contains(\"clear the assignee\")|not) and (contains(\"assign it to\")|not) and (contains(\"assign the ticket to\")|not) and contains(\"To release each one, remove plan-approval-required and add agent-ready.\") and contains(\"to the ticket description, remove spec-ready, and add agent-ready.\")' '$T/ticket-ENG-1.json' >/dev/null"
+owner_keep_steps ENG-1
+ok "the kept ticket is eligible with no assignee step when linear.assignee is me" "eligible_lists ENG-1"
+
+echo "--- split children under unassigned become eligible after the release steps in the comment"
+reset_policy
+jq '.linear.assignee="unassigned"' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rm -f "$T"/ticket-*.json "$T/next-child"
+setup_key ENG-1 agent-ready
+jq '.assignee=null' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+write_plan ENG-1 "$(split_plan_801)"
+rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/split-unassigned-post.out" 2>&1 || rc=$?
+ok "the unassigned split comment tells the owner to clear the assignee on each child" "[ $rc = 0 ] && jq -e '.comments[0].body | contains(\"To release each one, remove plan-approval-required, add agent-ready, and clear the assignee so intake can pick it up.\")' '$T/ticket-ENG-1.json' >/dev/null"
+jq '.labels += ["approve-split"]' "$T/ticket-ENG-1.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-1.json"
+"$SF/bin/idea-list.sh" > "$T/list-split-unassigned"
+ok "the approved unassigned handover is found by idea-list" "grep -qx 'SPLIT ENG-1' '$T/list-split-unassigned'"
+: > "$CALL_LOG"
+"$SF/bin/idea-split.sh" ENG-1 > "$T/split-unassigned.out" 2>&1; rc=$?
+ok "the split creates a child in Todo with plan-approval-required, assigned to the owner, never agent-ready" "[ $rc = 0 ] && jq -e '.labels==[\"plan-approval-required\"] and .state==\"Todo\" and .assignee==\"me\"' '$T/ticket-ENG-101.json' >/dev/null && ! grep -q -- '--label agent-ready' '$CALL_LOG'"
+ok "the child is not eligible before release" "eligible_lists_not ENG-101"
+jq '.labels = ((.labels | map(select(. != "plan-approval-required"))) + ["agent-ready"])' "$T/ticket-ENG-101.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-101.json"
+ok "the released child is not eligible while the assignee is still the owner" "eligible_lists_not ENG-101"
+jq '.assignee=null' "$T/ticket-ENG-101.json" > "$T/t.tmp" && mv "$T/t.tmp" "$T/ticket-ENG-101.json"
+ok "the released child is eligible once the owner clears the assignee" "eligible_lists ENG-101"
 reset_policy
 
 echo "--- limit edges and plan-size.sh decisions"
