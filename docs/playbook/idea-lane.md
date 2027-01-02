@@ -88,6 +88,7 @@ It stops on an incomplete comment read, a truncated used comment body, a revisio
 An invalid checklist line creates nothing and leaves state/ideas/<KEY>.split.json unwritten; the path without a revision comment is unchanged.
 A SPLIT line can also come from an oversized plan whose factory-idea-split:v1 proposal comment was posted by bin/plan-split-post.sh.
 bin/plan-split-post.sh assigns the ticket to the owner so the idea sweep finds the proposal even when linear.assignee was unassigned.
+When linear.assignee is not me, the proposal comment also tells the owner to clear the assignee, or assign it to the configured user, on the kept ticket and on each released child so intake can pick it up.
 The owner can add approve-split to create the tickets in Todo with plan-approval-required and no agent-ready, or add the line "Keep as one change: <reason>" to the description, remove spec-ready and add agent-ready to keep one change.
 
 For each "PROJECT <KEY>" line:

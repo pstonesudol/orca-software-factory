@@ -3,9 +3,10 @@
 # Run by bin/run.sh on a valid split (exit 3 from bin/plan-size.sh), or safely again by hand. Takes the
 # per-ticket claim lock itself unless PLAN_SPLIT_CLAIM_LOCK_HELD=1 says the caller already holds it.
 # Posts the checklist once behind the factory-idea-split:v1 marker, phases spec-ready, agent-ready, the
-# ticket state and the owner assignee, and releases the claim as done. Holds with needs-human and no marker when
-# ideas.enabled is not true, when idea revision or split state already exists, or when the posted comment
-# cannot be read back.
+# ticket state and the owner assignee, and releases the claim as done. When linear.assignee is not me, the
+# posted comment also tells the owner to restore the configured assignee on the kept ticket or each released
+# child. Holds with needs-human and no marker when ideas.enabled is not true, when idea revision or split
+# state already exists, or when the posted comment cannot be read back.
 . "$(dirname "$0")/lib.sh"
 set -o pipefail
 K=$1
@@ -67,6 +68,19 @@ HOLD="$TMP/$K-plan-hold.md"
 mkdir -p "$TMP"
 
 write_proposal() {
+  local assignee split_release keep_step
+  assignee=$(policy '.linear.assignee // "me"' 2>/dev/null) || assignee="me"
+  case "$assignee" in
+    me|"")
+      split_release="remove $PL and add agent-ready"
+      keep_step="remove $SR, and add agent-ready";;
+    unassigned|null)
+      split_release="remove $PL, add agent-ready, and clear the assignee so intake can pick it up"
+      keep_step="remove $SR, add agent-ready, and clear the assignee so intake can pick it up";;
+    *)
+      split_release="remove $PL, add agent-ready, and assign it to $assignee so intake can pick it up"
+      keep_step="remove $SR, add agent-ready, and assign the ticket to $assignee so intake can pick it up";;
+  esac
   {
     echo '<!-- factory-idea-split:v1 -->'
     echo
@@ -76,9 +90,9 @@ write_proposal() {
     echo '### Proposed split'
     printf '%s\n' "$SPLIT_TEXT"
     echo
-    echo "To split: add $AS. The tickets are created in $CS with $PL and assigned to the owner. To release each one, remove $PL and add agent-ready."
+    echo "To split: add $AS. The tickets are created in $CS with $PL and assigned to the owner. To release each one, $split_release."
     echo
-    echo "To keep one change: add the line \"Keep as one change: <reason>\" to the ticket description, remove $SR, and add agent-ready."
+    echo "To keep one change: add the line \"Keep as one change: <reason>\" to the ticket description, $keep_step."
     echo
     echo 'Authored by AI'
   } > "$RAW" || exit 1
