@@ -492,11 +492,12 @@ while IFS= read -r FACTORY_PROJECT; do
         [ "$BOTFRESH" = 1 ] && BOTLIMIT=$BOTCAP
         [ "$BOTLIMIT" -le "$BOTCAP" ] || BOTLIMIT=$BOTCAP
         if [ "$BOTAGE" -lt "$BOTLIMIT" ]; then i=$((i+1)); continue; fi
+        # Past the reply window without a recorded botWorkingAt, recover.sh --dry reads the live chat: a working or
+        # unreadable chat stays quiet until the worker hard limit, and a stopped, silent or past-hard-limit chat
+        # makes recover.sh --dry print a WOULD fall back line instead, which already woke the sweep above. Its skip
+        # line names the repository, so only a decision for this repository can silence this claim on the bot route.
+        if grep -F "skip $KEY: bot review " "$RECOVER_DRY" 2>/dev/null | grep -qF " [repo=$REPO]"; then i=$((i+1)); continue; fi
       fi
-      # Past the reply window without a recorded botWorkingAt, recover.sh --dry reads the live chat: a working or
-      # unreadable chat stays quiet until the worker hard limit, and a stopped, silent or past-hard-limit chat makes
-      # recover.sh --dry print a WOULD fall back line instead, which already woke the sweep above.
-      if grep -qF "skip $KEY: bot review " "$RECOVER_DRY"; then i=$((i+1)); continue; fi
       # A script-started worker waiting for its session handoff, or a fix worker still live, is work
       # the scripts already took care of. Skip its pull request blockers so no session starts for
       # them, and the sweep goes on to any later pull request that still needs a decision.

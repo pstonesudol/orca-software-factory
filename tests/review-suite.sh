@@ -384,7 +384,7 @@ ok "timeout setting: check keeps the bot route within the window" "[ \"\$(field 
 : > "$STUB_LOG"
 "$SFT/bin/recover.sh" > "$T/log/r15rec" 2>&1; rc=$?
 ok "timeout setting: recover exits 0" "[ $rc = 0 ]"
-ok "timeout setting: recover reports bot review running 11 of 20 minutes" "grep -q 'bot review running (11 of 20 minutes)' '$T/log/r15rec'"
+ok "timeout setting: recover reports bot review running 11 of 20 minutes" "grep -qF 'bot review running (11 of 20 minutes) [repo=acme/test-app]' '$T/log/r15rec'"
 ok "timeout setting: recover keeps the bot route within the window" "[ \"\$(field ENG-15 reviewRoute)\" = bot ]"
 "$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(utc_ago 21 M)"
 "$SFT/bin/review-stage.sh" check ENG-15 > "$T/log/r15b" 2>&1; rc=$?

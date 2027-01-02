@@ -17,6 +17,15 @@ echo "gh $*" >> "$STUB_LOG"
 if [ "$1 $2" = "auth status" ]; then exit 0; fi
 if [ "$1" = pr ] && [ "$2" = list ]; then
   if [ "${STUB_LIST_FAIL:-0}" = 1 ]; then echo "gh: simulated pull request list failure" >&2; exit 1; fi
+  if [ -n "${STUB_PR_LIST_BY_REPO:-}" ]; then
+    repo=""; prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--repo" ]; then repo=$arg; break; fi
+      prev=$arg
+    done
+    printf '%s\n' "$STUB_PR_LIST_BY_REPO" | jq -c --arg r "$repo" '.[$r] // []'
+    exit 0
+  fi
   printf '%s\n' "${STUB_PR_LIST_JSON:-[]}"; exit 0
 fi
 if [ "$1" = pr ] && [ "$2" = view ]; then
@@ -127,10 +136,10 @@ jq '.enabled=true' "$P" > "$T/policy.base" && cp "$T/policy.base" "$P"
 ago() { jq -nr --argjson s "$1" '((now - $s) | floor | todate)'; }
 defaults() {
   cp "$T/policy.base" "$P"
-  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
+  rm -rf "$SF/state/claims/test-app" "$SF/state/claims/zrepo"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
   rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_WORKER_SHOW_FAIL_IDS STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW STUB_PR_5_LABELS_JSON STUB_PR_6_LABELS_JSON
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_WORKER_SHOW_FAIL_IDS STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW STUB_PR_5_LABELS_JSON STUB_PR_6_LABELS_JSON STUB_PR_LIST_BY_REPO STUB_BOT_CHATS_JSON
   rm -f "$STUB_LINEAR_LABELS_FILE" "$T"/worker-*.json
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
@@ -145,7 +154,7 @@ claim() { # KEY JSON
 claim_record() { # KEY STAGE
   claim "$1" '{"issue":"'"$1"'","repo":"acme/test-app","stage":"'"$2"'"}'
 }
-claims_reset() { rm -rf "$SF/state/claims/test-app"; }
+claims_reset() { rm -rf "$SF/state/claims/test-app" "$SF/state/claims/zrepo"; }
 factory_pr() { # [LABELS_JSON] [MERGEABLE]
   printf '[{"number":7,"headBranch":"factory/ENG-1","labels":%s,"mergeable":"%s"}]\n' "${1:-[]}" "${2:-clean}"
 }
@@ -1313,6 +1322,28 @@ open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"c
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
 run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":false,"error":"stub unreadable chats"}'
 ok "an unreadable bot chat past the hard limit wakes the health precheck" "[ $rc = 0 ] && grep -q 'dry-run recover WOULD fall back ENG-26' '$T/out' && ! grep -q 'graphql' '$STUB_LOG'"
+
+echo "--- DEV-864: a cached recover bot skip only silences the same repository and the bot route"
+defaults; claims_reset
+jq '.repositories["Other App"] = (.repositories["Test App"] | .github="acme/other-app" | .slug="zrepo") | .linear.projects += ["Other App"]' "$P" > "$T/p" && mv "$T/p" "$P"
+claim ENG-77 '{"issue":"ENG-77","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((20 * 60)))"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+mkdir -p "$SF/state/claims/zrepo/ENG-77"
+printf '%s\n' '{"issue":"ENG-77","repo":"acme/other-app","stage":"awaiting-approval","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}' > "$SF/state/claims/zrepo/ENG-77/state.json"
+export STUB_PR_LIST_BY_REPO='{"acme/test-app":[{"number":77,"headBranch":"factory/ENG-77","labels":[],"mergeable":"clean"}],"acme/other-app":[{"number":78,"headBranch":"factory/ENG-77","labels":[],"mergeable":"clean"}]}'
+printf '[{"name":"build","state":"fail"}]\n' > "$T/checks-77.json"
+printf '[{"name":"build","state":"fail"}]\n' > "$T/checks-78.json"
+# shellcheck disable=SC2034 # read by the eval'd ok() assertion
+out=$(PRECHECK_HEALTH_COLLECT=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}' "$SF/precheck-health.sh" 2> "$T/err"); rc=$?
+ok "same key in two repositories: a waiting bot review stays quiet in its own repository while the other repository wakes" "[ $rc = 0 ] && [ ! -s '$T/err' ] && printf '%s\n' \"\$out\" | grep -q 'pr-ci-fail 78 acme/other-app project=Other App' && ! printf '%s\n' \"\$out\" | grep -q 'pr-ci-fail 77 acme/test-app'"
+
+defaults; claims_reset
+claim ENG-78 '{"issue":"ENG-78","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((20 * 60)))"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+mkdir -p "$SF/state/claims/test-app/ENG-78/pending-updates"
+printf '%s\n' '{"set":{"stage":"fix"}}' > "$SF/state/claims/test-app/ENG-78/pending-updates/update-1.json"
+open_prs '[{"number":78,"headBranch":"factory/ENG-78","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"fail"}]\n' > "$T/checks-78.json"
+run STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}'
+ok "a claim not on the bot route wakes on failing CI even when recover --dry printed a bot review skip for its key" "[ $rc = 0 ] && grep -q 'pr-ci-fail 78 acme/test-app project=Test App' '$T/out'"
 
 echo "--- DEV-659: stranded idle workers on a finished ticket wake the health precheck"
 FINISHED_LINEAR='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Canceled"}}}}'

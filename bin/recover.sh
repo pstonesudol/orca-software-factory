@@ -13,11 +13,14 @@
 #     the fix worker, waits on CI, continues the merge queue or starts a review, or reports a blocker it cannot fix;
 #     no attempt is charged here and no merge is rerun); closed or no PR -> reset
 #   stage review, reviewRoute bot, no botReplyAt : skip and use no attempt inside stageRouting.botReplyTimeoutMinutes,
-#     and past it while the bot chat is still working (lastTurn.state open) or cannot be read, bounded by
-#     limits.workerHardCapMinutes; once the chat is stopped or silent, or at the hard limit -> fall back to the worker
-#     route once. Decided before the ordinary idle deferral and the attempt cap. The route change records
-#     reviewRouteAt, which counts as progress like a stage change, so a fallback that starts no worker gets the
-#     ordinary stage timeout to retry instead of being skipped as idle at once.
+#     and past it while the bot chat is still working or cannot be read, bounded by limits.workerHardCapMinutes; once
+#     the chat is stopped or silent, or at the hard limit -> fall back to the worker route once. Working means the
+#     chat's last turn state is open (running is also accepted because the owner answer names it), stopped means the
+#     chat is closed or missing, and silent means the chat is not closed and has no active turn (owner answer 4).
+#     Decided before the
+#     ordinary idle deferral and the attempt cap. The route change records reviewRouteAt, which counts as progress
+#     like a stage change, so a fallback that starts no worker gets the ordinary stage timeout to retry instead of
+#     being skipped as idle at once.
 #   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
 #     handled like ci-wait/merge-queue (never relaunched; no PR resets the claim)
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
@@ -283,11 +286,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 1 ] \
     && [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" != true ]; then
     case "$BOT_WAIT" in
-      window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)";;
+      window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes) [repo=$REPO_GH]";;
       working)
         [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" botWorkingAt "$(date -u +%FT%TZ)"
-        echo "skip $K: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP})";;
-      unreadable) echo "skip $K: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP})";;
+        echo "skip $K: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
+      unreadable) echo "skip $K: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
     esac
     unlock_claim; continue
   fi
@@ -416,11 +419,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # ruled out a recorded approval for the current head; a stale approval is ignored and takes the same wait.
   if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && [ "$BOTWAIT" = 1 ]; then
     case "$BOT_WAIT" in
-      window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)";;
+      window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes) [repo=$REPO_GH]";;
       working)
         [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" botWorkingAt "$(date -u +%FT%TZ)"
-        echo "skip $K: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP})";;
-      unreadable) echo "skip $K: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP})";;
+        echo "skip $K: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
+      unreadable) echo "skip $K: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
     esac
     unlock_claim; continue
   fi
