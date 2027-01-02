@@ -465,11 +465,37 @@ while IFS= read -r FACTORY_PROJECT; do
         if [ "$COLLECT" = 1 ]; then i=$((i+1)); continue; fi
       fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
-      # A bot code review that recover.sh --dry decided is still waiting (inside its reply window, chat still
-      # working, or chat unreadable until the worker hard limit) is healthy work in flight: recover.sh --dry
-      # printed its bot review skip for this claim and bin/remediate.sh skips the same wait, so its pull request
-      # blockers must not wake the sweep. A stopped or silent bot, or a chat at the hard limit, makes recover.sh --dry
-      # print a WOULD fall back line instead, which already woke the sweep above.
+      # A bot code review still inside its reply window, or past it with a fresh botWorkingAt after botSentAt (still
+      # working, so the worker hard cap applies), is healthy work in flight (the same bot_wait_state guard as
+      # recover.sh): remediate skips it and recover does not act on it, so its pull request blockers must not wake
+      # the sweep. This reads claim state only, so it still holds when recover.sh --dry could not take the claim lock.
+      BOT_ROUTE=$(jq -r '.reviewRoute // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+      BOT_REPLY=$(jq -r '.botReplyAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+      if [ "$CSTAGE" = "review" ] && [ "$BOT_ROUTE" = "bot" ] && [ -z "$BOT_REPLY" ]; then
+        BOTTO=$(jq -r '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end' "$P" 2>"$ERRF") || err "cannot read botReplyTimeoutMinutes from policy: $(head -c 300 "$ERRF")"
+        BOTCAP=$(jq -r '(.limits.workerHardCapMinutes // 180) as $h | if ($h|type)=="number" and $h==($h|floor) and $h>=1 then $h else 180 end' "$P" 2>"$ERRF") || err "cannot read workerHardCapMinutes from policy: $(head -c 300 "$ERRF")"
+        BOTS=$(jq -r '.botSentAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+        BOTW=$(jq -r '.botWorkingAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+        BOTFRESH=0
+        if [ -n "$BOTS" ]; then
+          BOTEPOCH=$(printf '%s\n' "$BOTS" | jq -R -r 'fromdateiso8601' 2>"$ERRF") || err "cannot parse botSentAt for $KEY: $BOTS"
+          case "$BOTEPOCH" in ''|*[!0-9]*) err "cannot parse botSentAt for $KEY: $BOTS";; esac
+          BOTAGE=$(( ( $(date -u +%s) - BOTEPOCH ) / 60 ))
+          if [ -n "$BOTW" ]; then
+            BOTWEPOCH=$(printf '%s\n' "$BOTW" | jq -R -r 'fromdateiso8601' 2>/dev/null) || BOTWEPOCH=""
+            case "$BOTWEPOCH" in ''|*[!0-9]*) ;; *) [ "$BOTWEPOCH" -ge "$BOTEPOCH" ] && BOTFRESH=1;; esac
+          fi
+        else
+          BOTAGE=$BOTTO
+        fi
+        BOTLIMIT=$BOTTO
+        [ "$BOTFRESH" = 1 ] && BOTLIMIT=$BOTCAP
+        [ "$BOTLIMIT" -le "$BOTCAP" ] || BOTLIMIT=$BOTCAP
+        if [ "$BOTAGE" -lt "$BOTLIMIT" ]; then i=$((i+1)); continue; fi
+      fi
+      # Past the reply window without a recorded botWorkingAt, recover.sh --dry reads the live chat: a working or
+      # unreadable chat stays quiet until the worker hard limit, and a stopped, silent or past-hard-limit chat makes
+      # recover.sh --dry print a WOULD fall back line instead, which already woke the sweep above.
       if grep -qF "skip $KEY: bot review " "$RECOVER_DRY"; then i=$((i+1)); continue; fi
       # A script-started worker waiting for its session handoff, or a fix worker still live, is work
       # the scripts already took care of. Skip its pull request blockers so no session starts for

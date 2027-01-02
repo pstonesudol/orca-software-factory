@@ -1252,13 +1252,38 @@ printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-27.json"
 run STUB_THREADS=1
 ok "past the bot reply timeout the health precheck wakes again" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+# A claim lock held by another sweep makes recover.sh --dry print "claim busy", so the claim-state guard must
+# decide the bot wait on its own inside the reply window.
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((5 * 60)))"'","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+mkdir -p "$SF/state/locks/claim-test-app-ENG-26"
+printf '{"owner":"suite-owner","since":"%s"}\n' "$(now)" > "$SF/state/locks/claim-test-app-ENG-26/owner.json"
+run STUB_THREADS=1
+rm -rf "$SF/state/locks/claim-test-app-ENG-26"
+ok "a bot review inside its reply window stays quiet on an unresolved thread while the claim lock is held" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+
 echo "--- DEV-864: a fresh botWorkingAt keeps a waiting bot review quiet until the hard limit"
 defaults; claims_reset
 claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((20 * 60)))"'","botWorkingAt":"'"$(now)"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
 open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
-run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}'
-ok "fresh botWorkingAt at 20 minutes stays quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+mkdir -p "$SF/state/locks/claim-test-app-ENG-26"
+printf '{"owner":"suite-owner","since":"%s"}\n' "$(now)" > "$SF/state/locks/claim-test-app-ENG-26/owner.json"
+run STUB_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[]}}'
+rm -rf "$SF/state/locks/claim-test-app-ENG-26"
+ok "fresh botWorkingAt at 20 minutes stays quiet on an unresolved thread even while the claim lock is held" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((20 * 60)))"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+mkdir -p "$SF/state/locks/claim-test-app-ENG-26"
+printf '{"owner":"suite-owner","since":"%s"}\n' "$(now)" > "$SF/state/locks/claim-test-app-ENG-26/owner.json"
+run STUB_THREADS=1
+rm -rf "$SF/state/locks/claim-test-app-ENG-26"
+ok "without botWorkingAt an unresolved thread wakes on a quiet chat past the reply window while the claim lock is held" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 defaults; claims_reset
 claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(ago $((200 * 60)))"'","botWorkingAt":"'"$(now)"'","botChatId":"chat-1","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
