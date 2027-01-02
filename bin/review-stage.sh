@@ -429,7 +429,7 @@ EOT
   fi
   RV_BASE=$(jq -r --arg ch "$CH" 'if .reviewMode == "short" and ((.reviewScopeHead // "") == $ch) then (.reviewShortBase // "") else "" end' "$F" 2>/dev/null) || RV_BASE=""
   FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" "$RV_BASE" 2>/dev/null); FVRC=$?
-  if [ "$FVRC" = 3 ]; then
+  if [ "$FVRC" = 3 ] && [ "$CHECK_KIND" != needs-full ]; then
     FBOTSENT=$(jq -r '.fileCheckSentBotHead // empty' "$F")
     if [ "$FBOTSENT" != "$CH" ]; then
       FCBODY="$TMP/review-filecheck-$K-$PR.md"
@@ -524,10 +524,15 @@ EOT
     log "$K" review "worker review reply rejected: $MSG"
     exit 2
   fi
+  if ! scope_check "$REPLY" "$CH"; then
+    echo "REJECTED: $CHECK_ERROR"
+    log "$K" review "worker review reply rejected: $CHECK_ERROR"
+    exit 2
+  fi
   FIND="$TMP/review-findings-$K-$PR.md"
   RV_BASE=$(jq -r --arg ch "$CH" 'if .reviewMode == "short" and ((.reviewScopeHead // "") == $ch) then (.reviewShortBase // "") else "" end' "$F" 2>/dev/null) || RV_BASE=""
   FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" "$RV_BASE" 2>/dev/null); FVRC=$?
-  if [ "$FVRC" = 3 ]; then
+  if [ "$FVRC" = 3 ] && [ "$CHECK_KIND" != needs-full ]; then
     FWKRSENT=$(jq -r '.fileCheckSentWorkerHead // empty' "$F")
     if [ "$FWKRSENT" != "$CH" ]; then
       FCBODY="$TMP/$K-filecheck.md"
@@ -540,11 +545,6 @@ EOT
       exit 7
     fi
     log "$K" review "second worker review reply for head ${CH:0:7} is still incomplete; posting it with missing files named"
-  fi
-  if ! scope_check "$REPLY" "$CH"; then
-    echo "REJECTED: $CHECK_ERROR"
-    log "$K" review "worker review reply rejected: $CHECK_ERROR"
-    exit 2
   fi
   { grep -v -E '^(REVIEW|HEAD|MODEL|SCOPE):|^FILE ' "$REPLY" || true; } | sed '/./,$!d' > "$FIND"
   [ -s "$FIND" ] || echo "No findings reported." > "$FIND"

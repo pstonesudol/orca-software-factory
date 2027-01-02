@@ -70,4 +70,5 @@ A reply with no SCOPE line is accepted as a full review only on a claim that has
 A short verdict in the trial is held with no comment and no round until the companion full review arrives, and one combined comment with both verdicts is posted when it does.
 Both review routes return SHORT-HELD (exit 8) and the Factory Lead starts the companion full review of the same head.
 A short verdict after the trial posts one comment with mode short, while a short verdict while stopped or reported NEEDS-FULL is discarded with SHORT-DISCARDED (exit 9), posts nothing and requires a full review of the same head.
+A reply that reports SCOPE: NEEDS-FULL is never sent back for an incomplete FILE list, so it is discarded with exit 9 even when FILE lines are missing and the next review of that head is full.
 When a short review misses a blocking finding the PR comment and command output name the miss, `bin/review-trial.sh` posts the owner report on the ticket as a Linear comment, and a stop posts the owner question there for the Factory Lead to ask the owner before `bin/review-trial.sh resume`.

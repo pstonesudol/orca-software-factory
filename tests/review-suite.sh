@@ -1158,6 +1158,41 @@ printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: 
 : > "$STUB_LOG"
 rc=0; out=$(STUB_PR_HEAD="$H95" "$SFT/bin/review-stage.sh" worker-finish ENG-95 12 "$T/reply95" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
 ok "a full reply with no SCOPE line on a claim with no scope fields is accepted as full" "[ $rc = 0 ] && [ \"\$(grep -c '^gh pr comment ' '$STUB_LOG')\" = 1 ] && grep -q 'mode=full -->' '$SFT/tmp/review-comment-ENG-95-12.md'"
+
+echo "--- DEV-866: NEEDS-FULL with no FILE lines is discarded before the FILE checklist send-back on each route"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa-needed"
+rm -f "$STATE"
+fresh_claim ENG-96
+W96=$(prep_bot_repo ENG-96); H96=$(git -C "$W96" rev-parse HEAD); B96=$(git -C "$W96" rev-parse HEAD~1)
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-96 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-96 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewMode short
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewScopeHead "$H96"
+"$SFT/bin/claimctl.sh" set-field ENG-96 reviewShortBase "$B96"
+"$SFT/bin/review-rules.sh" list ENG-96 "$H96" 12 "$B96" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: NEEDS-FULL\nNo findings.\n' "$H96" > "$T/reply96"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H96" "$SFT/bin/review-stage.sh" finish ENG-96 12 "$T/reply96" "$T/qa-needed" stub/qa-model > "$T/log/r96" 2>&1 || rc=$?
+ok "bot route NEEDS-FULL with no FILE lines exits 9, posts nothing and sends no checklist follow-up" "[ $rc = 9 ] && grep -q '^SHORT-DISCARDED' '$T/log/r96' && ! grep -q '^gh pr comment ' '$STUB_LOG' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ -z \"\$(field ENG-96 fileCheckSentBotHead)\" ]"
+ok "bot route NEEDS-FULL sets reviewMode full and records the needs-full head" "jq -e --arg h '$H96' '.reviewMode==\"full\" and .reviewNeedsFullHead==\$h and (has(\"reviewShortBase\")|not) and (has(\"shortReviewPending\")|not)' '$SFT/state/claims/test-app/ENG-96/state.json' >/dev/null"
+out=$("$SFT/bin/review-scope.sh" decide ENG-96 12 "$H96" 2>/dev/null)
+ok "bot route NEEDS-FULL next decision is full needs-full" "[ \"\$out\" = 'full needs-full' ]"
+
+fresh_claim ENG-97
+W97=$(prep_bot_repo ENG-97); H97=$(git -C "$W97" rev-parse HEAD); B97=$(git -C "$W97" rev-parse HEAD~1)
+"$SFT/bin/claimctl.sh" set-field ENG-97 reviewMode short
+"$SFT/bin/claimctl.sh" set-field ENG-97 reviewScopeHead "$H97"
+"$SFT/bin/claimctl.sh" set-field ENG-97 reviewShortBase "$B97"
+"$SFT/bin/review-rules.sh" list ENG-97 "$H97" 12 "$B97" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nSCOPE: NEEDS-FULL\nNo findings.\n' "$H97" > "$T/reply97"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H97" "$SFT/bin/review-stage.sh" worker-finish ENG-97 12 "$T/reply97" "$T/qa-needed" worker-reviewer qa-model > "$T/log/r97" 2>&1 || rc=$?
+ok "worker route NEEDS-FULL with no FILE lines exits 9, posts nothing and sends no checklist follow-up" "[ $rc = 9 ] && grep -q '^SHORT-DISCARDED' '$T/log/r97' && ! grep -q '^gh pr comment ' '$STUB_LOG' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ -z \"\$(field ENG-97 fileCheckSentWorkerHead)\" ]"
+ok "worker route NEEDS-FULL sets reviewMode full and records the needs-full head" "jq -e --arg h '$H97' '.reviewMode==\"full\" and .reviewNeedsFullHead==\$h and (has(\"reviewShortBase\")|not) and (has(\"shortReviewPending\")|not)' '$SFT/state/claims/test-app/ENG-97/state.json' >/dev/null"
+out=$("$SFT/bin/review-scope.sh" decide ENG-97 12 "$H97" 2>/dev/null)
+ok "worker route NEEDS-FULL next decision is full needs-full" "[ \"\$out\" = 'full needs-full' ]"
+
 echo "--- review-stage.sh start refuses a draft pull request only when draftDuringQa is on"
 fresh_claim ENG-64
 : > "$STUB_LOG"
