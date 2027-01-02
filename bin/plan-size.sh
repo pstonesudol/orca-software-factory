@@ -2,6 +2,8 @@
 # plan-size.sh KEY   read-only check of the Size section in a ticket's FACTORY_PLAN.md.
 # Reads ${FACTORY_PLAN_PATH:-<worktree>/FACTORY_PLAN.md}, writes nothing, and prints one JSON line:
 #   {estimate, limit, over, decision, reason, split: [lines], problems: [text]}
+# Split checklist items are collected after trimming surrounding whitespace, so an indented item is
+# still validated and posted instead of being dropped silently.
 # Exit 0: build (at or under the limit, or over it with one change and a reason)
 # Exit 3: over the limit with a valid split
 # Exit 4: plan missing, or its Size section missing or malformed (problems says what)
@@ -133,8 +135,8 @@ while [ "$i" -lt "${#SIZE_LINES[@]}" ]; do
       reason_count=$((reason_count + 1))
       if [ "$reason_count" -eq 1 ]; then reason_val=${trim#Reason:}; fi;;
   esac
-  case "$line" in
-    '- ['*) SPLIT[${#SPLIT[@]}]="$line";;
+  case "$trim" in
+    '- ['*) SPLIT[${#SPLIT[@]}]="$trim";;
   esac
   i=$((i + 1))
 done

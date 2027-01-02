@@ -346,6 +346,12 @@ ok "one split line: exit 4" "[ $rc = 4 ] && printf '%s' '$out' | jq -e '.problem
 write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: split\n### Proposed split\n- [ ] Good (size: S) :: do one\n- [ ] Bad line without shape\n'
 out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
 ok "invalid split line: exit 4 naming the bad line" "[ $rc = 4 ] && printf '%s' '$out' | jq -e '.problems|map(contains(\"invalid split line\"))|any' >/dev/null"
+write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: split\n### Proposed split\n- [ ] First (size: S) :: do first\n- [ ] Second (size: M) :: do second\n  - [ ] Third (size: L) :: do third\n'
+out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
+ok "an indented split line is kept and trimmed: exit 3 with all three parts" "[ $rc = 3 ] && printf '%s' '$out' | jq -e '(.split|length)==3 and .split[2]==\"- [ ] Third (size: L) :: do third\" and (.problems|length)==0' >/dev/null"
+write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: split\n### Proposed split\n- [ ] First (size: S) :: do first\n  - [ ] Broken indented line\n'
+out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
+ok "a malformed indented split line: exit 4 naming the bad line" "[ $rc = 4 ] && printf '%s' '$out' | jq -e '.problems|map(contains(\"invalid split line: - [ ] Broken indented line\"))|any' >/dev/null"
 write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: split\n### Proposed split\n- [ ] Same title (size: S) :: one\n- [ ] Same title (size: M) :: two\n'
 out=$("$SF/bin/plan-size.sh" ENG-1); rc=$?
 ok "duplicate split titles: exit 4" "[ $rc = 4 ] && printf '%s' '$out' | jq -e '.problems|map(contains(\"duplicate split title\"))|any' >/dev/null"
@@ -426,6 +432,13 @@ for badlimit in '0' '"900"' '1.5'; do
   ok "invalid limits.planSplitLines=$badlimit falls back to 800" "[ $rc = 0 ] && printf '%s' '$out' | jq -e '.limit==800 and .over==true' >/dev/null"
 done
 reset_policy
+
+echo "--- an indented split part is posted in the proposal"
+reset_policy
+setup_key ENG-1 agent-ready
+write_plan ENG-1 '# Plan\n\n## Size\nEstimated changed lines: 801\nDecision: split\n### Proposed split\n- [ ] First (size: S) :: do first\n- [ ] Second (size: M) :: do second\n  - [ ] Third (size: L) :: do third\n'
+rc=0; "$SF/bin/plan-split-post.sh" ENG-1 > "$T/indented-post.out" 2>&1 || rc=$?
+ok "the proposal comment includes an indented split part" "[ $rc = 0 ] && jq -e '.comments[0].body | contains(\"- [ ] Third (size: L) :: do third\") and contains(\"- [ ] First (size: S) :: do first\")' '$T/ticket-ENG-1.json' >/dev/null"
 
 echo "--- plan-split-post reruns post nothing twice, also after a failure at each step"
 setup_key ENG-1 agent-ready
