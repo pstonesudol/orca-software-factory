@@ -192,7 +192,7 @@ printf 'FINDING 1 [non-blocking]: Minorfail companion note\n' > "$T/f-minor-fail
 : > "$STUB_LOG"
 "$SF/bin/review-trial.sh" hold MINORFAIL 9 "$CLAIM_HEAD" APPROVED "$T/f-short-ok.md" >/dev/null 2>&1 || true
 rc=0; STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" complete MINORFAIL 9 "$CLAIM_HEAD" CHANGES_REQUESTED "$T/f-minor-fail.md" "$T/qa.md" reviewer qa > "$T/complete-minorfail.out" 2>&1 || rc=$?
-ok "a minor-only companion whose state write fails journals the completion" "[ $rc = 3 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && [ \"\$(state_field '.missesTotal // 0')\" = 0 ] && grep -q 'state write failed' '$T/complete-minorfail.out'"
+ok "a minor-only companion whose state write fails journals the completion" "[ $rc = 3 ] && [ \"\$(find '$SF/state/short-review-journal' -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && [ ! -e '$STATE' ] && grep -q 'state write failed' '$T/complete-minorfail.out'"
 drc=0; "$SF/bin/review-trial.sh" drain >/dev/null 2>&1 || drc=$?
 ok "draining the journaled minor-only completion adds no miss and counts the short review" "[ $drc = 0 ] && [ \"\$(state_field '.missesTotal')\" = 0 ] && [ \"\$(state_field '.stopped')\" = false ] && [ \"\$(state_field '.shortReviewsUsed')\" = 1 ] && ! ls '$SF/tmp'/MINORFAIL-short-review-miss-*.md >/dev/null 2>&1"
 
@@ -499,6 +499,7 @@ reset_state
 set_scope_state
 mk_full_round F21B yes CHANGES_REQUESTED
 : > "$STUB_LOG"
+rm -rf "$SF/state/short-review-journal"
 printf 'not a directory\n' > "$SF/state/short-review-journal"
 rc=0; out=$(STUB_MV_FAIL_TARGET="short-review.json" "$SF/bin/review-trial.sh" record-off-cycle F21B 9 2>&1) || rc=$?
 ok "record-off-cycle whose miss is neither recorded nor journaled exits 1 without claiming a pending report" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'not recorded' && ! printf '%s\n' \"\$out\" | grep -q 'owner report pending' && ! printf '%s\n' \"\$out\" | grep -q 'short-review-miss' && [ \"\$(state_field '.missesTotal // 0')\" = 0 ] && ! jq -e '.reviewRounds.shortMissCounted | length > 0' \"\$(cf F21B)\" >/dev/null && [ ! -d '$SF/state/short-review.lock' ]"
