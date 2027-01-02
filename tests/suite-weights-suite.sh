@@ -83,7 +83,7 @@ printf '%s\t%s\n' \
   zeta-suite 1 > "$T/expected-rows.tsv"
 
 mkdir -p "$T/tests-macos" "$T/fixture-macos/logs"
-for s in alpha beta gamma delta epsilon; do
+for s in alpha beta gamma delta epsilon zeta; do
   : > "$T/tests-macos/$s-suite.sh"
 done
 cat > "$T/fixture-macos/logs/0_macOS report.txt" <<'EOF'
@@ -110,12 +110,20 @@ cat > "$T/fixture-macos/logs/4_macOS suites 4.txt" <<'EOF'
 2026-12-28T10:00:00.0000000Z ==> tests/epsilon-suite.sh
 2026-12-28T10:00:07.0000000Z PASS epsilon
 EOF
+cat > "$T/fixture-macos/logs/5_macOS suites 5.txt" <<'EOF'
+2026-12-28T10:00:00.0000000Z ==> tests/zeta-suite.sh
+2026-12-28T10:00:20.0000000Z PASS zeta
+EOF
 printf '%s\t%s\n' \
   alpha-suite 17 \
   beta-suite 3 \
   delta-suite 30 \
   epsilon-suite 7 \
-  gamma-suite 13 > "$T/expected-macos-rows.tsv"
+  gamma-suite 13 \
+  zeta-suite 20 > "$T/expected-macos-rows.tsv"
+grep -v '^zeta-suite' "$T/expected-macos-rows.tsv" > "$T/expected-macos-rows-four.tsv"
+mkdir -p "$T/fixture-macos/logs-four"
+cp "$T/fixture-macos/logs/0_macOS report.txt" "$T/fixture-macos/logs/1_macOS suites 1.txt" "$T/fixture-macos/logs/2_macOS suites 2.txt" "$T/fixture-macos/logs/3_macOS suites 3.txt" "$T/fixture-macos/logs/4_macOS suites 4.txt" "$T/fixture-macos/logs-four/"
 
 cat > "$T/run-ok.json" <<'EOF'
 {
@@ -175,10 +183,11 @@ cat > "$T/jobs-macos.json" <<'EOF'
   {"name": "macOS suites 2", "conclusion": "success"},
   {"name": "macOS suites 3", "conclusion": "success"},
   {"name": "macOS suites 4", "conclusion": "success"},
+  {"name": "macOS suites 5", "conclusion": "success"},
   {"name": "macOS report", "conclusion": "success"}
 ]}
 EOF
-jq '.jobs += [{"name": "macOS suites 5", "conclusion": "success"}]' "$T/jobs-macos.json" > "$T/jobs-macos-five.json"
+jq '.jobs |= map(select(.name != "macOS suites 5"))' "$T/jobs-macos.json" > "$T/jobs-macos-four.json"
 printf 'previous contents\n' > "$T/sentinel.tsv"
 
 export STUB_RUN_JSON="$T/run-ok.json" STUB_JOBS_JSON="$T/jobs-ok.json"
@@ -378,6 +387,14 @@ ok "a suite absent from the run still exits 0" "[ $RC = 0 ]"
 ok "a suite absent from the run is omitted from the output" "grep -v '^#' '$OUT5' > '$T/actual5.tsv' && cmp -s '$T/actual5.tsv' '$T/expected-rows.tsv' && ! grep -q '^omega-suite' '$OUT5'"
 ok "stderr says the absent suite keeps the default weight" "grep -q 'omega-suite' '$T/err.txt' && grep -q 'no timing in run 12345, keeping the default weight' '$T/err.txt'"
 
+echo "--- a wrapper suite gets no no-timing notice and is not written"
+cp -R "$T/tests" "$T/tests-macos-wrapper"
+printf '#!/bin/bash\n# suite-parts: alpha-suite.sh beta-suite.sh\nexec bash "$(dirname "$0")/run-parts.sh" "$0" "$@"\n' > "$T/tests-macos-wrapper/wrapped-suite.sh"
+OUT_WRAP="$T/out/wrapper.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests-macos-wrapper" --logs "$T/fixture/logs" --shards 5 --out "$OUT_WRAP"
+ok "a wrapper suite beside timed suites exits 0 and is left out of the rows" "[ $RC = 0 ] && grep -v '^#' '$OUT_WRAP' > '$T/actual-wrap.tsv' && cmp -s '$T/actual-wrap.tsv' '$T/expected-rows.tsv'"
+ok "a wrapper suite gets no no-timing notice" "! grep -q 'wrapped-suite' '$T/err.txt'"
+
 echo "--- only the top-level suites job logs are parsed"
 cp -R "$T/fixture/logs" "$T/logs-steps"
 mkdir -p "$T/logs-steps/1_suites 1"
@@ -434,12 +451,15 @@ ok "macOS pull_request run with explicit --branch exits 0" "[ $RC = 0 ]"
 ok "macOS mode writes suite-weights-macos.tsv in --dir by default" "[ -f '$MAC_DEFAULT' ]"
 ok "completion line seconds win over marker gaps and both kinds count each suite once" "grep -v '^#' '$MAC_DEFAULT' > '$T/actual-macos.tsv' && cmp -s '$T/actual-macos.tsv' '$T/expected-macos-rows.tsv'"
 ok "macOS markers-only logs still produce weights" "[ \"\$(row_val delta-suite '$MAC_DEFAULT')\" = 30 ] && [ \"\$(row_val epsilon-suite '$MAC_DEFAULT')\" = 7 ]"
-ok "macOS header names the workflow and branch and the regenerate line includes --workflow macos --branch" "grep -q 'macOS' '$MAC_DEFAULT' && grep -q 'factory/DEV-770' '$MAC_DEFAULT' && grep -q -- '--workflow macos --run 12345 --branch factory/DEV-770 --shards 4' '$MAC_DEFAULT'"
-ok "macOS mode defaults to four shards" "grep -q -- '--shards 4' '$MAC_DEFAULT'"
+ok "macOS header names the workflow and branch and the regenerate line includes --workflow macos --branch" "grep -q 'macOS' '$MAC_DEFAULT' && grep -q 'factory/DEV-770' '$MAC_DEFAULT' && grep -q -- '--workflow macos --run 12345 --branch factory/DEV-770 --shards 5' '$MAC_DEFAULT'"
+ok "macOS mode defaults to five shards" "grep -q -- '--shards 5' '$MAC_DEFAULT'"
 
 OUT_MAC_PUSH="$T/out/mac-push.tsv"
 STUB_RUN_JSON="$T/run-macos-push.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch factory/DEV-770 --out "$OUT_MAC_PUSH"
 ok "macOS mode accepts a push run on the given branch" "[ $RC = 0 ] && cmp -s '$MAC_DEFAULT' '$OUT_MAC_PUSH'"
+OUT_MAC_FOUR="$T/out/mac-four.tsv"
+STUB_RUN_JSON="$T/run-macos.json" STUB_JOBS_JSON="$T/jobs-macos-four.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$T/fixture-macos/logs-four" --branch factory/DEV-770 --shards 4 --out "$OUT_MAC_FOUR"
+ok "macOS mode with a four-group sample and --shards 4 writes the four-group rows and header" "[ $RC = 0 ] && grep -v '^#' '$OUT_MAC_FOUR' > '$T/actual-macos-four.tsv' && cmp -s '$T/actual-macos-four.tsv' '$T/expected-macos-rows-four.tsv' && grep -q -- '--shards 4' '$OUT_MAC_FOUR'"
 
 echo "--- macOS mode rejects unusable runs and inputs"
 copy_sentinel
@@ -452,7 +472,7 @@ copy_sentinel
 STUB_RUN_JSON="$T/run-macos.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --out "$T/out/target.tsv"
 ok "macOS mode without --branch is a usage error and leaves the target alone" "[ $RC = 1 ] && unchanged && grep -q -- '--branch' '$T/err.txt'"
 copy_sentinel
-STUB_RUN_JSON="$T/run-macos.json" STUB_JOBS_JSON="$T/jobs-macos-five.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch factory/DEV-770 --out "$T/out/target.tsv"
+STUB_RUN_JSON="$T/run-macos.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch factory/DEV-770 --shards 4 --out "$T/out/target.tsv"
 ok "macOS mode refuses a fifth group when four shards are requested" "[ $RC = 3 ] && unchanged && grep -q 'macOS suites 5' '$T/err.txt' && grep -q -- '--shards 5' '$T/err.txt'"
 
 echo "--- acceptance: docs and stage prompts say not to edit the weights file"
