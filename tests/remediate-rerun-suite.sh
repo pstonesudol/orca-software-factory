@@ -118,6 +118,20 @@ actions_detail 933 1 completed failure
 actions_jobs 933 "$(actions_job_obj 934 test completed cancelled)"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run_dry)
 ok "--dry prints no WOULD when a job was cancelled by someone else" "[ $rc = 0 ] && ! grep -q 'WOULD rerun failed tests' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ]"
+# A still-live run answers wait before any dry-run request, so --dry prints no WOULD; the real sweep skips with no POST.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 945 1 in_progress "")"
+actions_detail 945 1 in_progress ""
+actions_jobs 945 "$(actions_job_obj 946 test completed failure)" "$(actions_job_obj 947 build in_progress "")"
+cp "$F" "$T/dry-live.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run_dry)
+ok "--dry prints no WOULD when the test run is still live and writes nothing" "[ $rc = 0 ] && ! grep -q 'WOULD rerun failed tests' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/dry-live.before'"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]' run)
+ok "a live test run with no entry skips in progress and sends no POST" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: test rerun in progress for test' '$T/log/out' && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/dry-live.before'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 # F2: a saved pass does not hide a later failure on the same commit, which starts today's fix round with no POST.
 actions_reset

@@ -1350,7 +1350,10 @@ while [ "$i" -lt "$COUNT" ]; do
             if [ "$DRY" = 1 ]; then TR_DRY=1; export TR_DRY; fi
             TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" ci "$TR_CI_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
             if [ "$DRY" = 1 ]; then TR_DRY=0; export TR_DRY; fi
-            case "$TR_OFFER" in requested|wait) TR_OFFER_ANY=1;; esac
+            case "$TR_OFFER" in
+              requested) TR_OFFER_ANY=1;;
+              wait) [ "$DRY" = 1 ] || TR_OFFER_ANY=1;;
+            esac
           fi
         fi
         if [ -n "$TR_PM_NAMES" ]; then
@@ -1359,7 +1362,10 @@ while [ "$i" -lt "$COUNT" ]; do
             if [ "$DRY" = 1 ]; then TR_DRY=1; export TR_DRY; fi
             TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" pm "" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
             if [ "$DRY" = 1 ]; then TR_DRY=0; export TR_DRY; fi
-            case "$TR_OFFER" in requested|wait) TR_OFFER_ANY=1;; esac
+            case "$TR_OFFER" in
+              requested) TR_OFFER_ANY=1;;
+              wait) [ "$DRY" = 1 ] || TR_OFFER_ANY=1;;
+            esac
           fi
         fi
         if [ "$TR_OFFER_ANY" = 1 ]; then
