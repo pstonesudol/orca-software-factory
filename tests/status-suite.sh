@@ -374,6 +374,9 @@ mk ENG-106; jq -nc --arg t "$(ago 6)" --argjson rw "$RWU" '{issue:"ENG-106",repo
 BOT_SENT=$((NOW_EPOCH - 5 * 60))
 mk ENG-107; jq -nc --arg t "$(ago 5)" '{issue:"ENG-107",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-107/state.json"
 mk ENG-108; jq -nc --arg t "$(ago 20)" '{issue:"ENG-108",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-108/state.json"
+BOT20_SENT=$((NOW_EPOCH - 20 * 60))
+mk ENG-121; jq -nc --arg t "$(ago 20)" --arg w "$(ago 19)" '{issue:"ENG-121",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botWorkingAt:$w,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-121/state.json"
+mk ENG-122; jq -nc --arg t "$(ago 20)" --arg w "$(ago 25)" '{issue:"ENG-122",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botWorkingAt:$w,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-122/state.json"
 mk ENG-109; jq -nc --arg t "$(ago 5)" '{issue:"ENG-109",repo:"acme/test-app",stage:"merge-queue",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-109/state.json"
 mk ENG-110; jq -nc --arg t "$(ago 120)" '{issue:"ENG-110",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-110/state.json"
 mk ENG-111; jq -nc --arg t "$(ago 38)" '{issue:"ENG-111",repo:"acme/test-app",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-111/state.json"
@@ -413,6 +416,9 @@ ok "future reviewWaitUntil: raw epoch never appears in output" "! grep -Fq '$RWU
 BOT_EXPECT=$(iso_at $((BOT_SENT + 600)))
 okj "bot review inside reply window gives waiting-reviews and bot timeoutAt" "(.claims | any(.[]; .issue == \"ENG-107\" and .status == \"waiting-reviews\" and .statusReason == \"bot review requested, no reply yet\" and .timeoutAt == \"$BOT_EXPECT\" and .review.route == \"bot\"))" "$T/log/out"
 okj "bot review past reply window gives stuck / past the time limit" '.claims | any(.[]; .issue == "ENG-108" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
+BOT_HARD_EXPECT=$(iso_at $((BOT20_SENT + 180 * 60)))
+okj "fresh botWorkingAt at 20 minutes keeps waiting-reviews with the hard limit deadline" "(.claims | any(.[]; .issue == \"ENG-121\" and .status == \"waiting-reviews\" and .statusReason == \"bot review requested, no reply yet\" and .timeoutAt == \"$BOT_HARD_EXPECT\" and .review.route == \"bot\"))" "$T/log/out"
+okj "botWorkingAt older than botSentAt at 20 minutes is stuck" '.claims | any(.[]; .issue == "ENG-122" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
 okj "merge-queue inside its limit gives merging / stage is merge-queue" '.claims | any(.[]; .issue == "ENG-109" and .status == "merging" and .statusReason == "stage is merge-queue")' "$T/log/out"
 okj "old lastProgressAt gives stuck / past the time limit" '.claims | any(.[]; .issue == "ENG-110" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
 okj "80 percent of stage limit gives at-risk / stage reason" '.claims | any(.[]; .issue == "ENG-111" and .status == "at-risk" and .statusReason == "past 70 percent of the stage time limit")' "$T/log/out"
@@ -431,7 +437,19 @@ ok "status rules: no raw result log text appears" "! grep -Fq 'SECRET_RESULT' '$
 okj "ownerQueue has approve-merge since awaitingSince and decision since stageStartedAt" "(.ownerQueue | map({type: .type, issue: .issue, since: .since, title: .title, url: .url}) == [{\"type\":\"approve-merge\",\"issue\":\"ENG-102\",\"since\":\"$(ago 8)\",\"title\":null,\"url\":null},{\"type\":\"decision\",\"issue\":\"ENG-103\",\"since\":\"$(ago 4)\",\"title\":null,\"url\":null}])" "$T/log/out"
 okj "recorded wait holds are absent from ownerQueue while the bare hold is present" '(.ownerQueue | map(.issue) | index("ENG-103")) != null and (.ownerQueue | map(.issue) | index("ENG-115")) == null and (.ownerQueue | map(.issue) | index("ENG-116")) == null' "$T/log/out"
 okj "ownerQueue rows are unique by issue" '((.ownerQueue | map(.issue) | length) == (.ownerQueue | map(.issue) | unique | length))' "$T/log/out"
-okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 13 and .limits.held == 5' "$T/log/out"
+okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 15 and .limits.held == 5' "$T/log/out"
+
+echo "--- 8a. a worker hard cap smaller than the bot reply timeout bounds the bot deadline"
+new_fx '.limits.workerHardCapMinutes=5 | .stageRouting.botReplyTimeoutMinutes=10'
+mkdir -p "$FX/state/claims/test-app/ENG-123" "$FX/state/claims/test-app/ENG-124"
+BOT_CLAMP_SENT=$((NOW_EPOCH - 4 * 60))
+mk ENG-123; jq -nc --arg t "$(ago 6)" '{issue:"ENG-123",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-123/state.json"
+mk ENG-124; jq -nc --arg t "$(ago 4)" '{issue:"ENG-124",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-124/state.json"
+run_sf "$FX"
+ok "bot deadline clamp fixture exits 0" "[ $RC = 0 ]"
+BOT_CLAMP_EXPECT=$(iso_at $((BOT_CLAMP_SENT + 5 * 60)))
+okj "bot reply timeout above the worker hard cap is clamped to the hard cap" '.claims | any(.[]; .issue == "ENG-123" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
+okj "clamped bot deadline gives waiting-reviews with the hard cap timeoutAt" "(.claims | any(.[]; .issue == \"ENG-124\" and .status == \"waiting-reviews\" and .statusReason == \"bot review requested, no reply yet\" and .timeoutAt == \"$BOT_CLAMP_EXPECT\" and .review.route == \"bot\"))" "$T/log/out"
 
 echo "--- 8b. recorded wait fields on a claim that is not on hold never fill blockedBy"
 new_fx
@@ -930,9 +948,12 @@ for spec in \
     '{issue: $key, repo: "acme/test-app", stage: $st, stageStartedAt: $t, dispatchId: $d} + $extra' \
     > "$FX/state/claims/test-app/$key/state.json"
 done
-mkdir -p "$FX/state/claims/test-app/ENG-603" "$FX/state/claims/test-app/ENG-604"
+mkdir -p "$FX/state/claims/test-app/ENG-603" "$FX/state/claims/test-app/ENG-604" "$FX/state/claims/test-app/ENG-619"
+ROUTE_OLD=$(hago_s 20)
 jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 20)" '{issue: "ENG-603", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route"}' > "$FX/state/claims/test-app/ENG-603/state.json"
 jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 200)" '{issue: "ENG-604", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-old"}' > "$FX/state/claims/test-app/ENG-604/state.json"
+jq -nc --arg t "$(hago_s 3600)" --arg r "$ROUTE_OLD" '{issue: "ENG-619", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route-old"}' > "$FX/state/claims/test-app/ENG-619/state.json"
+ROUTE_OLD_TIMEOUT=$(epoch_to_iso $(( $(iso_epoch "$ROUTE_OLD") + 45 * 60 )))
 COMPLETED_MS=$(jq -rn --arg t "$(hago_s 20)" '$t | sub("Z$"; ".123Z")')
 FUTURE_60=$(epoch_to_iso $((HG_NOW + 60)))
 FUTURE_5=$(epoch_to_iso $((HG_NOW + 5)))
@@ -950,6 +971,7 @@ WMAP=$(jq -nc \
       projection: {stage: {detail: "settled"}}
     }},
     "disp-handover-route": {ok: true, result: {stage: "settled"}},
+    "disp-handover-route-old": {ok: true, result: {stage: "settled"}},
     "disp-handover-old": {ok: true, result: {
       dispatch: {completedAt: $old_completed},
       worker: {state: "succeeded", stage: "settled"},
@@ -980,6 +1002,7 @@ check_shape "handover window" "$T/log/out"
 okj "recent stage change with settled worker gives working and handover reason" '.claims | any(.[]; .issue == "ENG-601" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
 okj "old stage with worker completed 20 seconds ago (milliseconds) gives working and handover reason" '.claims | any(.[]; .issue == "ENG-602" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
 okj "old stage with recent reviewRouteAt on worker-fallback gives working and handover reason" '.claims | any(.[]; .issue == "ENG-603" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
+okj "old stage with recent reviewRouteAt gives working and a fresh stage deadline" '.claims | any(.[]; .issue == "ENG-619" and .status == "working" and .statusReason == "handing over to the next worker" and .lastProgressAt == "'"$ROUTE_OLD"'" and .timeoutAt == "'"$ROUTE_OLD_TIMEOUT"'")' "$T/log/out"
 okj "all three change times older than 120 seconds gives stuck" '.claims | any(.[]; .issue == "ENG-604" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "recent handover past the stage time limit gives stuck at once" '.claims | any(.[]; .issue == "ENG-605" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "recent heartbeatAt alone with an old stage gives stuck" '.claims | any(.[]; .issue == "ENG-606" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"

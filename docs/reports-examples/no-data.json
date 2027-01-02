@@ -36,5 +36,155 @@
       },
       "data": null
     }
+  },
+  "refresh": {
+    "running": false,
+    "startedAt": "2026-12-21T09:50:00Z",
+    "finishedAt": "2026-12-21T09:50:01Z",
+    "trigger": "request",
+    "outcome": "ok"
+  },
+  "slowReports": {
+    "tokens": {
+      "state": "no-data",
+      "message": "no data",
+      "calculatedAt": null,
+      "ageSeconds": null,
+      "lastAttemptAt": null,
+      "problem": null,
+      "period": null,
+      "data": null
+    },
+    "conversationSize": {
+      "state": "no-data",
+      "message": "no data",
+      "calculatedAt": null,
+      "ageSeconds": null,
+      "lastAttemptAt": null,
+      "problem": null,
+      "period": null,
+      "data": null
+    },
+    "mergeTimes": {
+      "problem": null,
+      "repositories": [
+        {
+          "project": "Acme Storefront",
+          "repository": "storefront",
+          "state": "no-data",
+          "message": "no data",
+          "calculatedAt": null,
+          "ageSeconds": null,
+          "lastAttemptAt": null,
+          "problem": null,
+          "period": null,
+          "data": null
+        }
+      ]
+    }
+  },
+  "history": {
+    "factory": [
+      {
+        "day": "2026-12-15",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      },
+      {
+        "day": "2026-12-16",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      },
+      {
+        "day": "2026-12-17",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      },
+      {
+        "day": "2026-12-18",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      },
+      {
+        "day": "2026-12-19",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      },
+      {
+        "day": "2026-12-20",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      },
+      {
+        "day": "2026-12-21",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      }
+    ],
+    "repositories": [
+      {
+        "day": "2026-12-15",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      },
+      {
+        "day": "2026-12-16",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      },
+      {
+        "day": "2026-12-17",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      },
+      {
+        "day": "2026-12-18",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      },
+      {
+        "day": "2026-12-19",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      },
+      {
+        "day": "2026-12-20",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      },
+      {
+        "day": "2026-12-21",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      }
+    ]
   }
 }

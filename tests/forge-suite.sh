@@ -97,6 +97,10 @@ case "$*" in
     [ "${STUB_PROTECTION_FAIL:-0}" = 1 ] && { echo "${STUB_PROTECTION_FAIL_TEXT:-stub protection failure}" >&2; exit 1; }
     if [ -n "${STUB_PROTECTION_JSON:-}" ]; then printf '%s\n' "$STUB_PROTECTION_JSON"; else echo '{"required_status_checks":{"strict":false}}'; fi
     exit 0;;
+  "api rate_limit")
+    [ "${STUB_RATE_FAIL:-0}" = 1 ] && { echo "stub rate limit failure" >&2; exit 1; }
+    if [ -n "${STUB_RATE_RAW:-}" ]; then printf '%s\n' "$STUB_RATE_RAW"; else echo '{"resources":{"core":{"remaining":4321}}}'; fi
+    exit 0;;
   "api -X POST repos/acme/repo/git/refs "*)
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     echo '{"ref":"refs/heads/factory/batch/test-app-1","object":{"sha":"basetip000"}}'; exit 0;;
@@ -382,6 +386,14 @@ ok "cr_repo_info returns {defaultBranch,permission}" "echo \"\$OUT\" | jq -e '.d
 ok "cr_auth_check exits 0 when signed in" "run 'cr_auth_check' >/dev/null; [ \$? = 0 ]"
 OUT=$(run 'cr_whoami')
 ok "cr_whoami returns the signed-in login" "[ \"\$OUT\" = octocat ]"
+OUT=$(run 'cr_rate_left acme/repo')
+ok "cr_rate_left returns the remaining core API calls" "[ \"\$OUT\" = 4321 ] && grep -q '^gh api rate_limit' '$STUB_LOG'"
+OUT=$(STUB_RATE_RAW='{"rate":{"remaining":123}}' run 'cr_rate_left acme/repo')
+ok "cr_rate_left falls back to the legacy top-level rate remaining count" "[ \"\$OUT\" = 123 ]"
+rc=0; STUB_RATE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_rate_left acme/repo" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed cr_rate_left call exits nonzero and prints nothing on stdout" "[ $rc -ne 0 ]"
+rc=0; STUB_RATE_RAW='{"resources":{"core":{"remaining":"many"}}}' bash -c ". '$D/bin/forge.sh'; cr_rate_left acme/repo" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_rate_left rejects a non-numeric remaining count" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_label_list acme/repo')
 ok "cr_label_list returns the label names" "[ \"\$OUT\" = bug ]"
 

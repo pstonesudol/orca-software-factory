@@ -1350,6 +1350,43 @@ ho_wd_claim disp-1
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/wd-f4-live" 2>&1; rc=$?
 ok "F4 ordinary timeout, live active worker, no handover: one worker-show call as before" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 1 ] && grep -q 'ok ENG-1: stage dev idle .*live and active' '$T/log/wd-f4-live'"
 
+echo "--- DEV-864: a waiting bot review is kept until recover.sh decides the fallback"
+bot_wd_claim() { # SENT ROUTE REPLY
+  state review "$OLD" "$OLD" "$OLD"
+  jq --arg t "$1" --arg rt "$2" --arg r "$3" '
+    del(.reviewRoute, .botSentAt, .botReplyAt)
+    | .reviewRoute=$rt | .botSentAt=$t
+    | if $r != "" then .botReplyAt=$r else . end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+for mins in 60 185; do
+  bot_wd_claim "$(utc_ago "$mins" M)" bot ""
+  cp "$F" "$T/wd86-$mins.before"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  watchdog
+  ok "DEV-864 waiting bot review at $mins minutes is kept with the waiting line" "grep -qx 'ok ENG-1: bot review waiting, recover.sh decides the fallback' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog' && cmp -s '$F' '$T/wd86-$mins.before'"
+  ok "DEV-864 waiting bot review at $mins minutes logs the keep and calls no bot chats or worker tool" "grep -q 'bot review waiting, recover.sh decides the fallback' '$SFT/logs/factory.jsonl' && ! grep -q '^orca bot chats' '$STUB_LOG' && ! grep -q '^orca orchestration worker-' '$STUB_LOG'"
+done
+bot_wd_claim "$(utc_ago 230 M)" bot ""
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+watchdog
+ok "DEV-864 waiting bot review past cap plus stage limit is released" "grep -q 'WOULD release ENG-1: stage review idle .*m (limit 45m)' '$T/log/watchdog' && ! grep -q 'bot review waiting' '$T/log/watchdog'"
+bot_wd_claim "$(utc_ago 60 M)" bot "$(utc_ago 30 M)"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+watchdog
+ok "DEV-864 with botReplyAt set the old release behaviour stays" "grep -q 'WOULD release ENG-1: stage review idle .*m (limit 45m)' '$T/log/watchdog' && ! grep -q 'bot review waiting' '$T/log/watchdog'"
+bot_wd_claim "$(utc_ago 60 M)" worker-fallback ""
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+watchdog
+ok "DEV-864 on worker-fallback the old release behaviour stays" "grep -q 'WOULD release ENG-1: stage review idle .*m (limit 45m)' '$T/log/watchdog' && ! grep -q 'bot review waiting' '$T/log/watchdog'"
+bot_wd_claim "" bot ""
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+watchdog
+ok "DEV-864 missing botSentAt gets no exemption" "grep -q 'WOULD release ENG-1: stage review idle .*m (limit 45m)' '$T/log/watchdog' && ! grep -q 'bot review waiting' '$T/log/watchdog'"
+bot_wd_claim "$(utc_ago 60 M)" bot ""
+set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" watchdog
+ok "DEV-864 permanent CI failure still releases a waiting bot review" "grep -q 'WOULD release ENG-1: stage review idle .*m (limit 45m)' '$T/log/watchdog' && ! grep -q 'bot review waiting' '$T/log/watchdog'"
 echo "--- draft during QA never triggers a CI release but still obeys the QA worker timeout and hard cap"
 jq '.repositories["Test App"].draftDuringQa=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 state qa "$OLD" "$NOW" "$OLD"; set_pr 5

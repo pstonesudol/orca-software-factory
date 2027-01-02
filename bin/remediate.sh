@@ -757,15 +757,22 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "skip $K PR $PR: waiting for automated reviews (the watchdog handles it)"
     unlock_claim; continue
   fi
-  # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
-  # do not start a fix worker for its claim until the bot replies or the reply timeout passes.
-  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
-    BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
-    if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
-    if [ "$BOTAGE" -lt "$BOTTO" ]; then
-      echo "skip $K PR $PR: bot review running (${BOTAGE} of ${BOTTO} minutes)"
-      unlock_claim; continue
-    fi
+  # A bot code review still inside its reply window, or past it with a chat that is still working or unreadable,
+  # is healthy work in flight (the same bot_wait_state guard as recover.sh): do not start a fix worker for its
+  # claim until the bot replies, the chat stops or goes silent, or the worker hard limit is reached.
+  if [ "$STAGE" = "review" ] && bot_review_waiting "$F"; then
+    bot_wait_state "$K" "$F"
+    case "$BOT_WAIT" in
+      window)
+        echo "skip $K PR $PR: bot review running (${BOTAGE} of ${BOTTO} minutes)"
+        unlock_claim; continue;;
+      working)
+        echo "skip $K PR $PR: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP})"
+        unlock_claim; continue;;
+      unreadable)
+        echo "skip $K PR $PR: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP})"
+        unlock_claim; continue;;
+    esac
   fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then
     case "$(hold_kind "$F")" in
@@ -1362,10 +1369,10 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
     # The route comes from the same policy key the initial post-push review request and
     # bin/recover.sh's own review relaunch read; a bot-routed request is a message, not a
-    # worker, so it needs no capacity slot, and bin/recover.sh's existing botReplyTimeoutMinutes
-    # fallback (stage review, reviewRoute bot, no botReplyAt) already covers a bot that never
-    # answers, the same as any other bot-routed review, once review-stage.sh start records
-    # reviewRoute and moves the claim to stage review below.
+    # worker, so it needs no capacity slot, and bin/recover.sh's bot_wait_state fallback (stage
+    # review, reviewRoute bot, no botReplyAt) already covers a bot that stops, goes silent or
+    # reaches the worker hard limit, the same as any other bot-routed review, once
+    # review-stage.sh start records reviewRoute and moves the claim to stage review below.
     if [ "$(policy '.stageRouting.codeReviewer // "worker"')" = bot ]; then
       if [ "$DRY" = 1 ]; then
         echo "WOULD request a bot review for $K: PR $PR has no fixable blocker and no approval for the current head"

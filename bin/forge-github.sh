@@ -410,6 +410,16 @@ forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt
   printf '%s\n' "$out"
 }
 
+forge_github_rate_left() { # REPO -> remaining core API calls as a non-negative integer
+  local raw out
+  raw=$(gh api rate_limit) || return $?
+  out=$(printf '%s' "$raw" | jq -r '(.resources.core.remaining // .rate.remaining) // empty' 2>/dev/null) || return 1
+  case "$out" in
+    ''|*[!0-9]*) echo "forge-github: could not read the remaining API calls for $1" >&2; return 1;;
+  esac
+  printf '%s\n' "$out"
+}
+
 forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]
   local out rc
   # Filter the label after slurping, with --arg, so a label name can never become part of the jq program text.

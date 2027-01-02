@@ -392,6 +392,19 @@ jq '.limits.maxRemediationAttempts=2 | del(.stageRouting.codeReviewer)' "$SFT/in
 rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-864: no fix worker past the reply limit while the bot chat is running"
+jq '.stageRouting.codeReviewer="worker" | .stageRouting.botReplyTimeoutMinutes=10 | .limits.workerHardCapMinutes=180' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim review 0
+jq --arg t "$(utc_ago 11 M)" '.reviewRoute="bot" | .botSentAt=$t | .botChatId="chat-1" | del(.botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"open","at":1767139200000}}]}}' run)
+ok "DEV-864 no fix worker while the chat is still working" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'bot review chat still working' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null"
+claim review 0
+jq --arg t "$(utc_ago 11 M)" '.reviewRoute="bot" | .botSentAt=$t | .botChatId="chat-1" | del(.botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_BOT_CHATS_JSON='{"ok":true,"result":{"chats":[{"id":"chat-1","closed":false,"lastActivityAt":1767139200000,"lastTurn":{"state":"settled","at":1767139200000,"outcome":"success"}}]}}' run)
+ok "DEV-864 a settled chat starts the fix worker" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 echo "--- draft during QA is skipped by remediate only when draftDuringQa is on"
 jq '.repositories["Test App"].draftDuringQa=false' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 claim released 0

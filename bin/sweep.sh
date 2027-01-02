@@ -311,7 +311,8 @@ job_main() {
   # docs/playbook/health-sweep.md owns this list; keep the two in step. These lines are the dry
   # runs of scripts the job ran before the second gate (approvals, release-holds, watchdog and
   # recover) whose actions are routine and retried on the next sweep, including the merge.sh
-  # launches the job itself made and any script error is already a failure report.
+  # launches the job itself made and any script error is already a failure report. A failed
+  # resume or hold clear line from the real run is recorded as a failure by record_failed_lines.
   health_second_gate_quiet() { # LINE
     case "$1" in
       "dry-run approvals WOULD "*) return 0;;
@@ -358,6 +359,29 @@ job_main() {
   step_failure() { # NAME RC FILE
     case "$2" in 0|5) return 0;; esac
     record_failure "$1" "$2" "$3"
+  }
+  # record_failed_lines NAME FILE: bin/recover.sh and bin/release-holds.sh print a failed resume
+  # or hold clear line and still exit 0, so record matching whole lines as a failure for the
+  # health report. Any other script name does nothing. For recover.sh, drop a line when
+  # FACTORY_START_FAILURES already names that ticket: bin/run.sh records the failed start better
+  # with stage, exit code and reason, while the recover line stays the fallback for a start that
+  # failed without a record. release-holds.sh lines are never dropped because a failed hold clear
+  # happens before any worker start.
+  record_failed_lines() { # NAME FILE
+    local name=$1 file=$2 pattern matched
+    case "$name" in
+      recover.sh) pattern='^resume of [A-Za-z][A-Za-z0-9]*-[0-9]+ failed$';;
+      release-holds.sh) pattern='^skip [A-Za-z][A-Za-z0-9]*-[0-9]+: cannot clear (hold|blockerIssue|stale blockerIssue)$';;
+      *) return 0;;
+    esac
+    matched="$work/failed-lines.$$.$name"
+    grep -aE -- "$pattern" "$file" > "$matched" 2>/dev/null || return 0
+    if [ "$name" = recover.sh ] && [ -s "${FACTORY_START_FAILURES:-}" ]; then
+      awk 'NR==FNR{seen[$1]=1;next} !($3 in seen)' "$FACTORY_START_FAILURES" "$matched" > "$matched.new" 2>/dev/null \
+        && mv "$matched.new" "$matched"
+    fi
+    [ -s "$matched" ] || return 0
+    record_failure "$name" 1 "$matched"
   }
   run_handoffs() {
     run_script handoffs.sh "$SF/bin/handoffs.sh" list
@@ -471,6 +495,7 @@ job_main() {
           for cmd in approvals.sh release-holds.sh watchdog.sh recover.sh remediate.sh; do
             run_script "$cmd" "$SF/bin/$cmd"
             step_failure "$cmd" "$LAST_RC" "$LAST_OUT"
+            record_failed_lines "$cmd" "$LAST_OUT"
             if [ "$cmd" = remediate.sh ]; then
               # A multi-project sweep exits nonzero when any one project fails; still collect
               # every project's bot-review line so its review is requested.

@@ -12,8 +12,15 @@
 #     is applied, whatever its mergeable state (bin/remediate.sh applies the limits; it decides the next step: restarts
 #     the fix worker, waits on CI, continues the merge queue or starts a review, or reports a blocker it cannot fix;
 #     no attempt is charged here and no merge is rerun); closed or no PR -> reset
-#   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
-#     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
+#   stage review, reviewRoute bot, no botReplyAt : skip and use no attempt inside stageRouting.botReplyTimeoutMinutes,
+#     and past it while the bot chat is still working or cannot be read, bounded by limits.workerHardCapMinutes; once
+#     the chat is stopped or silent, or at the hard limit -> fall back to the worker route once. Working means the
+#     chat's last turn state is open (running is also accepted because the owner answer names it), stopped means the
+#     chat is closed or missing, and silent means the chat is not closed and has no active turn (owner answer 4).
+#     Decided before the
+#     ordinary idle deferral and the attempt cap. The route change records reviewRouteAt, which counts as progress
+#     like a stage change, so a fallback that starts no worker gets the ordinary stage timeout to retry instead of
+#     being skipped as idle at once.
 #   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
 #     handled like ci-wait/merge-queue (never relaunched; no PR resets the claim)
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
@@ -267,6 +274,31 @@ for K in $("$SF/bin/claimctl.sh" active); do
     fi
     unlock_claim; continue
   fi
+  # A bot review still inside its reply window, or past it with a chat that is still working or unreadable, is
+  # healthy work in flight: no worker will start for it, so this is decided before the ordinary idle deferral and
+  # before the attempt cap. Watchdog.sh keeps a waiting bot review for up to the worker hard cap plus the stage
+  # limit and leaves the fallback to recover.sh, so a review that outlives the ordinary stage timeout must still be
+  # checked here and fall back at the hard limit instead of being skipped as idle. Otherwise a claim whose earlier
+  # stages used up the attempts is released as needs-human in the middle of a good review.
+  BOTWAIT=0 # 1 = bot review still waiting (window, working or unreadable), 2 = fallback due, 0 = not the bot-wait case
+  if [ "$CHAIN_UNREADABLE" = 0 ] && bot_review_waiting "$F"; then
+    bot_wait_state "$K" "$F"
+    case "$BOT_WAIT" in
+      window|working|unreadable) BOTWAIT=1;;
+      *) BOTWAIT=2;;
+    esac
+  fi
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 1 ] \
+    && [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" != true ]; then
+    case "$BOT_WAIT" in
+      window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes) [repo=$REPO_GH]";;
+      working)
+        [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" botWorkingAt "$(date -u +%FT%TZ)"
+        echo "skip $K: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
+      unreadable) echo "skip $K: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
+    esac
+    unlock_claim; continue
+  fi
   # A draft pull request open while QA runs is still QA work: remember whether this claim is one so
   # the pending-CI exemption below never treats it as a merge-stage PR, and relaunch its dead QA
   # worker without counting an attempt after the start mark probe. This read never skips the claim
@@ -290,11 +322,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
       esac
     fi
   fi
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 0 ] && [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
   # A draft in QA is never such a merge-stage wait.
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ] && [ "$DRAFT_QA" = 0 ] && [ "$DRAFT_QA_UNKNOWN" = 0 ]; then
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ] && [ "$DRAFT_QA" = 0 ] && [ "$DRAFT_QA_UNKNOWN" = 0 ]; then
     CPR=$(claim_pr_number "$F")
     if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
       CLRC=0
@@ -388,16 +420,18 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
     echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
   fi
-  # A bot review inside its reply window is healthy work in flight: the bot is running and no
-  # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
-  # earlier stages used up the attempts is released as needs-human in the middle of a good review.
-  BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
-    BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
-    if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
-    if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
+  # The bot wait was decided before the idle deferral. Skip a waiting chat here once the approval check above has
+  # ruled out a recorded approval for the current head; a stale approval is ignored and takes the same wait.
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && [ "$BOTWAIT" = 1 ]; then
+    case "$BOT_WAIT" in
+      window) echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes) [repo=$REPO_GH]";;
+      working)
+        [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" botWorkingAt "$(date -u +%FT%TZ)"
+        echo "skip $K: bot review chat still working (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
+      unreadable) echo "skip $K: bot review chat could not be read (${BOTAGE} minutes, hard limit ${BOTCAP}) [repo=$REPO_GH]";;
+    esac
+    unlock_claim; continue
   fi
-  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; unlock_claim; continue; fi
   HANDBACK_RC=1
   if [ "$CHAIN_UNREADABLE" = 0 ]; then
     handback_check "$K" "$F" "$DRY"
@@ -707,10 +741,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
      relaunch_worker "$K" "$NS" "$A";;
    review)
      if [ "$BOTWAIT" = 2 ]; then
-       if [ $DRY = 1 ]; then echo "WOULD fall back $K: no bot reply in ${BOTAGE} minutes (limit $BOTTO)"
+       if [ $DRY = 1 ]; then echo "WOULD fall back $K: no bot reply in ${BOTAGE} minutes (limit $BOTTO, reason: ${BOT_WAIT_REASON:-no request time})"
        else
          "$SF/bin/claimctl.sh" set-field "$K" reviewRoute worker-fallback
-         log "$K" review "bot review got no reply in ${BOTAGE} minutes (limit $BOTTO), falling back to the worker route"
+         log "$K" review "bot review got no reply in ${BOTAGE} minutes (limit $BOTTO, reason: ${BOT_WAIT_REASON:-no request time}), falling back to the worker route"
        fi
      fi
      relaunch_worker "$K" "$STAGE" "$A";;

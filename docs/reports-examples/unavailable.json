@@ -36,5 +36,556 @@
       },
       "data": null
     }
+  },
+  "refresh": {
+    "running": false,
+    "startedAt": "2026-12-21T09:50:00Z",
+    "finishedAt": "2026-12-21T09:55:00Z",
+    "trigger": "request",
+    "outcome": "failed"
+  },
+  "slowReports": {
+    "tokens": {
+      "state": "unavailable",
+      "message": "report unavailable",
+      "calculatedAt": null,
+      "ageSeconds": null,
+      "lastAttemptAt": "2026-12-21T09:54:00Z",
+      "problem": "report failed",
+      "period": null,
+      "data": null
+    },
+    "conversationSize": {
+      "state": "ok",
+      "message": null,
+      "calculatedAt": "2026-12-21T09:54:30Z",
+      "ageSeconds": 300,
+      "lastAttemptAt": "2026-12-21T09:54:20Z",
+      "problem": null,
+      "period": {
+        "days": 1,
+        "from": "2026-12-20T09:54:30Z",
+        "to": "2026-12-21T09:54:30Z"
+      },
+      "data": {
+        "complete": true,
+        "sources": [
+          {
+            "name": "opencode",
+            "status": "ok"
+          },
+          {
+            "name": "claude",
+            "status": "ok"
+          }
+        ],
+        "limit": 200000,
+        "workers": {
+          "measured": 8,
+          "overLimit": 1,
+          "notMeasured": 2,
+          "largest": 215000
+        },
+        "leads": {
+          "measured": 2,
+          "overLimit": 0,
+          "notMeasured": 0,
+          "largest": 145000
+        }
+      }
+    },
+    "mergeTimes": {
+      "problem": null,
+      "repositories": [
+        {
+          "project": "Acme Storefront",
+          "repository": "storefront",
+          "state": "unavailable",
+          "message": "report unavailable",
+          "calculatedAt": null,
+          "ageSeconds": null,
+          "lastAttemptAt": "2026-12-21T09:54:40Z",
+          "problem": "report failed",
+          "period": null,
+          "data": null
+        }
+      ]
+    }
+  },
+  "history": {
+    "factory": [
+      {
+        "day": "2026-12-15",
+        "missing": false,
+        "tokens": {
+          "freshInput": 60,
+          "cacheWrite": 12,
+          "cacheRead": 30,
+          "output": 18,
+          "total": 120
+        },
+        "cost": {
+          "totalUsd": 1.25,
+          "perMergedPullRequestUsd": 0.625,
+          "unpricedTokens": 5
+        },
+        "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
+          "limit": 200000,
+          "workers": {
+            "measured": 8,
+            "overLimit": 1,
+            "notMeasured": 2,
+            "largest": 215000
+          },
+          "leads": {
+            "measured": 2,
+            "overLimit": 0,
+            "notMeasured": 0,
+            "largest": 145000
+          }
+        }
+      },
+      {
+        "day": "2026-12-16",
+        "missing": false,
+        "tokens": {
+          "freshInput": 60,
+          "cacheWrite": 12,
+          "cacheRead": 30,
+          "output": 18,
+          "total": 120
+        },
+        "cost": {
+          "totalUsd": 1.25,
+          "perMergedPullRequestUsd": 0.625,
+          "unpricedTokens": 5
+        },
+        "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
+          "limit": 200000,
+          "workers": {
+            "measured": 8,
+            "overLimit": 1,
+            "notMeasured": 2,
+            "largest": 215000
+          },
+          "leads": {
+            "measured": 2,
+            "overLimit": 0,
+            "notMeasured": 0,
+            "largest": 145000
+          }
+        }
+      },
+      {
+        "day": "2026-12-17",
+        "missing": true,
+        "tokens": null,
+        "cost": null,
+        "conversationSize": null
+      },
+      {
+        "day": "2026-12-18",
+        "missing": false,
+        "tokens": {
+          "freshInput": 60,
+          "cacheWrite": 12,
+          "cacheRead": 30,
+          "output": 18,
+          "total": 120
+        },
+        "cost": {
+          "totalUsd": 1.25,
+          "perMergedPullRequestUsd": 0.625,
+          "unpricedTokens": 5
+        },
+        "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
+          "limit": 200000,
+          "workers": {
+            "measured": 8,
+            "overLimit": 1,
+            "notMeasured": 2,
+            "largest": 215000
+          },
+          "leads": {
+            "measured": 2,
+            "overLimit": 0,
+            "notMeasured": 0,
+            "largest": 145000
+          }
+        }
+      },
+      {
+        "day": "2026-12-19",
+        "missing": false,
+        "tokens": {
+          "freshInput": 60,
+          "cacheWrite": 12,
+          "cacheRead": 30,
+          "output": 18,
+          "total": 120
+        },
+        "cost": {
+          "totalUsd": 1.25,
+          "perMergedPullRequestUsd": 0.625,
+          "unpricedTokens": 5
+        },
+        "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
+          "limit": 200000,
+          "workers": {
+            "measured": 8,
+            "overLimit": 1,
+            "notMeasured": 2,
+            "largest": 215000
+          },
+          "leads": {
+            "measured": 2,
+            "overLimit": 0,
+            "notMeasured": 0,
+            "largest": 145000
+          }
+        }
+      },
+      {
+        "day": "2026-12-20",
+        "missing": false,
+        "tokens": {
+          "freshInput": 60,
+          "cacheWrite": 12,
+          "cacheRead": 30,
+          "output": 18,
+          "total": 120
+        },
+        "cost": {
+          "totalUsd": 1.25,
+          "perMergedPullRequestUsd": 0.625,
+          "unpricedTokens": 5
+        },
+        "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
+          "limit": 200000,
+          "workers": {
+            "measured": 8,
+            "overLimit": 1,
+            "notMeasured": 2,
+            "largest": 215000
+          },
+          "leads": {
+            "measured": 2,
+            "overLimit": 0,
+            "notMeasured": 0,
+            "largest": 145000
+          }
+        }
+      },
+      {
+        "day": "2026-12-21",
+        "missing": false,
+        "tokens": {
+          "freshInput": 60,
+          "cacheWrite": 12,
+          "cacheRead": 30,
+          "output": 18,
+          "total": 120
+        },
+        "cost": {
+          "totalUsd": 1.25,
+          "perMergedPullRequestUsd": 0.625,
+          "unpricedTokens": 5
+        },
+        "conversationSize": {
+          "complete": true,
+          "sources": [
+            {
+              "name": "opencode",
+              "status": "ok"
+            },
+            {
+              "name": "claude",
+              "status": "ok"
+            }
+          ],
+          "limit": 200000,
+          "workers": {
+            "measured": 8,
+            "overLimit": 1,
+            "notMeasured": 2,
+            "largest": 215000
+          },
+          "leads": {
+            "measured": 2,
+            "overLimit": 0,
+            "notMeasured": 0,
+            "largest": 145000
+          }
+        }
+      }
+    ],
+    "repositories": [
+      {
+        "day": "2026-12-15",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": false,
+        "mergeTimes": {
+          "sampled": 3,
+          "truncated": false,
+          "updatesFromMain": {
+            "mean": 1.5,
+            "max": 3
+          },
+          "ciRuns": {
+            "mean": 2.0
+          },
+          "runnerQueueWaitSeconds": {
+            "mean": 12.5,
+            "median": 10.0,
+            "slowestTenth": 30.0
+          },
+          "approvals": {
+            "kept": 2,
+            "cancelled": 1
+          },
+          "openToMergeSeconds": {
+            "median": 3600.0,
+            "slowestTenth": 7200.0
+          },
+          "approvalToMergeSeconds": {
+            "median": 600.0,
+            "slowestTenth": 1200.0
+          }
+        }
+      },
+      {
+        "day": "2026-12-16",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": false,
+        "mergeTimes": {
+          "sampled": 3,
+          "truncated": false,
+          "updatesFromMain": {
+            "mean": 1.5,
+            "max": 3
+          },
+          "ciRuns": {
+            "mean": 2.0
+          },
+          "runnerQueueWaitSeconds": {
+            "mean": 12.5,
+            "median": 10.0,
+            "slowestTenth": 30.0
+          },
+          "approvals": {
+            "kept": 2,
+            "cancelled": 1
+          },
+          "openToMergeSeconds": {
+            "median": 3600.0,
+            "slowestTenth": 7200.0
+          },
+          "approvalToMergeSeconds": {
+            "median": 600.0,
+            "slowestTenth": 1200.0
+          }
+        }
+      },
+      {
+        "day": "2026-12-17",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": true,
+        "mergeTimes": null
+      },
+      {
+        "day": "2026-12-18",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": false,
+        "mergeTimes": {
+          "sampled": 3,
+          "truncated": false,
+          "updatesFromMain": {
+            "mean": 1.5,
+            "max": 3
+          },
+          "ciRuns": {
+            "mean": 2.0
+          },
+          "runnerQueueWaitSeconds": {
+            "mean": 12.5,
+            "median": 10.0,
+            "slowestTenth": 30.0
+          },
+          "approvals": {
+            "kept": 2,
+            "cancelled": 1
+          },
+          "openToMergeSeconds": {
+            "median": 3600.0,
+            "slowestTenth": 7200.0
+          },
+          "approvalToMergeSeconds": {
+            "median": 600.0,
+            "slowestTenth": 1200.0
+          }
+        }
+      },
+      {
+        "day": "2026-12-19",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": false,
+        "mergeTimes": {
+          "sampled": 3,
+          "truncated": false,
+          "updatesFromMain": {
+            "mean": 1.5,
+            "max": 3
+          },
+          "ciRuns": {
+            "mean": 2.0
+          },
+          "runnerQueueWaitSeconds": {
+            "mean": 12.5,
+            "median": 10.0,
+            "slowestTenth": 30.0
+          },
+          "approvals": {
+            "kept": 2,
+            "cancelled": 1
+          },
+          "openToMergeSeconds": {
+            "median": 3600.0,
+            "slowestTenth": 7200.0
+          },
+          "approvalToMergeSeconds": {
+            "median": 600.0,
+            "slowestTenth": 1200.0
+          }
+        }
+      },
+      {
+        "day": "2026-12-20",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": false,
+        "mergeTimes": {
+          "sampled": 3,
+          "truncated": false,
+          "updatesFromMain": {
+            "mean": 1.5,
+            "max": 3
+          },
+          "ciRuns": {
+            "mean": 2.0
+          },
+          "runnerQueueWaitSeconds": {
+            "mean": 12.5,
+            "median": 10.0,
+            "slowestTenth": 30.0
+          },
+          "approvals": {
+            "kept": 2,
+            "cancelled": 1
+          },
+          "openToMergeSeconds": {
+            "median": 3600.0,
+            "slowestTenth": 7200.0
+          },
+          "approvalToMergeSeconds": {
+            "median": 600.0,
+            "slowestTenth": 1200.0
+          }
+        }
+      },
+      {
+        "day": "2026-12-21",
+        "project": "Acme Storefront",
+        "repository": "storefront",
+        "missing": false,
+        "mergeTimes": {
+          "sampled": 3,
+          "truncated": false,
+          "updatesFromMain": {
+            "mean": 1.5,
+            "max": 3
+          },
+          "ciRuns": {
+            "mean": 2.0
+          },
+          "runnerQueueWaitSeconds": {
+            "mean": 12.5,
+            "median": 10.0,
+            "slowestTenth": 30.0
+          },
+          "approvals": {
+            "kept": 2,
+            "cancelled": 1
+          },
+          "openToMergeSeconds": {
+            "median": 3600.0,
+            "slowestTenth": 7200.0
+          },
+          "approvalToMergeSeconds": {
+            "median": 600.0,
+            "slowestTenth": 1200.0
+          }
+        }
+      }
+    ]
   }
 }

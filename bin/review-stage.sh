@@ -44,7 +44,9 @@
 #                                 more review round, nothing is posted and no round is recorded; the second reply for that route
 #                                 posts with the missing files named. A bot send-back does not use up the worker route's send-back.
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
-#                                 (3 to 30, default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
+#                                 (3 to 30, default 10) and its chat is stopped or silent, or at the hard limit limits.workerHardCapMinutes
+#                                 (default 180) even while it is still working; the chat that sees FALLBACK then starts the worker route
+#                                 with run.sh KEY review. A chat that is still working at the reply limit waits and prints the next check.
 #                                 start clears fileCheckSentBotHead and fileCheckSentWorkerHead with the other reply fields, and
 #                                 restores both if the request send fails, so each route sends back once per review request.
 #                                 run.sh KEY review does not clear the file checklist markers, so a second worker round started with the
@@ -159,6 +161,8 @@ case $CMD in
   BODY="$TMP/review-request-$K-$PR.md"
   cat > "$BODY" <<EOT
 Code review request from Factory Lead. Read only: do not comment on the forge or Linear, do not push, do not merge, do not change any file. Reply to this message with the result.
+
+Do this review yourself, in this chat. You must not start a worker, and you must not hand the review to another agent, bot or chat.
 
 - Repository: $REPO_GH
 - Pull request: #$PR ($CRURL)
@@ -419,11 +423,22 @@ EOT
   fi
   trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   [ -z "$(jq -r '.botReplyAt // empty' "$F")" ] || { echo "bot already replied"; exit 0; }
-  TO=$(bot_reply_timeout); S=$(jq -r .botSentAt "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$S") ) / 60 ))
-  if [ "$AGE" -ge "$TO" ]; then
-    "$SF/bin/claimctl.sh" set-field "$K" reviewRoute worker-fallback
-    log "$K" review "bot review got no reply in ${AGE} minutes (limit $TO), falling back to the worker route"
-    echo "FALLBACK: no reply from the bot in ${AGE} minutes; start the worker route with bin/run.sh $K review <model>"
-  else echo "waiting: ${AGE} of $TO minutes"; fi;;
+  bot_wait_state "$K" "$F"
+  case "$BOT_WAIT" in
+    window)
+      echo "waiting: ${BOTAGE} of ${BOTTO} minutes";;
+    working)
+      "$SF/bin/claimctl.sh" set-field "$K" botWorkingAt "$(date -u +%FT%TZ)"
+      log "$K" review "bot chat still working after ${BOTAGE} minutes (hard limit $BOTCAP), not falling back"
+      echo "waiting: the bot chat is still working after ${BOTAGE} minutes (hard limit $BOTCAP)"
+      echo "Next step: replace the one-off check with a new one that runs bin/review-stage.sh check $K in $BOTTO minutes from now";;
+    unreadable)
+      echo "waiting: the bot chat could not be read after ${BOTAGE} minutes (hard limit $BOTCAP)"
+      echo "Next step: replace the one-off check with a new one that runs bin/review-stage.sh check $K in $BOTTO minutes from now";;
+    *)
+      "$SF/bin/claimctl.sh" set-field "$K" reviewRoute worker-fallback
+      log "$K" review "bot review got no reply in ${BOTAGE} minutes (limit $BOTTO, reason: ${BOT_WAIT_REASON:-no request time}), falling back to the worker route"
+      echo "FALLBACK: no reply from the bot in ${BOTAGE} minutes (reason: ${BOT_WAIT_REASON:-no request time}); start the worker route with bin/run.sh $K review <model>";;
+  esac;;
  *) echo "usage: review-stage.sh start|finish|worker-finish|check"; exit 1;;
 esac

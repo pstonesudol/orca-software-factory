@@ -6,6 +6,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-two.XXXXXX")
 T=$(cd "$T" && pwd)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin" CALLS="$T/calls"
+export FACTORY_REPORTS_SWEEP=0
 unset FACTORY_PROJECT FACTORY_POLICY FACTORY_REPO_GH FACTORY_CHECKS_RE
 mkdir -p "$HOME" "$T/stub" "$T/one" "$T/two"
 cat > "$T/stub/gh" <<'EOF'
