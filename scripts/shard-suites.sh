@@ -120,7 +120,41 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/ofs-shard-suites.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 shopt -s nullglob
-suites=("$DIR_ABS"/*-suite.sh)
+all_suites=("$DIR_ABS"/*-suite.sh)
+shopt -u nullglob
+# Wrappers are left out of every mode. Their parts are the shardable suites, so a wrapper
+# is never planned twice beside the parts it runs. Refuse a wrapper with no parts or a
+# missing part instead of quietly dropping coverage.
+suites=()
+for s in "${all_suites[@]}"; do
+  base="${s##*/}"
+  marker=""
+  while IFS= read -r line; do
+    case "$line" in
+      '# suite-parts:'*) marker="$line"; break;;
+    esac
+  done < "$s"
+  if [ -n "$marker" ]; then
+    list="${marker#*suite-parts:}"
+    set -f
+    parts=()
+        # shellcheck disable=SC2086
+for p in $list; do
+      parts+=("$p")
+    done
+    set +f
+    if [ "${#parts[@]}" -eq 0 ]; then
+      die "wrapper $base has an empty suite-parts line"
+    fi
+    for p in "${parts[@]}"; do
+      if [ ! -f "$DIR_ABS/$p" ]; then
+        die "wrapper $base names a missing part: $p"
+      fi
+    done
+    continue
+  fi
+  suites+=("$s")
+done
 if [ "${#suites[@]}" -eq 0 ]; then
   die "no *-suite.sh files in $DIR_ABS"
 fi

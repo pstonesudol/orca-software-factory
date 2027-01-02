@@ -97,13 +97,13 @@ add_claim() { # KEY STAGE
 reset_comments() { printf '[]\n' > "$T/comments.json"; : > "$T/comment_bodies"; }
 write_plan() {
   mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"
-  printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$1" > "$HOME/orca/workspaces/test-app/dev-254-test/FACTORY_PLAN.md"
+  printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n\n## Size\nEstimated changed lines: 10\nDecision: one change\n' "$1" > "$HOME/orca/workspaces/test-app/dev-254-test/FACTORY_PLAN.md"
 }
 write_claim_plan() { # KEY FILES
   local d
   d="$HOME/orca/workspaces/test-app/$(printf '%s' "$1" | tr 'A-Z' 'a-z')-other"
   mkdir -p "$d"
-  printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$2" > "$d/FACTORY_PLAN.md"
+  printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n\n## Size\nEstimated changed lines: 10\nDecision: one change\n' "$2" > "$d/FACTORY_PLAN.md"
 }
 clear_logs() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; }
 defaults() { unset STUB_LIST_FAIL STUB_STATE_FAIL STUB_LINEAR_FAIL STUB_FILES_FAIL STUB_LINEAR_STATE STUB_LINEAR_STATES; export STUB_PRS='[]' STUB_PR_STATES='{"19":"open"}'; }
@@ -246,7 +246,7 @@ cp "$(state_file)" "$T/before.json"
 env GH_TRY_FAST=1 STUB_LINEAR_STATES='{"DEV-271":"Done"}' "$SF/bin/release-holds.sh" --dry > "$T/dry-fix" 2>&1
 ok "--dry on a settled blocker hold at fix prints the WOULD release line naming remediation and changes nothing" "grep -q 'WOULD release DEV-254: DEV-271 settled (stage fix handed to bin/remediate.sh)' '$T/dry-fix' && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && [ \$(release_log_count) = 0 ]"
 
-defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 architect
 "$SF/bin/claimctl.sh" set-json DEV-254 skipped '["spec"]'
 set_field onHold true; set_field blockerIssue DEV-271
@@ -782,6 +782,41 @@ cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
 ok "gate release exit 6: sweep exits 0 and calls run.sh with no worker started" "[ \$rc = 0 ] && [ -f '$T/run-called' ] && [ \$(worker_count) = 0 ]"
 ok "gate release exit 6: charges no attempt and parks the claim onHold at dev" "jq -e '.attempts==1 and .stage==\"dev\" and .onHold==true and (.overlapPr // null)==null and (.overlapFiles // null)==null' '$(state_file)' >/dev/null"
 ok "gate release exit 6: releases the claim lock and logs no failure" "[ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && grep -q 'skip DEV-254: stage dev at the review round limit' '$T/out' && ! grep -qi 'failed' '$T/out' && ! grep -qi 'failed' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh; set_field attempts 1
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+rm -f "$T/run-called"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+: > "$T/run-called"
+"$SF/bin/claimctl.sh" unlock "\$1"
+exit 10
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_PR_STATES='{"19":"merged"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "gate release exit 10: sweep exits 0 and calls run.sh with no worker started" "[ \$rc = 0 ] && [ -f '$T/run-called' ] && [ \$(worker_count) = 0 ]"
+ok "gate release exit 10: charges no attempt, clears the hold and does not park onHold" "jq -e '.attempts==1 and .stage==\"dev\" and (.onHold // false)==false and (.overlapPr // null)==null and (.overlapFiles // null)==null' '$(state_file)' >/dev/null"
+ok "gate release exit 10: releases the claim lock, prints and logs a skip and reports no failure" "[ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && grep -q 'skip DEV-254: stage dev handled by the plan size check' '$T/out' && grep -q 'handled by the plan size check' '$SF/logs/factory.jsonl' && ! grep -qi 'failed' '$T/out' && ! grep -qi 'failed' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271; set_field attempts 1
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+rm -f "$T/run-called"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+: > "$T/run-called"
+"$SF/bin/claimctl.sh" unlock "\$1"
+exit 10
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "no-plan release exit 10: sweep exits 0 and calls run.sh with no worker started" "[ \$rc = 0 ] && [ -f '$T/run-called' ] && [ \$(worker_count) = 0 ]"
+ok "no-plan release exit 10: charges no attempt and does not park onHold" "jq -e '.attempts==1 and .stage==\"architect\" and (.onHold // false)==false and (.blockerIssue // null)==null' '$(state_file)' >/dev/null"
+ok "no-plan release exit 10: releases the claim lock, prints and logs a skip and reports no failure" "[ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && grep -q 'skip DEV-254: stage architect handled by the plan size check' '$T/out' && grep -q 'handled by the plan size check' '$SF/logs/factory.jsonl' && ! grep -qi 'failed' '$T/out' && ! grep -qi 'failed' '$SF/logs/factory.jsonl'"
 
 echo "--- the install lock fences parked claim resumes"
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs

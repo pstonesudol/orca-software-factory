@@ -37,8 +37,12 @@ CI tests every push to a pull request and every push to `main` on Linux, with th
 for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
 
 # 2. Run every test suite (ci.yml "suites" jobs, full serial loop; ci-macos.yml runs the same shards on macOS)
+# Wrappers are skipped here because each part also matches tests/*-suite.sh and is run directly.
 shopt -s nullglob
-for s in tests/*-suite.sh; do bash "$s"; done
+for s in tests/*-suite.sh; do
+  grep -q '^# suite-parts:' "$s" && continue
+  bash "$s"
+done
 
 # 3. shellcheck changed shell files only (normal local run; reports a difference from lint)
 bash bin/shellcheck-changed.sh --base origin/main --severity warning --want-version 0.11.0
@@ -61,7 +65,9 @@ To run only the suites affected by your change, one at a time, on the Mac:
 bash scripts/affected-suites.sh --base origin/main
 ```
 
-`bash scripts/affected-suites.sh --base origin/main` prints one suite path per line on stdout and a summary on stderr, and runs nothing itself; run each printed path with `bash <path>` one after another. The full suite set is left to the pull request checks. If the script fails (for example the base ref cannot be read), run the suites named in the plan instead. The full serial loop in step 2 and the shard command below stay available for anyone who wants them.
+`bash scripts/affected-suites.sh --base origin/main` prints one suite path per line on stdout and a summary on stderr, and runs nothing itself; run each printed path with `bash <path>` one after another. While working on one case, run only the suite part that covers it. When the work is finished, run every suite that `scripts/affected-suites.sh` prints once, before the push or hand-off, not after each edit. The full suite set is left to the pull request checks. If the script fails (for example the base ref cannot be read), run the suites named in the plan instead. The full serial loop in step 2 and the shard command below stay available for anyone who wants them.
+
+The large suites are thin wrappers around smaller topic suites. `tests/remediate-suite.sh`, `tests/merge-suite.sh` and `tests/cleanup-suite.sh` each carry one `# suite-parts: <part> ...` marker line and exec `tests/run-parts.sh`, which runs the named parts in order, keeps going after a failure and prints a summed `RESULT` line. A part is a normal `tests/<name>-suite.sh` file that sets `D`, sources its shared `<topic>-lib.sh` and ends with its own `RESULT` line. To add a part, create the suite file and add its name to the matching wrapper's marker line; never rely on a glob, and do not edit a wrapper's part list by hand in more than one place. Wrappers are never selected by `scripts/affected-suites.sh`, never planned by `scripts/shard-suites.sh` and never run by `bin/install-fix.sh`; their parts are.
 
 To run one Linux CI group locally, for example group 2 of 8:
 
@@ -71,10 +77,10 @@ bash scripts/run-suites.sh --shards 8 --jobs 2 --timeout 1020 2
 
 Linux CI runs two suites at a time in each group through `scripts/run-suites.sh`, with a 17 minute limit per suite, using `tests/suite-weights.tsv`. `bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 8 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard. A pull request must not edit `tests/suite-weights.tsv`; a suite with no row gets the default weight of 60 seconds, and the file is refreshed separately from a finished CI run on `main` with `scripts/refresh-suite-weights.sh --run <run-id>`. A refresh from an older run with a different group count needs `--shards N`.
 
-The macOS workflow also runs two suites at a time in each group through `scripts/run-suites.sh`, with its own 35 minute limit per suite and macOS specific timing file. To run one macOS group locally, for example shard 4 of 4:
+The macOS workflow runs five groups, each running two suites at a time through `scripts/run-suites.sh`, with its own 35 minute limit per suite and macOS specific timing file. To run one macOS group locally, for example shard 4 of 5:
 
 ```bash
-bash scripts/run-suites.sh --shards 4 --jobs 2 --timeout 2100 --weights tests/suite-weights-macos.tsv 4
+bash scripts/run-suites.sh --shards 5 --jobs 2 --timeout 2100 --weights tests/suite-weights-macos.tsv 4
 ```
 
 `scripts/refresh-suite-weights.sh --workflow macos --run <run-id> --branch <branch>` refreshes `tests/suite-weights-macos.tsv` separately from a finished `CI macOS` run; name the branch explicitly because macOS runs happen on labeled pull requests and `factory/batch` pushes rather than on `main`. A pull request must not edit `tests/suite-weights-macos.tsv`.

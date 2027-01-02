@@ -292,6 +292,10 @@ for K in $ACTIVE; do
       "$SF/bin/claimctl.sh" set-field "$K" onHold true
       log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
       echo "skip $K: stage $NEXT at the review round limit (owner question open); retry after bin/findings.sh resume $K"
+    elif [ "$RRC" = 10 ]; then
+      unlock_claim_if_ours
+      log "$K" release-holds "skip: stage $NEXT handled by the plan size check (no worker started)"
+      echo "skip $K: stage $NEXT handled by the plan size check (no worker started)"
     elif start_rc_unknown "$RRC"; then
       if [ "$RRC" = 7 ]; then
         log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
@@ -360,6 +364,10 @@ for K in $ACTIVE; do
         "$SF/bin/claimctl.sh" set-field "$K" onHold true
         log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
         echo "skip $K: stage $NEXT at the review round limit (owner question open); retry after bin/findings.sh resume $K"
+      elif [ "$RRC" = 10 ]; then
+        unlock_claim_if_ours
+        log "$K" release-holds "skip: stage $NEXT handled by the plan size check (no worker started)"
+        echo "skip $K: stage $NEXT handled by the plan size check (no worker started)"
       elif start_rc_unknown "$RRC"; then
         if [ "$RRC" = 7 ]; then
           log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"

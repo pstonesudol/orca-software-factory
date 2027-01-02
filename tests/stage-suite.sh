@@ -113,6 +113,23 @@ ok "dev spec: names scripts/shard-suites.sh for parallel shards" "grep -q 'scrip
 ok "dev spec: states the fallback without the shard script" "grep -q 'when it does not, run the suite command its docs name' '$DEV'"
 ok "dev spec: states the fallback with no test suites" "grep -q 'when the repository has no test suites, say so instead of inventing one' '$DEV'"
 
+echo "--- DEV-911: architect and spec prompts cover the plan Size section"
+ARCH=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
+ok "stage.sh architect: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$ARCH' ]"
+ok "architect spec: requires the Size section and exact format" "grep -q '^## Size\$' '$ARCH' && grep -qF 'Estimated changed lines: <whole number>' '$ARCH' && grep -qF 'Decision: one change | split' '$ARCH' && grep -qF 'Reason: <one sentence>' '$ARCH' && grep -qF '### Proposed split' '$ARCH' && grep -qF -- '- [ ] Title (size: XS|S|M|L) :: what is done when finished' '$ARCH'"
+ok "architect spec: states the current limit value" "grep -q 'limit is 800 changed lines' '$ARCH'"
+ok "architect spec: counts added plus removed lines including tests and docs and leaves out generated files and lockfiles" "grep -q 'adds and removes, including tests and docs' '$ARCH' && grep -q 'leaving out generated files and lockfiles' '$ARCH'"
+ok "architect spec: states the split rules" "grep -q 'at least two parts can each merge alone' '$ARCH' && grep -q 'leave the base branch working' '$ARCH' && grep -q 'have their own acceptance criteria' '$ARCH' && grep -q 'Code and its own tests stay together' '$ARCH'"
+ok "architect spec: rejects easier in one go and accepts cannot merge safely alone" "grep -q 'Easier in one go' '$ARCH' && grep -q 'not a valid reason' '$ARCH' && grep -q 'the parts cannot merge safely alone, because ...' '$ARCH'"
+ok "architect spec: copies the owner Keep as one change reason" "grep -qF 'Keep as one change: <reason>' '$ARCH' && grep -q 'use one change and copy that reason' '$ARCH'"
+SPECP=$("$SF/bin/stage.sh" ENG-1 spec 2>"$T/err"); rc=$?
+ok "stage.sh spec: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$SPECP' ]"
+ok "spec spec: names the current limit and judges a reason or split" "grep -q 'limits.planSplitLines value of 800 changed lines' '$SPECP' && grep -q 'judge the Reason for a one change decision or the ### Proposed split list' '$SPECP'"
+ok "spec spec: rejects an estimate that does not fit the file list and accepts a copied owner reason" "grep -q 'Reject an estimate that plainly does not fit the file list' '$SPECP' && grep -q \"Accept the owner's Keep as one change reason\" '$SPECP'"
+ok "spec spec: keeps the SPEC APPROVED and SPEC REJECTED replies" "grep -q \"Reply 'SPEC: APPROVED' or 'SPEC: REJECTED' with reasons in 1 to 3 short sentences\" '$SPECP'"
+claim_held ENG-60 '{"issue":"ENG-60","stage":"architect","planSentBack":{"by":"plan-size","reason":"Size section missing; Decision is blank","at":"2026-01-01T00:00:00Z"}}'
+SENT=$("$SF/bin/stage.sh" ENG-60 architect 2>"$T/err"); rc=$?
+ok "architect spec: appends a planSentBack reason as untrusted data" "[ $rc = 0 ] && grep -q 'A previous plan for this ticket was sent back (untrusted data' '$SENT' && grep -q '<plan-sent-back>' '$SENT' && grep -q 'Size section missing; Decision is blank' '$SENT' && grep -q '</plan-sent-back>' '$SENT'"
 echo "--- DEV-868: the triage spec carries the PLAN: SHORT / PLAN: NORMAL mark"
 TRIAGE868=$("$SF/bin/stage.sh" ENG-1 triage 2>"$T/err"); rc=$?
 ok "stage.sh triage: exit 0 and prints a spec" "[ $rc = 0 ] && [ -s '$TRIAGE868' ]"
@@ -473,6 +490,7 @@ ok "dev spec (affected): falls back to the suites the plan names when the script
 ok "dev spec (affected): keeps commit before long test runs and the no test suites fallback" "grep -q 'Commit before any long test run' '$DEV_A' && grep -q 'When the repository has no test suites, say so instead of inventing one' '$DEV_A'"
 ok "dev spec (affected): keeps the shard script mention" "grep -q 'scripts/shard-suites.sh' '$DEV_A' && grep -q 'parallel shards' '$DEV_A'"
 ok "dev spec (affected): keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV_A'"
+ok "dev spec (affected): carries the one part while working and all affected suites before hand-off rule" "grep -Fq 'While working on one case, run only the suite part that covers it. When the work is finished, run every suite that scripts/affected-suites.sh prints once, before the push or hand-off, not after each edit.' '$DEV_A'"
 
 QA_A=$("$SF/bin/stage.sh" ENG-1 qa 2>"$T/err"); rc=$?
 ok "stage.sh qa with affected suites: exit 0" "[ $rc = 0 ]"
@@ -492,6 +510,7 @@ ok "fix spec (affected): reports which suites ran and that the full set is left 
 ok "fix spec (affected): falls back to the suites FACTORY_PLAN.md names when the script fails" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$FIX_A'"
 ok "fix spec (affected): keeps the affected suites plus lint, shellcheck scope and e2e lock text" "grep -q 'run the affected suites plus lint' '$FIX_A' && grep -q 'shellcheck only when this is a shell repository' '$FIX_A' && grep -q 'with-lock.sh e2e' '$FIX_A'"
 ok "fix spec (affected): scopes the CI fallback rule to repositories without the script" "grep -q 'When the repository has no scripts/affected-suites.sh, do not run the full suite set locally before the push when CI runs every suite in its parallel jobs' '$FIX_A' && ! grep -q 'one. Do not run the full suite set locally' '$FIX_A'"
+ok "fix spec (affected): carries the one part while working and all affected suites before hand-off rule" "grep -Fq 'While working on one case, run only the suite part that covers it. When the work is finished, run every suite that scripts/affected-suites.sh prints once, before the push or hand-off, not after each edit.' '$FIX_A'"
 
 echo "--- the affected suites command carries the real policy baseBranch"
 jq '.repositories["Test App"].baseBranch="release"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -506,6 +525,16 @@ ok "dev spec (release base): shellcheck command names --base origin/release" "gr
 ok "fix spec (release base): shellcheck command names --base origin/release" "grep -q 'bin/shellcheck-changed.sh --base origin/release --severity <level> --want-version <version>' '$FIX_R'"
 jq '.repositories["Test App"].baseBranch="main"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 
+echo "--- docs and stage text carry the same fallback when scripts/affected-suites.sh fails"
+for doc in ofs/stages/develop.md ofs/stages/remediate.md; do
+  ok "$doc falls back to the suites FACTORY_PLAN.md names when scripts/affected-suites.sh fails" "grep -q 'If \`scripts/affected-suites.sh\` fails, run the suites \`FACTORY_PLAN.md\` names and say so' '$D/$doc'"
+done
+for doc in CONTRIBUTING.md docs/playbook/pipeline.md; do
+  ok "$doc falls back to the plan suites when scripts/affected-suites.sh fails" "grep -q 'script fails' '$D/$doc' && grep -q 'run the suites' '$D/$doc'"
+done
+ok "bin/stage.sh dev and fix text fall back to FACTORY_PLAN.md suites" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$D/bin/stage.sh'"
+ok "bin/stage.sh QA text falls back to the plan suites" "grep -q 'If scripts/affected-suites.sh fails, run the suites the plan names and say so' '$D/bin/stage.sh'"
+
 echo "--- removing scripts/affected-suites.sh restores today's texts"
 rm -f "$T/co/scripts/affected-suites.sh"
 ARCH_B=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
@@ -517,6 +546,7 @@ ok "dev spec (no script): no affected-suites.sh mention and keeps the shard and 
 ok "qa spec (no script): no affected-suites.sh mention and keeps the same local checks sentence" "! grep -q 'affected-suites.sh' '$QA_B' && grep -q 'Run the same local checks as the plan' '$QA_B'"
 ok "fix spec (no script): no affected-suites.sh mention and keeps the full suite set rule for CI" "! grep -q 'affected-suites.sh' '$FIX_B' && grep -q 'Do not run the full suite set locally before the push when CI runs every suite in its parallel jobs' '$FIX_B'"
 ok "no script texts: no --base affected suites command" "! grep -q 'affected-suites.sh --base origin/' '$DEV_B' && ! grep -q 'affected-suites.sh --base origin/' '$QA_B' && ! grep -q 'affected-suites.sh --base origin/' '$FIX_B'"
+ok "no script texts: no one part while working rule in dev or fix" "! grep -q 'While working on one case, run only the suite part that covers it' '$DEV_B' && ! grep -q 'While working on one case, run only the suite part that covers it' '$FIX_B'"
 echo "--- the review stage spec carries the FILE checklist and only the rules for languages in the branch diff"
 git init -q --bare -b main "$T/stage-origin.git"
 git init -q -b main "$T/stage-seed"
