@@ -26,6 +26,7 @@ esac
 EOS
 chmod +x "$T/stub/gh" "$T/stub/orca"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+export FACTORY_REPORTS_SWEEP=0
 if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
 elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
 else echo "missing required command: shasum or sha256sum" >&2; exit 2

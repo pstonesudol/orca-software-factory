@@ -782,6 +782,8 @@ forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; 
 
 forge_gitlab_pr_commits() { return $FG_UNSUPPORTED; } # GitLab rebases instead of merging the base in, so there is no merge commit to count
 
+forge_gitlab_rate_left() { return $FG_UNSUPPORTED; } # GitLab has no core rate limit to reserve calls for
+
 forge_gitlab_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs}], startedAt null and jobs []
   _gl_split "$1"
   local raw rc out

@@ -8,6 +8,7 @@ T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+export FACTORY_REPORTS_SWEEP=0
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 

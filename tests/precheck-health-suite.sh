@@ -8,6 +8,7 @@ T=$(cd "$T" && pwd); export T; trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/co"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json"
+export FACTORY_REPORTS_SWEEP=0
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
@@ -1317,5 +1318,46 @@ run STUB_GL_JOBS_FAIL=1
 ok "transient gitlab checks read failure still exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err'"
 
 ok "every exit 0 in this suite printed exactly one wake reason and no other exit printed on stdout (DEV-816)" "[ \"\$WAKES\" -gt 5 ] && [ -z \"\$WAKE_BAD\" ] || { echo \"\$WAKE_BAD\"; false; }"
+echo "--- daily reports refresh hook"
+cp "$SF/bin/reports.sh" "$T/reports.real"
+cat > "$SF/bin/reports.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "$*" >> "$T/reports.calls"
+exit "${STUB_REPORTS_RC:-0}"
+EOS
+chmod +x "$SF/bin/reports.sh"
+
+defaults
+: > "$T/reports.calls"
+run FACTORY_REPORTS_SWEEP=1
+ok "daily refresh is called once with refresh --json --daily on a quiet run" "[ $rc = 1 ] && [ ! -s '$T/err' ] && [ \"\$(cat '$T/reports.calls')\" = 'refresh --json --daily' ]"
+
+defaults; set_policy '.enabled=false'
+: > "$T/reports.calls"
+run FACTORY_REPORTS_SWEEP=1
+ok "daily refresh is not called when the factory is disabled" "[ $rc = 1 ] && [ ! -s '$T/reports.calls' ]"
+
+defaults; claim_record ENG-4 "done"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"conflict"}]'
+: > "$T/reports.calls"
+run FACTORY_REPORTS_SWEEP=1
+ok "daily refresh is called once with refresh --json --daily on a waking run" "[ $rc = 0 ] && [ \"\$(cat '$T/reports.calls')\" = 'refresh --json --daily' ]"
+
+defaults
+run
+base_rc=$rc; cp "$T/out" "$T/base.out"; cp "$T/err" "$T/base.err"
+: > "$T/reports.calls"
+run FACTORY_REPORTS_SWEEP=1 STUB_REPORTS_RC=2
+ok "a failing reports stub changes neither the quiet exit code nor output" "[ $rc = $base_rc ] && cmp -s '$T/out' '$T/base.out' && cmp -s '$T/err' '$T/base.err'"
+
+defaults; claim_record ENG-4 "done"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"conflict"}]'
+run
+base_rc=$rc; cp "$T/out" "$T/base.out"; cp "$T/err" "$T/base.err"
+: > "$T/reports.calls"
+run FACTORY_REPORTS_SWEEP=1 STUB_REPORTS_RC=7
+ok "a failing reports stub changes neither the waking exit code nor output" "[ $rc = $base_rc ] && cmp -s '$T/out' '$T/base.out' && cmp -s '$T/err' '$T/base.err'"
+
+mv "$T/reports.real" "$SF/bin/reports.sh"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

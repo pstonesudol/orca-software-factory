@@ -135,6 +135,9 @@
 #   cr_auth_check REPO -> exit 0 if signed in to that repository's forge and host, 1 otherwise
 #   cr_whoami REPO -> the signed-in account's login on that host, on stdout (needed by bin/approval.sh; not part of the
 #     set of operations named in the phase A brief, called out as a gap in that report)
+#   cr_rate_left REPO -> the remaining core API calls for that host as a non-negative integer. GitHub reads the rate limit
+#     endpoint; GitLab has no equivalent and exits FG_UNSUPPORTED (5). Used by bin/reports-refresh.sh so a background
+#     refresh leaves at least 2000 GitHub calls for intake and merging.
 #
 # Approval quick actions differ per forge (GitHub has none; GitLab's "/merge" comment is a built-in quick action that merges
 # on its own), so the approval command stays a policy setting (merge.approval.command) with a per-forge default, never a
@@ -221,6 +224,7 @@ cr_whoami()               { _fg_dispatch whoami "$@"; }
 cr_pr_commits()           { _fg_dispatch pr_commits "$@"; }
 cr_ci_runs()              { _fg_dispatch ci_runs "$@"; }
 cr_label_events()         { _fg_dispatch label_events "$@"; }
+cr_rate_left()            { _fg_dispatch rate_left "$@"; }
 cr_commit_checks()        { _fg_dispatch commit_checks "$@"; }
 cr_commit_tree()          { _fg_dispatch commit_tree "$@"; }
 cr_base_strict()          { _fg_dispatch base_strict "$@"; }

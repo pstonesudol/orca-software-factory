@@ -107,7 +107,8 @@ make_bin() { # DIR SCRIPT...
 echo "--- 1. arguments"
 run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
 check_states "valid show --json --days 7" ok ok ok
-ok "days 7 keeps days 7 and schemaVersion 1" "jq -e '.schemaVersion == 1 and .days == 7 and (keys == [\"days\",\"generatedAt\",\"reports\",\"schemaVersion\"])' '$T/out.json' >/dev/null 2>&1"
+ok "days 7 keeps days 7 and schemaVersion 1 with the new top-level keys" "jq -e '.schemaVersion == 1 and .days == 7 and (keys == [\"days\",\"generatedAt\",\"history\",\"refresh\",\"reports\",\"schemaVersion\",\"slowReports\"])' '$T/out.json' >/dev/null 2>&1"
+ok "new top-level fields have their documented types without stored state" "jq -e '.refresh.running == false and .refresh.outcome == null and .slowReports.tokens.state == \"no-data\" and .slowReports.conversationSize.state == \"no-data\" and (.slowReports.mergeTimes.repositories | type) == \"array\" and (.history.factory | length) == 7 and (.history.repositories | length) == 0' '$T/out.json' >/dev/null 2>&1"
 run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 30
 check_states "valid show --json --days 30" ok ok ok
 ok "days 30 keeps days 30" "jq -e '.days == 30' '$T/out.json' >/dev/null 2>&1"
@@ -751,6 +752,138 @@ STATUS_DEFS=$(extract_path_defs "$D/bin/status.sh")
 REPORTS_DEFS=$(extract_path_defs "$D/bin/reports.sh")
 ok "both files contain the three copied path functions" "[ -n \"\$STATUS_DEFS\" ] && printf '%s\n' \"\$STATUS_DEFS\" | grep -q '^def q_regex_escape:' && printf '%s\n' \"\$STATUS_DEFS\" | grep -q '^def q_path_giveback:' && printf '%s\n' \"\$STATUS_DEFS\" | grep -q '^def strip_question_paths'"
 ok "the copied path functions are byte identical in both files" "[ \"\$STATUS_DEFS\" = \"\$REPORTS_DEFS\" ]"
+
+echo "--- 7b. slow reports from stored state and cleaned stored names"
+mkdir -p "$GOOD/state/reports"
+GOOD_DAY=$(date -u +%Y-%m-%d)
+GOOD_AT=$(utc_ago 1 M)
+PLANT_NAME="stage $GH $P_USERS"
+PLANT_PROJECT="Acme $SK $P_USERS"
+jq --arg slug "repo $GH $P_USERS" '.repositories["Planted"] = {github: "acme/planted", slug: $slug}' "$GOOD/intake-policy.json" > "$GOOD/intake-policy.json.tmp" && mv "$GOOD/intake-policy.json.tmp" "$GOOD/intake-policy.json"
+cat > "$GOOD/state/reports/state.json" <<EOF
+{
+  "schemaVersion": 1,
+  "lastDailyDay": null,
+  "refresh": {"startedAt": "$GOOD_AT", "finishedAt": "$GOOD_AT", "trigger": "request", "outcome": "ok"},
+  "reports": {
+    "tokens": {"attemptAt": "$GOOD_AT", "outcome": "ok", "problem": null, "good": {
+      "calculatedAt": "$GOOD_AT", "period": {"days": 7, "from": "2026-12-14T09:59:58Z", "to": "$GOOD_AT"},
+      "data": {"complete": true,
+        "totals": {"freshInput": 10, "cacheWrite": 2, "cacheRead": 5, "output": 3, "total": 20},
+        "perMergedPullRequest": null,
+        "rows": [{"group":"merged","stage":"$PLANT_NAME","model":"model $SK $P_USERS","freshInput":10,"cacheWrite":2,"cacheRead":5,"output":3,"total":20}],
+        "cost": {"state":"ok","label":"estimate at list price","totalUsd":1.25,"perMergedPullRequestUsd":0.625,"unpricedTokens":5,"pricesCheckedAt":"2026-12-29"}}
+    }},
+    "conversationSize": {"attemptAt": "$GOOD_AT", "outcome": "ok", "problem": null, "good": {
+      "calculatedAt": "$GOOD_AT", "period": {"days": 1, "from": "2026-12-20T09:59:58Z", "to": "$GOOD_AT"},
+      "data": {"limit": 200000, "workers": {"measured": 1, "overLimit": 0, "notMeasured": 0, "largest": 100}, "leads": {"measured": 1, "overLimit": 0, "notMeasured": 0, "largest": 90}}
+    }},
+    "mergeTimes": {"repositories": [
+      {"project": "$PLANT_PROJECT", "repository": "repo $GH $P_USERS", "attemptAt": "$GOOD_AT", "outcome": "ok", "problem": null, "good": {
+        "calculatedAt": "$GOOD_AT", "period": {"days": 7, "from": "2026-12-14T09:59:58Z", "to": "$GOOD_AT"},
+        "data": {"sampled": 1, "truncated": false,
+          "updatesFromMain": {"mean": 1.5, "max": 2}, "ciRuns": {"mean": 2},
+          "runnerQueueWaitSeconds": {"mean": 10, "median": 9, "slowestTenth": 20},
+          "approvals": {"kept": 1, "cancelled": 0},
+          "openToMergeSeconds": {"median": 3600, "slowestTenth": 7200},
+          "approvalToMergeSeconds": {"median": 600, "slowestTenth": 1200}}
+      }}
+    ]}
+  }
+}
+EOF
+jq -n --arg day "$GOOD_DAY" --arg at "$GOOD_AT" --arg project "$PLANT_PROJECT" --arg repo "repo $GH $P_USERS" '{
+  schemaVersion: 1, note: "Values are the rolling window as of each UTC day, not that day own total.",
+  factory: [{day:$day, tokens:{freshInput:10,cacheWrite:2,cacheRead:5,output:3,total:20},
+    cost:{totalUsd:1.25,perMergedPullRequestUsd:0.625,unpricedTokens:5},
+    conversationSize:{limit:200000,workers:{measured:1,overLimit:0,notMeasured:0,largest:100},leads:{measured:1,overLimit:0,notMeasured:0,largest:90}}}],
+  repositories: [{day:$day, project:$project, repository:$repo, mergeTimes:{sampled:1,truncated:false,updatesFromMain:{mean:1.5,max:2},ciRuns:{mean:2},runnerQueueWaitSeconds:{mean:10,median:9,slowestTenth:20},approvals:{kept:1,cancelled:0},openToMergeSeconds:{median:3600,slowestTenth:7200},approvalToMergeSeconds:{median:600,slowestTenth:1200}}}]
+}' > "$GOOD/state/reports/history.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "filled slow reports answer ok with cost and history" "jq -e '.refresh.outcome == \"ok\" and .refresh.running == false and .slowReports.tokens.state == \"ok\" and .slowReports.tokens.data.cost.label == \"estimate at list price\" and .slowReports.tokens.data.cost.totalUsd == 1.25 and .slowReports.conversationSize.state == \"ok\" and .slowReports.mergeTimes.repositories[0].state == \"ok\" and .history.factory[-1].missing == false and .history.repositories[-1].missing == false and (.history.repositories | length) == 7' '$T/out.json' >/dev/null 2>&1"
+ok "planted secrets and paths in stored slow report names are cleaned" "! grep -Eq 'ghp_|/Users/|sk-|My Projects|planted' '$T/out.json'"
+ok "slow report token names are capped at 100 characters" "jq -e '([.slowReports.tokens.data.rows[].stage | select(. != null) | length] | max) <= 100 and ([.slowReports.tokens.data.rows[].model | select(. != null) | length] | max) <= 100 and ([.slowReports.mergeTimes.repositories[].project | select(. != null) | length] | max) <= 100 and ([.slowReports.mergeTimes.repositories[].repository | select(. != null) | length] | max) <= 100' '$T/out.json' >/dev/null 2>&1"
+make_bin "$T/bin-both-hang"
+printf '#!/bin/bash\nsleep 30\n' > "$T/bin-both-hang/worker-report.sh"
+printf '#!/bin/bash\nsleep 30\n' > "$T/bin-both-hang/score-summary.sh"
+chmod +x "$T/bin-both-hang/worker-report.sh" "$T/bin-both-hang/score-summary.sh"
+start_ms=$(_now_ms)
+run_dir "$T/bin-both-hang/reports.sh" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES"
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "hanging worker and score still show stored slow reports and history" "jq -e '.slowReports.tokens.state == \"ok\" and .slowReports.conversationSize.state == \"ok\" and .slowReports.mergeTimes.repositories[0].state == \"ok\" and .history.factory[-1].missing == false and .history.repositories[-1].missing == false and .refresh.outcome == \"ok\"' '$T/out.json' >/dev/null 2>&1"
+ok "hanging worker and score stay within the shared budget" "[ $RC = 0 ] && [ \$elapsed_ms -le 10000 ]"
+cp "$GOOD/state/reports/state.json" "$T/good-state-before.json"
+printf '{"broken":' > "$GOOD/state/reports/state.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "a broken state file gives slowReports unavailable and keeps the quick reports ok" "jq -e '.slowReports == \"unavailable\" and .reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
+cp "$T/good-state-before.json" "$GOOD/state/reports/state.json"
+cp "$GOOD/state/reports/history.json" "$T/good-history-before.json"
+printf '{"broken":' > "$GOOD/state/reports/history.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "a broken history file gives history unavailable and keeps slow reports and quick reports ok" "jq -e '.history == \"unavailable\" and .slowReports.tokens.state == \"ok\" and .reports.workers.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
+printf '{"not":"history"}\n' > "$GOOD/state/reports/history.json"
+run_dir "$REPORTS" "$GOOD" "$GOOD_LOG" "$GOOD_SCORES" 7
+ok "a wrong-shaped history file gives history unavailable" "jq -e '.history == \"unavailable\" and .slowReports.tokens.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ]"
+cp "$T/good-history-before.json" "$GOOD/state/reports/history.json"
+mkdir -p "$T/slowjq"
+REAL_JQ=$(command -v jq)
+cat > "$T/slowjq/jq" <<EOF
+#!/bin/bash
+case " \$* " in *" --rawfile state_raw "*) sleep 3;; esac
+exec "$REAL_JQ" "\$@"
+EOF
+chmod +x "$T/slowjq/jq"
+PATH="$T/slowjq:$PATH" FACTORY_SF="$GOOD" FACTORY_LOG="$GOOD_LOG" FACTORY_SCORES="$GOOD_SCORES" \
+  "$REPORTS" show --json --days 7 > "$T/out.json" 2> "$T/err"
+RC=$?
+ok "a timed out stored state read gives unavailable slow reports and history" "jq -e '.slowReports == \"unavailable\" and .history == \"unavailable\" and .reports.workers.state == \"ok\" and .reports.mergedPullRequests.state == \"ok\" and .reports.scores.state == \"ok\"' '$T/out.json' >/dev/null 2>&1 && [ $RC = 0 ] && [ ! -s '$T/err' ]"
+
+echo "--- 7c. history query cost with 400 days and seven repositories"
+H400="$T/history400"
+mkdir -p "$H400/state/reports"
+jq -n '{repositories: {"Acme Storefront": {github: "acme/storefront", slug: "storefront"}}}' > "$H400/intake-policy.json"
+jq -n --arg today "$(date -u +%Y-%m-%d)" '
+  (($today + "T00:00:00Z") | fromdateiso8601) as $e
+  | {
+      schemaVersion: 1, note: "x",
+      factory: [range(0;400) as $i | (($e - (399 - $i) * 86400) | strftime("%Y-%m-%d")) as $d | {
+        day: $d,
+        tokens: {freshInput:1, cacheWrite:1, cacheRead:1, output:1, total:4},
+        cost: {totalUsd:1, perMergedPullRequestUsd:1, unpricedTokens:0},
+        conversationSize: {limit:200000, workers:{measured:1,overLimit:0,notMeasured:0,largest:10}, leads:{measured:1,overLimit:0,notMeasured:0,largest:10}}
+      }],
+      repositories: [range(0;400) as $i | (($e - (399 - $i) * 86400) | strftime("%Y-%m-%d")) as $d | range(0;7) as $r | {
+        day: $d, project: ("Project " + ($r | tostring)), repository: ("repo" + ($r | tostring)),
+        mergeTimes: {sampled:1, truncated:false, updatesFromMain:{mean:1,max:1}, ciRuns:{mean:1},
+          runnerQueueWaitSeconds:{mean:1,median:1,slowestTenth:1}, approvals:{kept:1,cancelled:0},
+          openToMergeSeconds:{median:1,slowestTenth:1}, approvalToMergeSeconds:{median:1,slowestTenth:1}}
+      }]
+    }
+' > "$H400/state/reports/history.json"
+start_ms=$(_now_ms)
+run_dir "$REPORTS" "$H400" "$GOOD_LOG" "$GOOD_SCORES" 30
+elapsed_ms=$(( $(_now_ms) - start_ms ))
+# shellcheck disable=SC2034 # elapsed_ms is read inside eval
+ok "400 days of history with seven repositories answers within 10 seconds" "[ $RC = 0 ] && [ \$elapsed_ms -le 10000 ]"
+ok "400 days of history with seven repositories keeps slow reports and 30 day rows" "jq -e '(.slowReports | type) == \"object\" and (.history.factory | length) == 30 and (.history.repositories | length) == 210 and ([.history.repositories[] | select(.missing == true)] | length) == 0 and (.history.repositories[-1].mergeTimes.sampled == 1)' '$T/out.json' >/dev/null 2>&1"
+
+echo "--- 7d. history project names after a rename"
+REN="$T/renamed"
+mkdir -p "$REN/state/reports"
+jq -n '{repositories: {"Z New Project": {github: "acme/storefront", slug: "storefront"}}}' > "$REN/intake-policy.json"
+OLD_DAY=$(jq -nr --arg d "$GOOD_DAY" '($d + "T00:00:00Z" | fromdateiso8601 - 86400 | strftime("%Y-%m-%d"))')
+jq -n --arg old "$OLD_DAY" --arg now "$GOOD_DAY" '{
+  schemaVersion: 1, note: "x", factory: [],
+  repositories: [
+    {day:$old, project:"A Old Project", repository:"storefront", mergeTimes:{sampled:1,truncated:false}},
+    {day:$now, project:"Z New Project", repository:"storefront", mergeTimes:{sampled:2,truncated:false}}
+  ]
+}' > "$REN/state/reports/history.json"
+run_dir "$REPORTS" "$REN" "$GOOD_LOG" "$GOOD_SCORES" 7
+# shellcheck disable=SC2034 # OLD_DAY is read inside eval
+ok "history renders every day's project name after a repository project rename" "jq -e --arg old \"\$OLD_DAY\" --arg now \"\$GOOD_DAY\" '([.history.repositories[] | select(.day == \$now)][0].project) == \"Z New Project\" and ([.history.repositories[] | select(.missing == false and .project == \"A Old Project\")] | length) == 1' '$T/out.json' >/dev/null 2>&1"
+ok "missing history days after a rename use the current policy project name" "jq -e '([.history.repositories[] | select(.missing == true)] | length) >= 1 and ([.history.repositories[] | select(.missing == true and .project != \"Z New Project\")] | length) == 0' '$T/out.json' >/dev/null 2>&1"
 
 echo "--- 8. read only"
 : > "$STUB_LOG"
