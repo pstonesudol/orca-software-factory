@@ -202,6 +202,19 @@ _tr_log_request() { # KEYS SHA RUN_ID CHECKS_JSON
   fi
 }
 
+# _tr_run_sibling KEY SHA RUN_ID CHECK: prints another check's entry for the same run on SHA that already requested
+# the rerun or finished it failed, or nothing. Two stopping entries for one run must never send a second POST.
+_tr_run_sibling() { # KEY SHA RUN_ID CHECK
+  local st
+  st=$(_tr_state_json "$1") || return 0
+  printf '%s' "$st" | jq -c --arg s "$2" --argjson r "$3" --arg self "$4" '
+    [ (.[$s] // {}) | to_entries[]
+      | select(.key != $self)
+      | select((.value.runId // 0) == $r)
+      | select((.value.result // null) == "fail" or (.value.phase // "") == "requested")
+      | .value ] | first // empty' 2>/dev/null
+}
+
 # test_rerun_follow_one KEY REPO SHA CHECK ENTRY: follows one in-flight entry. Prints one token line:
 #   inflight | passed | failed | readerr
 # The entry may be updated on the claim (stopping -> requested, result pass/fail). Prints the possibly updated entry
@@ -209,7 +222,7 @@ _tr_log_request() { # KEYS SHA RUN_ID CHECKS_JSON
 test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
   local keys=$1 repo=$2 sha=$3 chk=$4 entry=$5
   local key=${keys%% *}
-  local phase attempt run_id detail rc b status conclusion head r2 post_rc jobs newentry allow
+  local phase attempt run_id detail rc b status conclusion head r2 post_rc jobs newentry allow sib
   phase=$(printf '%s' "$entry" | jq -r '.phase // ""')
   attempt=$(printf '%s' "$entry" | jq -r '.attempt // 0')
   run_id=$(printf '%s' "$entry" | jq -r '.runId // 0')
@@ -218,6 +231,7 @@ test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
     if [ $rc -ne 0 ]; then printf 'readerr\n%s\n' "$entry"; return 0; fi
     b=$(printf '%s' "$detail" | jq -r '.attempt // 0')
     status=$(printf '%s' "$detail" | jq -r '.status // ""')
+    conclusion=$(printf '%s' "$detail" | jq -r '.conclusion // ""')
     head=$(printf '%s' "$detail" | jq -r '.headSha // ""')
     if [ -n "$sha" ] && [ -n "$head" ] && [ "$head" != "$sha" ]; then
       printf 'readerr\n%s\n' "$entry"; return 0
@@ -229,6 +243,27 @@ test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
     fi
     if [ "$status" != completed ]; then
       printf 'inflight\n%s\n' "$entry"; return 0
+    fi
+    if [ "$conclusion" = success ]; then
+      # The run finished green before the cancel took effect (or the cancel failed): judge it as it stands and send
+      # no POST, so a passing check is never turned into a failure.
+      newentry=$(printf '%s' "$entry" | jq -c '.result="pass"')
+      _tr_log_pass "$keys" "$sha" "$chk" "$newentry"
+      printf 'passed\n%s\n' "$newentry"; return 0
+    fi
+    # Another check for the same run already requested the rerun or finished it failed: share that outcome, no POST.
+    sib=$(_tr_run_sibling "$key" "$sha" "$run_id" "$chk")
+    if [ -n "$sib" ]; then
+      if printf '%s' "$sib" | jq -e '(.result // null) == "fail"' >/dev/null 2>&1; then
+        newentry=$(printf '%s' "$entry" | jq -c '.result="fail"')
+        _tr_set_result "$key" "$sha" "$chk" "$newentry" fail >/dev/null 2>&1 || true
+        log "$key" merge "test rerun request failed: $chk on ${sha:0:12}: run $run_id" '{"event":"test_rerun_request_failed"}'
+        printf 'failed\n%s\n' "$newentry"; return 0
+      fi
+      jobs=$(printf '%s' "$sib" | jq -c '.jobs // []')
+      newentry=$(printf '%s' "$entry" | jq -c --argjson j "$jobs" '.jobs=$j | .phase="requested"')
+      _tr_set_entry "$keys" "$sha" "$chk" "$newentry" >/dev/null 2>&1 || true
+      printf 'inflight\n%s\n' "$newentry"; return 0
     fi
     # Our cancelled run has ended; send the one POST now and mark requested.
     allow=1
@@ -528,6 +563,9 @@ $rid
     done
   fi
 
+  # Dry evaluation (bin/remediate.sh --dry): report what would be requested without writing or posting.
+  if [ "${TR_DRY:-0}" = 1 ]; then printf 'requested\n'; return 0; fi
+
   # Record every entry on every key before any POST.
   local at now rid attempt2 cnames2 jobs2 e entry_json written="" wk wc
   now=$(_tr_now)
@@ -758,9 +796,9 @@ test_rerun_entry_present() { # KEY SHA NAMES
   done <<< "$(_tr_name_lines "$names")"
 }
 
-# test_rerun_active_names KEY SHA NAMES MAX_MINUTES: prints the names whose entry is unfinished (result null or pass)
-# and younger than MAX_MINUTES (or at is missing/unreadable, treated as current). Stale entries are not printed so the
-# caller follows today's path.
+# test_rerun_active_names KEY SHA NAMES MAX_MINUTES: prints the names whose entry is unfinished (result null) and
+# younger than MAX_MINUTES (or at is missing/unreadable, treated as current). A saved pass or fail is not active, so a
+# later failure on the same commit follows today's path; stale entries are not printed either.
 test_rerun_active_names() { # KEY SHA NAMES MAX_MINUTES
   local key=$1 sha=$2 names=$3 maxm=$4 st now name entry at ep age
   st=$(_tr_state_json "$key") || return 0
@@ -769,7 +807,7 @@ test_rerun_active_names() { # KEY SHA NAMES MAX_MINUTES
     [ -n "$name" ] || continue
     entry=$(printf '%s' "$st" | jq -c --arg s "$sha" --arg c "$name" '.[$s][$c] // empty' 2>/dev/null) || entry=""
     [ -n "$entry" ] || continue
-    if ! printf '%s' "$entry" | jq -e '((.result // null) == null) or (.result == "pass")' >/dev/null 2>&1; then
+    if ! printf '%s' "$entry" | jq -e '(.result // null) == null' >/dev/null 2>&1; then
       continue
     fi
     at=$(printf '%s' "$entry" | jq -r '.at // empty' 2>/dev/null) || at=""

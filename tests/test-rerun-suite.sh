@@ -257,6 +257,34 @@ ok "the stopped run's cancelled job is rerun and the names are recorded" "printf
 p3=$(test_rerun_poll DEV-10 acme/repo "$SHA" ci)
 ok "the rerun after the stop passes and logs the rerun pass" "printf '%s\n' '$p3' | grep -q '^passed	tests$' && grep -q 'test_rerun_pass' '$T/log/factory.log'"
 
+echo "--- a stop that loses the race to a successful run sends no POST"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-28"; mkstate DEV-28
+put_run 150 1 completed success 1
+put_jobs 150 '[]'
+jq -n --arg s "$SHA" '{testReruns:{($s):{tests:{runId:150,attempt:1,phase:"stopping",at:"2026-01-01T00:00:00Z",jobs:[],result:null,activeReset:true}}}}' > "$CLAIM_BASE/DEV-28/state.json"
+touch "$STUB/post-fail-150"
+p=$(test_rerun_poll DEV-28 acme/repo "$SHA" ci)
+ok "a completed successful run in stopping is judged as a pass, logs once and sends no POST" "printf '%s\n' '$p' | grep -q '^passed	tests$' && [ ! -s '$POSTS' ] && jq -e --arg s '$SHA' '.testReruns[\$s].tests.result==\"pass\"' '$CLAIM_BASE/DEV-28/state.json' >/dev/null && [ \$(grep -c 'test_rerun_pass' '$T/log/factory.log') = 1 ]"
+
+echo "--- two stopping entries for one run share one POST"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-29"; mkstate DEV-29
+put_run 151 1 completed cancelled
+put_jobs 151 '[{"id":152,"name":"tests a","status":"completed","conclusion":"cancelled"},{"id":153,"name":"tests b","status":"completed","conclusion":"cancelled"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  stopped test a\n' > "$STUB/log-152.txt"
+printf '2026-01-02T00:00:01.0000000Z FAIL  stopped test b\n' > "$STUB/log-153.txt"
+jq -n --arg s "$SHA" '{testReruns:{($s):{"tests a":{runId:151,attempt:1,phase:"stopping",at:"2026-01-01T00:00:00Z",jobs:[],result:null},"tests b":{runId:151,attempt:1,phase:"stopping",at:"2026-01-01T00:00:00Z",jobs:[],result:null}}}}' > "$CLAIM_BASE/DEV-29/state.json"
+p=$(test_rerun_poll DEV-29 acme/repo "$SHA" ci)
+ok "two stopped checks for one run send one POST and both become requested" "printf '%s\n' '$p' | grep -q '^inflight	tests a$' && printf '%s\n' '$p' | grep -q '^inflight	tests b$' && [ \$(wc -l < '$POSTS' | tr -d ' ') = 1 ] && jq -e --arg s '$SHA' --arg a 'tests a' --arg b 'tests b' '.testReruns[\$s][\$a].phase==\"requested\" and .testReruns[\$s][\$b].phase==\"requested\"' '$CLAIM_BASE/DEV-29/state.json' >/dev/null"
+reset_stub; rm -rf "$CLAIM_BASE/DEV-30"; mkstate DEV-30
+put_run 153 1 completed cancelled
+put_jobs 153 '[{"id":154,"name":"tests a","status":"completed","conclusion":"cancelled"},{"id":155,"name":"tests b","status":"completed","conclusion":"cancelled"}]'
+printf '2026-01-02T00:00:01.0000000Z FAIL  stopped test a\n' > "$STUB/log-154.txt"
+printf '2026-01-02T00:00:01.0000000Z FAIL  stopped test b\n' > "$STUB/log-155.txt"
+touch "$STUB/post-fail-153"
+jq -n --arg s "$SHA" '{testReruns:{($s):{"tests a":{runId:153,attempt:1,phase:"stopping",at:"2026-01-01T00:00:00Z",jobs:[],result:null},"tests b":{runId:153,attempt:1,phase:"stopping",at:"2026-01-01T00:00:00Z",jobs:[],result:null}}}}' > "$CLAIM_BASE/DEV-30/state.json"
+p=$(test_rerun_poll DEV-30 acme/repo "$SHA" ci)
+ok "a refused shared POST fails both stopped checks with one POST" "printf '%s\n' '$p' | grep -q '^failed	tests a$' && printf '%s\n' '$p' | grep -q '^failed	tests b$' && [ \$(wc -l < '$POSTS' | tr -d ' ') = 1 ] && jq -e --arg s '$SHA' --arg a 'tests a' --arg b 'tests b' '.testReruns[\$s][\$a].result==\"fail\" and .testReruns[\$s][\$b].result==\"fail\"' '$CLAIM_BASE/DEV-30/state.json' >/dev/null"
+
 echo "--- batch state on every member and one batch pass line"
 reset_stub; rm -rf "$CLAIM_BASE/DEV-11" "$CLAIM_BASE/DEV-12"; mkstate DEV-11; mkstate DEV-12
 put_run 120 1 completed failure 1
