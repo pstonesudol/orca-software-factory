@@ -530,6 +530,7 @@ cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
 : > "$STUB_LOG"
 rc=$(run_mb)
 ok "no record: the batch takes the normal path and builds a branch" "[ $rc = 0 ] && grep -q '^create factory/batch-build/' '$STUB_LOG.refs'"
-ok "no record: base tip is read exactly twice, with no extra read before the build" "[ \$(grep -c 'api repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG') = 2 ]"
+PRE_BUILD_BASE_READS=$(awk '/api -X POST repos\/acme\/test-app\/git\/refs/ {exit} /branches\/main --jq \.commit\.sha/ {n++} END {print n+0}' "$STUB_LOG")
+ok "no record: base tip is read once before the build and three times on the normal route" "[ '$PRE_BUILD_BASE_READS' = 1 ] && [ \$(grep -c 'api repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG') = 3 ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]
