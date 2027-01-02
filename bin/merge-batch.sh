@@ -17,6 +17,7 @@
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 . "$(dirname "$0")/merge-queue.sh" || exit 2
 . "$(dirname "$0")/merge-verify.sh" || exit 2
+. "$(dirname "$0")/early-batch-lib.sh" || exit 2
 
 B="$SF/bin"; R="$REPO_GH"
 HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0; BUILD_DELETE_REPORTED=0; TEST_DELETE_REPORTED=0
@@ -485,60 +486,6 @@ while [ "$i" -lt "$N" ]; do
 done
 [ "$KEPT_COUNT" -ge 2 ] || fail8 "batching off: fewer than two candidates remain after locks"
 
-# Verify every candidate against its latest head. Each runs in a subshell whose fail/api_error drop only that candidate.
-verify_candidate() { # KEY PR (runs in a subshell with its own fail/api_error)
-  local K=$1 PR=$2 F want want_pid want_shape want_head prc cur_head ck crc lines st st_raw unknown_reads arc
-  F="$(claim_dir "$K")/state.json"
-  [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
-  ck=$(retry cr_checks "$R" "$PR" 2>/dev/null); crc=$?
-  [ "$crc" -eq 0 ] || api_error "could not read the required checks of PR $PR"
-  lines=$(printf '%s' "$ck" | checks_by_name)
-  checks_ok "$lines" || fail "CI not green on PR $PR: $(checks_brief "$lines")"
-  unknown_reads=0
-  while :; do
-    st_raw=$(retry cr_view "$R" "$PR" mergeable 2>/dev/null) || api_error "could not read the merge state of PR $PR"
-    st=$(printf '%s\n' "$st_raw" | jq -r '.mergeable // empty' 2>/dev/null)
-    [ -n "$st" ] || api_error "could not read the merge state of PR $PR"
-    case "$st" in
-      clean|behind) break;;
-      unknown)
-        unknown_reads=$((unknown_reads + 1))
-        if [ "$unknown_reads" -ge 6 ]; then fail "merge state is not clean: $st"; fi
-        [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 15
-        ;;
-      *) fail "merge state is not clean: $st";;
-    esac
-  done
-  verify_common
-  "$B/approval.sh" "$K" "$PR" >/dev/null
-  arc=$?
-  case "$arc" in
-    0) ;;
-    1) fail "no owner approval signal for PR $PR";;
-    *) api_error "could not read the owner approval signal for PR $PR";;
-  esac
-  diff_sha_checked || api_error "could not read the diff of PR $PR"
-  want=$(jq -r '.awaitingDiffSha // empty' "$F" 2>/dev/null)
-  want_pid=$(jq -r '.awaitingPatchId // empty' "$F" 2>/dev/null)
-  want_shape=$(jq -r '.awaitingPatchShape // empty' "$F" 2>/dev/null)
-  want_head=$(jq -r '.awaitingHead // empty' "$F" 2>/dev/null)
-  if [ -n "$want" ] && [ "$DIFF_SHA" != "$want" ]; then
-    cur_head="$VERIFIED_HEAD"
-    if [ -n "$want_head" ]; then
-      base_only_carry_ok "$want_head" "$cur_head"; prc=$?
-    else
-      prc=1
-    fi
-    [ "$prc" -eq 3 ] && api_error "could not compare the approved head of PR $PR"
-    if [ "$prc" -eq 0 ] && { [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] || { [ -n "$want_pid" ] && [ -n "$want_shape" ] && [ "$PATCH_ID" = "$want_pid" ] && [ "$PATCH_SHAPE" = "$want_shape" ]; }; }; then
-      :
-    else
-      fail "approval diff fingerprints no longer match the head of PR $PR"
-    fi
-  fi
-  printf '%s\n' "$VERIFIED_HEAD"
-}
-
 i=0
 while [ "$i" -lt "$N" ]; do
   if [ "${C_KEPT[$i]:-0}" = 1 ]; then
@@ -828,6 +775,43 @@ build_batch() { # ROUND
   BATCH_SHA=$BUILD_TIP
 }
 
+# adopt_early: called under the merge-queue lock in round 1. Return 0 only when a recorded early trial result was
+# adopted; otherwise return 1 so the caller builds and tests the group as usual. No forge call happens when this
+# repository has no early trial record.
+adopt_early() {
+  local f idx ek epr ehead
+  local items=() new_active=()
+  EARLY_TAKE_SHA=""; EARLY_TAKE_BRANCH=""; EARLY_TAKE_ORDER=""
+  f=$(early_record_file)
+  [ -f "$f" ] || return 1
+  BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH"
+  [[ "$BASE_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH"
+  for idx in "${ACTIVE[@]}"; do
+    [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
+    items+=("${C_KEYS[$idx]}:${C_PRS[$idx]}:${C_HEADS[$idx]}")
+  done
+  early_take "$BASE_TIP" "${items[@]}" || return 1
+  BATCH_SHA=$EARLY_TAKE_SHA
+  TEST_BRANCH=$EARLY_TAKE_BRANCH
+  CREATED_TEST=1
+  BUILD_BRANCH=""
+  CREATED_BUILD=0
+  while IFS=$'\t' read -r ek epr ehead; do
+    [ -n "$ek" ] || continue
+    for idx in "${ACTIVE[@]}"; do
+      if [ "${C_KEYS[$idx]}" = "$ek" ] && [ "${C_PRS[$idx]}" = "$epr" ] && [ "${C_HEADS[$idx]}" = "$ehead" ]; then
+        new_active+=("$idx")
+      fi
+    done
+  done <<< "$EARLY_TAKE_ORDER"
+  if [ "${#new_active[@]}" -eq "${#ACTIVE[@]}" ]; then
+    ACTIVE=("${new_active[@]}")
+  fi
+  echo "using the early test result"
+  log "" merge-batch "using the early test result"
+  return 0
+}
+
 wait_batch_gates() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
   local s="" rc out lasterr="" ci_done=0 trc i pr
@@ -1005,7 +989,13 @@ PMS_CTX=$(pre_merge_status)
 ROUND=0
 while :; do
   ROUND=$((ROUND+1))
-  build_batch "$ROUND"
+  if [ "$ROUND" -eq 1 ]; then
+    adopt_early; adopted=$?
+    early_yield || true
+    [ "$adopted" -eq 0 ] || build_batch 1
+  else
+    build_batch "$ROUND"
+  fi
   BATCH_PMS_GATED=0
   if [ -n "$PMS_CTX" ]; then
     if [ "$FORGE" = gitlab ]; then

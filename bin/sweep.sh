@@ -408,6 +408,21 @@ job_main() {
       | select(($x | index(($policy.repositories[$p].project // "x"))) == null)
     ' "$P" 2>/dev/null
   }
+  early_batch_wanted() {
+    [ -d "$SF/state/early-batch" ] && return 0
+    jq -e '[.merge.batch, (.repositories[]?.batch)] | any(.[]; (type == "object") and (.testWhileWaiting == true))' "$P" >/dev/null 2>&1
+  }
+  run_early_batch_all() {
+    local project projects
+    projects=$(covered_projects) || return 0
+    while IFS= read -r project || [ -n "$project" ]; do
+      [ -n "$project" ] || continue
+      env FACTORY_PROJECT="$project" "$SF/bin/early-batch.sh" > "$work/early-batch.out" 2>&1; LAST_RC=$?
+      LAST_OUT="$work/early-batch.out"
+      record_output early-batch.sh "$LAST_RC" "$LAST_OUT"
+      step_failure early-batch.sh "$LAST_RC" "$LAST_OUT"
+    done <<< "$projects"
+  }
   run_approvals_all() {
     local project rc_before
     local projects
@@ -525,7 +540,11 @@ job_main() {
         ;;
       approvals)
         run_gate precheck-approvals.sh
-        if [ "$LAST_RC" = 0 ]; then run_approvals_all; fi
+        if [ "$LAST_RC" = 0 ]; then
+          run_approvals_all
+        elif [ "$LAST_RC" = 1 ] && early_batch_wanted; then
+          run_early_batch_all
+        fi
         ;;
       ideas)
         run_gate precheck-ideas.sh

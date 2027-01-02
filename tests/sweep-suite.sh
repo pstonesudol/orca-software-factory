@@ -463,7 +463,7 @@ chmod +x "$SF/bin/score-summary.sh"
 clear_stubs() {
   unset STUB_approvals_RC STUB_approvals_OUT STUB_release_holds_RC STUB_release_holds_OUT STUB_watchdog_RC STUB_recover_RC STUB_recover_OUT STUB_remediate_RC STUB_remediate_OUT \
     STUB_cleanup_RC STUB_cleanup_OUT STUB_score_failures_RC STUB_score_failures_OUT STUB_intake_start_RC STUB_intake_start_OUT \
-    STUB_idea_list_RC STUB_idea_list_OUT STUB_idea_split_RC STUB_idea_split_OUT STUB_SCORE_RC
+    STUB_idea_list_RC STUB_idea_list_OUT STUB_idea_split_RC STUB_idea_split_OUT STUB_SCORE_RC STUB_EARLY_RC STUB_EARLY_OUT
 }
 
 # 1. A sweep with nothing to decide starts no session, for every scheduled kind.
@@ -733,6 +733,41 @@ reset_status; clear_stubs; export STUB_approvals_OUT='PR 5 is open, not merged';
 ok "approvals: a finish.sh failure line is still a decision" "[ $rc = 0 ] && jq -e '.outcome==\"decision\" and .decisions==[\"PR 5 is open, not merged\"]' '$(RJ approvals)' >/dev/null"
 reset_status; clear_stubs; export STUB_approvals_OUT='waiting ENG-1 PR 5 since 2026-12-29T00:00:00Z'; run approvals
 ok "approvals: a claim that is only waiting starts no session" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\"' '$(RJ approvals)' >/dev/null"
+
+echo "--- DEV-907: the approval sweep runs the early trial tick only on gate exit 1 when the switch is on or state exists"
+cat > "$SF/bin/early-batch.sh" <<'EOS'
+#!/bin/bash
+echo "early-batch project=${FACTORY_PROJECT:-}" >> "$STUB_LOG"
+[ -n "${STUB_EARLY_OUT:-}" ] && printf '%s\n' "$STUB_EARLY_OUT"
+exit "${STUB_EARLY_RC:-0}"
+EOS
+chmod +x "$SF/bin/early-batch.sh"
+printf '%s\n' '#!/bin/bash' 'exit 1' | gate precheck-approvals.sh
+reset_status; clear_stubs
+jq '.merge.batch={enabled:true,maxSize:5,testWhileWaiting:true}' "$P" > "$T/p" && mv "$T/p" "$P"
+run approvals
+ok "early trial tick runs once per covered project on gate exit 1 with the switch on" "[ $rc = 1 ] && [ \$(grep -c '^early-batch project=Test App\$' '$STUB_LOG') = 1 ] && ! grep -q '^approvals ' '$STUB_LOG'"
+reset_status; clear_stubs; export STUB_EARLY_OUT='early-batch: started trial on abc with 2 pull requests'; run approvals
+ok "early trial tick output never becomes a decision" "[ $rc = 1 ] && jq -e '.outcome==\"quiet\" and (.decisions|length)==0' '$(RJ approvals)' >/dev/null"
+printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-approvals.sh
+reset_status; clear_stubs; export STUB_approvals_OUT='approved ENG-1 PR 5 via label'; run approvals
+ok "early trial tick does not run when the approval gate exits 0" "[ $rc = 1 ] && grep -q '^approvals ' '$STUB_LOG' && ! grep -q '^early-batch ' '$STUB_LOG'"
+printf '%s\n' '#!/bin/bash' 'exit 2' | gate precheck-approvals.sh
+reset_status; clear_stubs; run approvals
+ok "early trial tick does not run when the approval gate exits 2" "[ $rc = 0 ] && ! grep -q '^early-batch ' '$STUB_LOG'"
+printf '%s\n' '#!/bin/bash' 'exit 1' | gate precheck-approvals.sh
+reset_status; clear_stubs
+jq 'del(.merge.batch)' "$P" > "$T/p" && mv "$T/p" "$P"
+run approvals
+ok "early trial tick does not run when the switch is off and no state exists" "[ $rc = 1 ] && ! grep -q '^early-batch ' '$STUB_LOG'"
+reset_status; clear_stubs
+jq '.merge.batch={enabled:true,maxSize:5,testWhileWaiting:false}' "$P" > "$T/p" && mv "$T/p" "$P"
+mkdir -p "$SF/state/early-batch"
+run approvals
+ok "early trial tick runs when state/early-batch exists even with the switch off" "[ $rc = 1 ] && grep -q '^early-batch project=Test App\$' '$STUB_LOG'"
+rm -rf "$SF/state/early-batch"
+jq 'del(.merge.batch)' "$P" > "$T/p" && mv "$T/p" "$P"
+printf '%s\n' '#!/bin/bash' 'exit 0' | gate precheck-approvals.sh
 reset_status; clear_stubs; export STUB_approvals_RC=2 STUB_approvals_OUT='approvals.sh: cannot read state for PR 5'; run approvals
 ok "approvals: a failed approvals.sh is a failure report" "[ $rc = 0 ] && jq -e '.outcome==\"failure\" and .failures[0].script==\"approvals.sh\" and .failures[0].exitCode==2' '$(RJ approvals)' >/dev/null"
 cat > "$SF/precheck-approvals.sh" <<'EOS'

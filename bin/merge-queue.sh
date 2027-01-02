@@ -49,7 +49,7 @@ mq_lock_holder() {
           '{issue:$issue, pr:($pr|tonumber), pid:($pid|tonumber)}'
         return 0
       fi
-      if [[ "$owner" =~ ^cleanup-orphan-[0-9]+$ ]]; then
+      if [[ "$owner" =~ ^cleanup-orphan-[0-9]+$ ]] || [[ "$owner" =~ ^early-batch-[0-9]+$ ]]; then
         return 1
       fi
       return 2

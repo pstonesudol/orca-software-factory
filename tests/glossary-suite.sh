@@ -73,11 +73,13 @@ repositories.<project>.reviewWait
 repositories.<project>.batch
 repositories.<project>.batch.enabled
 repositories.<project>.batch.maxSize
+repositories.<project>.batch.testWhileWaiting
 repositories.<project>.batch.checksRe
 repositories.<project>.batch.requiredCheckCount
 repositories.<project>.overlap.enabled
 repositories.<project>.approval.command
 merge.batch
+merge.batch.testWhileWaiting
 merge.batch.checksRe
 merge.batch.requiredCheckCount
 merge.reviewWait

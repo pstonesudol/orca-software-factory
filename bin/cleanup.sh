@@ -43,6 +43,7 @@
 # --dry and --pending write a running record like every other script. Only FACTORY_READONLY=1 and
 # lock.sh show/show-dir write no running record; every script checks the replacement marker and waits or restarts.
 . "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/early-batch-lib.sh" || exit 2
 # shellcheck disable=SC2034 # read by bin/forge.sh's cr_* functions at call time
 FORGE_READONLY=1   # this script only reads the forge; workspace removal is local through orca
 
@@ -500,7 +501,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
 }
 
 list_orphan_batch_refs() { # sets ORPHAN_LOCAL_REFS and ORPHAN_REMOTE_REFS, or ORPHAN_LIST_ERROR and returns 1
-  local raw
+  local raw spared
   ORPHAN_LOCAL_REFS=""; ORPHAN_REMOTE_REFS=""; ORPHAN_LIST_ERROR=""
   ORPHAN_LOCAL_REFS=$(git -C "$CHECKOUT" for-each-ref --format='%(refname:short)' refs/heads/factory/batch refs/heads/factory/batch-build 2>/dev/null) || {
     ORPHAN_LOCAL_REFS=""
@@ -514,6 +515,11 @@ list_orphan_batch_refs() { # sets ORPHAN_LOCAL_REFS and ORPHAN_REMOTE_REFS, or O
     return 1
   }
   ORPHAN_REMOTE_REFS=$(printf '%s\n' "$raw" | awk '{print $2}' | sed 's#^refs/heads/##')
+  spared=$(early_spared_branches 2>/dev/null) || spared=""
+  if [ -n "$spared" ]; then
+    ORPHAN_LOCAL_REFS=$(printf '%s\n' "$ORPHAN_LOCAL_REFS" | awk -v spared="$spared" 'BEGIN { n=split(spared,a,"\n"); for (i=1;i<=n;i++) if (a[i]!="") s[a[i]]=1 } NF && !($0 in s)')
+    ORPHAN_REMOTE_REFS=$(printf '%s\n' "$ORPHAN_REMOTE_REFS" | awk -v spared="$spared" 'BEGIN { n=split(spared,a,"\n"); for (i=1;i<=n;i++) if (a[i]!="") s[a[i]]=1 } NF && !($0 in s)')
+  fi
   return 0
 }
 

@@ -193,4 +193,34 @@ unset STUB_APPROVED
 
 ok "merge.sh sources the shared bin/merge-verify.sh with verify_common and review_comment_ok" "grep -q 'merge-verify.sh' '$D/bin/merge.sh' && grep -q 'verify_common()' '$D/bin/merge-verify.sh' && grep -q 'review_comment_ok()' '$D/bin/merge-verify.sh'"
 
+echo "--- DEV-907: a single merge voids its own early record, cancels another repository's testing trial, keeps a passed one"
+set_repo_pol 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="auto" | .repositories["Test App"].allowBotMerge=true | .repositories["Second App"]={forge:"github",github:"acme/second-app",slug:"second-app",baseBranch:"main",path:.repositories["Test App"].path,checksRe:"^(build|test)",requiredCheckCount:2} | .repositories["Third App"]={forge:"github",github:"acme/third-app",slug:"third-app",baseBranch:"main",path:.repositories["Test App"].path,checksRe:"^(build|test)",requiredCheckCount:2}'
+early_record() { # SLUG STATE SHA BRANCH
+  mkdir -p "$SF/state/early-batch"
+  jq -nc --arg repo "acme/$1" --arg base main --arg bt "b000000000000000000000000000000000000001" --arg st "$2" --arg sha "$3" --arg br "$4" \
+    '{repo:$repo,base:$base,baseTip:$bt,state:$st,branch:$br,sha:$sha,startedAt:"2026-01-01T00:00:00Z",considered:[{key:"ENG-1",pr:5,head:"cccccccccccccccccccccccccccccccccccccccc"}],members:[{key:"ENG-1",pr:5,head:"cccccccccccccccccccccccccccccccccccccccc"}]}' > "$SF/state/early-batch/$1.json"
+}
+merge_early_setup() {
+  rm -rf "$SF/state/early-batch"; mkdir -p "$SF/state/early-batch/cancel"
+  early_record test-app passed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa factory/batch/early-test-app-own
+  early_record second-app testing bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb factory/batch/early-second-app-trial
+  early_record third-app passed cccccccccccccccccccccccccccccccccccccccc factory/batch/early-third-app-passed
+  fresh_claim
+}
+export STUB_COMMIT_RUNS_JSON_SECOND='{"total_count":1,"workflow_runs":[{"id":77,"status":"in_progress"}]}'
+merge_early_setup
+rc=$(FACTORY_PROJECT="Test App" DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
+ok "single merge: the merge still reaches DRY_MERGE with early trials present" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "single merge: its own repository's record is voided and removed" "[ ! -f '$SF/state/early-batch/test-app.json' ] && [ -f '$SF/state/early-batch/cancel/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json' ]"
+ok "single merge: another repository's testing trial is cancelled and its record kept for its tick" "[ -f '$SF/state/early-batch/cancel/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json' ] && [ -f '$SF/state/early-batch/second-app.json' ] && grep -qx 77 '$STUB_LOG.cancel'"
+ok "single merge: another repository's passed result is left alone" "[ -f '$SF/state/early-batch/third-app.json' ] && [ ! -f '$SF/state/early-batch/cancel/cccccccccccccccccccccccccccccccccccccccc.json' ]"
+merge_early_setup
+: > "$STUB_LOG.cancel"
+rc=$(FACTORY_PROJECT="Test App" DRY_MERGE=1 STUB_APPROVED=1 STUB_CANCEL_FAIL=1 GH_TRY_FAST=1 run)
+ok "single merge: a failed cancel call never blocks or fails the merge" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && grep -qx 77 '$STUB_LOG.cancel'"
+ok "single merge: the cancel marker is still written when the cancel call failed" "[ -f '$SF/state/early-batch/cancel/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json' ]"
+unset STUB_COMMIT_RUNS_JSON_SECOND
+rm -rf "$SF/state/early-batch"
+set_repo_pol 'del(.repositories["Second App"], .repositories["Third App"])'
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

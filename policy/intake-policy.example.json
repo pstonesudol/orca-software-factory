@@ -203,7 +203,8 @@
     },
     "batch": {
       "enabled": false,
-      "maxSize": 5
+      "maxSize": 5,
+      "testWhileWaiting": false
     }
   },
   "watch": {

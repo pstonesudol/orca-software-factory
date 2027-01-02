@@ -13,6 +13,8 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+JQEXPR=""; prev=""
+for a in "$@"; do [ "$prev" = "--jq" ] && JQEXPR="$a"; prev="$a"; done
 gh_head() {
   local n
   if [ -n "${STUB_HEAD_MOVE_AFTER:-}" ] || [ -n "${STUB_HEAD_FAIL_N:-}" ]; then
@@ -218,6 +220,10 @@ case "$*" in
       ctxs=$(jq -cn --arg c "${STUB_MACOS_CONTEXT:-tests macOS}" --arg s "$st" --arg u "$url" '[{context:$c,state:$s,target_url:(if $u=="" then null else $u end)}]')
     fi
     printf '{"state":"pending","statuses":%s}\n' "$ctxs"; exit 0;;
+  "api repos/acme/"*"/actions/runs?head_sha="*)
+    raw="${STUB_COMMIT_RUNS_JSON:-{\"total_count\":0,\"workflow_runs\":[]}}"
+    case "$2" in *acme/second-app*) [ -n "${STUB_COMMIT_RUNS_JSON_SECOND:-}" ] && raw="$STUB_COMMIT_RUNS_JSON_SECOND";; esac
+    printf '%s' "$raw" | jq -c "$JQEXPR"; exit 0;;
   "api repos/acme/test-app/actions/runs/"*)
     if [ "${STUB_RUN_STATE_FAIL:-0}" = 1 ]; then echo "stub run state failure" >&2; exit 1; fi
     case "${STUB_RUN_STATE:-live}" in
@@ -226,8 +232,8 @@ case "$*" in
       *) echo '{"status":"in_progress","conclusion":null}';;
     esac
     exit 0;;
-  "api -X POST repos/acme/test-app/actions/runs/"*"/cancel")
-    rid="${4#repos/acme/test-app/actions/runs/}"; rid="${rid%/cancel}"
+  "api -X POST repos/acme/"*"/actions/runs/"*"/cancel")
+    rid="${4#repos/acme/}"; rid="${rid#*/actions/runs/}"; rid="${rid%/cancel}"
     echo "$rid" >> "$STUB_LOG.cancel"
     [ "${STUB_CANCEL_FAIL:-0}" = 1 ] && { echo "stub cancel failure" >&2; exit 1; }
     echo '{}'; exit 0;;

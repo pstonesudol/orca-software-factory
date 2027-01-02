@@ -20,6 +20,7 @@
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 . "$(dirname "$0")/merge-queue.sh" || exit 2
 . "$(dirname "$0")/merge-verify.sh" || exit 2
+. "$(dirname "$0")/early-batch-lib.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 # Include this process's PID in every lock owner name: a second merge.sh for the same ticket that takes over a stale lock
 # (for example after a long sleep) gets a different owner, so the old process can neither refresh nor release the new
@@ -764,6 +765,7 @@ if ! mq_record_turn "$MQ_SELF_ID" "$PR" "$MQ_READY_SINCE"; then
 fi
 mq_status_merging "$K" "$PR"
 "$B/claimctl.sh" set-stage "$K" merging
+early_yield || true
 # Read the head before and after the pre-update CI wait. Record it only when both reads succeed and name the same head,
 # so a push during the wait is never recorded as tested green; otherwise clear any older green head. A failed read here
 # is not a merge error.

@@ -10,6 +10,7 @@ Your project must already have such a test in its GitHub or GitLab project, and 
 The factory itself runs only on macOS, as `CONTRIBUTING.md` and section 1 of `setup/INSTALL.md` say, so Windows here means a Windows test job in your project's own CI, not a Windows factory.
 GitLab repositories skip the gate because their merge requests do not use these commit statuses.
 With batch merging on, `bin/merge-batch.sh` pushes a `factory/batch/**` branch without a pull request and waits for the status on that commit, so the example workflows below also run on a push to those branches.
+With `testWhileWaiting` on, a trial `factory/batch/early-...` branch can also start these Mac suites before owner approval, while a push to an unapproved pull request still does not.
 
 ## The three policy keys
 

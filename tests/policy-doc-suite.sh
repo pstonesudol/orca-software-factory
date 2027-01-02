@@ -40,9 +40,11 @@ repositories.<project>.reviewWait.maxMinutes
 repositories.<project>.batch
 repositories.<project>.batch.enabled
 repositories.<project>.batch.maxSize
+repositories.<project>.batch.testWhileWaiting
 repositories.<project>.batch.checksRe
 repositories.<project>.batch.requiredCheckCount
 merge.batch
+merge.batch.testWhileWaiting
 merge.batch.checksRe
 merge.batch.requiredCheckCount
 repositories.<project>.overlap.enabled

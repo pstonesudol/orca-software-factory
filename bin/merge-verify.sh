@@ -79,7 +79,72 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
   fi
   return 1
 }
+# verify_candidate KEY PR [waiting]: verify one candidate against its latest head. Runs in a subshell whose fail and
+# api_error drop only that candidate. waiting skips only the owner approval signal and requires the current head to
+# equal the claim's awaitingHead before verify_common runs, so a waiting check never posts a carried-over review comment.
+verify_candidate() { # KEY PR [waiting]
+  local K=$1 PR=$2 WAITING=${3:-} F want want_pid want_shape want_head prc cur_head ck crc lines st st_raw unknown_reads arc
+  F="$(claim_dir "$K")/state.json"
+  [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
+  ck=$(retry cr_checks "$R" "$PR" 2>/dev/null); crc=$?
+  [ "$crc" -eq 0 ] || api_error "could not read the required checks of PR $PR"
+  lines=$(printf '%s' "$ck" | checks_by_name)
+  checks_ok "$lines" || fail "CI not green on PR $PR: $(checks_brief "$lines")"
+  unknown_reads=0
+  while :; do
+    st_raw=$(retry cr_view "$R" "$PR" mergeable 2>/dev/null) || api_error "could not read the merge state of PR $PR"
+    st=$(printf '%s\n' "$st_raw" | jq -r '.mergeable // empty' 2>/dev/null)
+    [ -n "$st" ] || api_error "could not read the merge state of PR $PR"
+    case "$st" in
+      clean|behind) break;;
+      unknown)
+        if [ "$WAITING" = waiting ]; then fail "merge state is not clean: $st"; fi
+        unknown_reads=$((unknown_reads + 1))
+        if [ "$unknown_reads" -ge 6 ]; then fail "merge state is not clean: $st"; fi
+        [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 15
+        ;;
+      *) fail "merge state is not clean: $st";;
+    esac
+  done
+  if [ "$WAITING" = waiting ]; then
+    want_head=$(jq -r '.awaitingHead // empty' "$F" 2>/dev/null)
+    cur_head=$(retry cr_view "$R" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || cur_head=""
+    [ -n "$cur_head" ] || api_error "could not read the head of PR $PR"
+    [ -n "$want_head" ] && [ "$cur_head" = "$want_head" ] || fail "current head ${cur_head:0:12} does not match the claim awaitingHead ${want_head:0:12} on PR $PR"
+  fi
+  verify_common
+  if [ "$WAITING" != waiting ]; then
+    "$B/approval.sh" "$K" "$PR" >/dev/null
+    arc=$?
+    case "$arc" in
+      0) ;;
+      1) fail "no owner approval signal for PR $PR";;
+      *) api_error "could not read the owner approval signal for PR $PR";;
+    esac
+  fi
+  diff_sha_checked || api_error "could not read the diff of PR $PR"
+  want=$(jq -r '.awaitingDiffSha // empty' "$F" 2>/dev/null)
+  want_pid=$(jq -r '.awaitingPatchId // empty' "$F" 2>/dev/null)
+  want_shape=$(jq -r '.awaitingPatchShape // empty' "$F" 2>/dev/null)
+  want_head=$(jq -r '.awaitingHead // empty' "$F" 2>/dev/null)
+  if [ -n "$want" ] && [ "$DIFF_SHA" != "$want" ]; then
+    cur_head="$VERIFIED_HEAD"
+    if [ -n "$want_head" ]; then
+      base_only_carry_ok "$want_head" "$cur_head"; prc=$?
+    else
+      prc=1
+    fi
+    [ "$prc" -eq 3 ] && api_error "could not compare the approved head of PR $PR"
+    if [ "$prc" -eq 0 ] && { [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] || { [ -n "$want_pid" ] && [ -n "$want_shape" ] && [ "$PATCH_ID" = "$want_pid" ] && [ "$PATCH_SHAPE" = "$want_shape" ]; }; }; then
+      :
+    else
+      fail "approval diff fingerprints no longer match the head of PR $PR"
+    fi
+  fi
+  printf '%s\n' "$VERIFIED_HEAD"
+}
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
+# shellcheck disable=SC2120 # bin/merge.sh passes ready; this file's own call passes no argument
 verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global and repository), for the first pass that parks the PR as green and reviewed
   local un="" base revs me blocked lj labels
   gh_try cr_view "$R" "$PR" baseBranch || api_error "could not read PR base"
