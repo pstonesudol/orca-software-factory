@@ -264,7 +264,7 @@ put_jobs 150 '[]'
 jq -n --arg s "$SHA" '{testReruns:{($s):{tests:{runId:150,attempt:1,phase:"stopping",at:"2026-01-01T00:00:00Z",jobs:[],result:null,activeReset:true}}}}' > "$CLAIM_BASE/DEV-28/state.json"
 touch "$STUB/post-fail-150"
 p=$(test_rerun_poll DEV-28 acme/repo "$SHA" ci)
-ok "a completed successful run in stopping is judged as a pass, logs once and sends no POST" "printf '%s\n' '$p' | grep -q '^passed	tests$' && [ ! -s '$POSTS' ] && jq -e --arg s '$SHA' '.testReruns[\$s].tests.result==\"pass\"' '$CLAIM_BASE/DEV-28/state.json' >/dev/null && [ \$(grep -c 'test_rerun_pass' '$T/log/factory.log') = 1 ]"
+ok "a completed successful run in stopping is judged as a pass, logs no second-try pass and sends no POST" "printf '%s\n' '$p' | grep -q '^passed	tests$' && [ ! -s '$POSTS' ] && jq -e --arg s '$SHA' '.testReruns[\$s].tests.result==\"pass\"' '$CLAIM_BASE/DEV-28/state.json' >/dev/null && ! grep -q 'test_rerun_pass' '$T/log/factory.log' 2>/dev/null"
 
 echo "--- two stopping entries for one run share one POST"
 reset_stub; rm -rf "$CLAIM_BASE/DEV-29"; mkstate DEV-29
@@ -376,6 +376,10 @@ adj2=$(apply_test_rerun_poll $'pass\ttestsXlinux' $'failed\ttests.linux')
 ok "a check name is compared exactly, never as a grep pattern" "printf '%s\n' '$adj2' | grep -qx $'pass\ttestsXlinux' && printf '%s\n' '$adj2' | grep -qx $'fail\ttests.linux'"
 adj3=$(apply_test_rerun_poll $'fail\ttests macOS' $'passed\ttests macOS')
 ok "a saved pass whose row is still failed stays pending" "printf '%s\n' '$adj3' | grep -qx $'pending\ttests macOS'"
+adjq=$(apply_test_rerun_poll $'queued\ttests' $'inflight\ttests')
+ok "an in-flight rerun keeps an existing queued row queued" "printf '%s\n' '$adjq' | grep -qx $'queued\ttests'"
+adjq2=$(apply_test_rerun_poll $'pending\ttests' $'inflight\ttests')
+ok "an in-flight rerun still makes a running row pending" "printf '%s\n' '$adjq2' | grep -qx $'pending\ttests'"
 
 echo "--- full Mac path with context tests macOS"
 reset_stub; rm -rf "$CLAIM_BASE/DEV-15"; mkstate DEV-15

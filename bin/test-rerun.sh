@@ -245,10 +245,10 @@ test_rerun_follow_one() { # KEYS REPO SHA CHECK ENTRY
       printf 'inflight\n%s\n' "$entry"; return 0
     fi
     if [ "$conclusion" = success ]; then
-      # The run finished green before the cancel took effect (or the cancel failed): judge it as it stands and send
-      # no POST, so a passing check is never turned into a failure.
+      # The run finished green before the cancel took effect (or the cancel failed): save the pass so the merge can go
+      # on, send no POST, and do not log a second-try pass because nothing was rerun.
       newentry=$(printf '%s' "$entry" | jq -c '.result="pass"')
-      _tr_log_pass "$keys" "$sha" "$chk" "$newentry"
+      _tr_set_result "$keys" "$sha" "$chk" "$newentry" pass >/dev/null 2>&1 || true
       printf 'passed\n%s\n' "$newentry"; return 0
     fi
     # Another check for the same run already requested the rerun or finished it failed: share that outcome, no POST.
@@ -399,7 +399,12 @@ apply_test_rerun_poll() { # LINES POLL
   while IFS=$'\t' read -r state chk; do
     [ -n "$chk" ] || continue
     case "$state" in
-      inflight|readerr) newstate=pending;;
+      inflight)
+        # A rerun job waiting for a runner keeps its queued row so a pure queue wait stays frozen out of the active limit.
+        cur=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" '$2==n{print $1; exit}')
+        [ "$cur" = queued ] && continue
+        newstate=pending;;
+      readerr) newstate=pending;;
       passed)
         cur=$(printf '%s\n' "$newlines" | awk -F'\t' -v n="$chk" '$2==n{print $1; exit}')
         [ "$cur" = pass ] && continue
