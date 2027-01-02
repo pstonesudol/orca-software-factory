@@ -508,6 +508,16 @@ ok "dev spec (release base): shellcheck command names --base origin/release" "gr
 ok "fix spec (release base): shellcheck command names --base origin/release" "grep -q 'bin/shellcheck-changed.sh --base origin/release --severity <level> --want-version <version>' '$FIX_R'"
 jq '.repositories["Test App"].baseBranch="main"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 
+echo "--- docs and stage text carry the same fallback when scripts/affected-suites.sh fails"
+for doc in ofs/stages/develop.md ofs/stages/remediate.md; do
+  ok "$doc falls back to the suites FACTORY_PLAN.md names when scripts/affected-suites.sh fails" "grep -q 'If \`scripts/affected-suites.sh\` fails, run the suites \`FACTORY_PLAN.md\` names and say so' '$D/$doc'"
+done
+for doc in CONTRIBUTING.md docs/playbook/pipeline.md; do
+  ok "$doc falls back to the plan suites when scripts/affected-suites.sh fails" "grep -q 'script fails' '$D/$doc' && grep -q 'run the suites' '$D/$doc'"
+done
+ok "bin/stage.sh dev and fix text fall back to FACTORY_PLAN.md suites" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$D/bin/stage.sh'"
+ok "bin/stage.sh QA text falls back to the plan suites" "grep -q 'If scripts/affected-suites.sh fails, run the suites the plan names and say so' '$D/bin/stage.sh'"
+
 echo "--- removing scripts/affected-suites.sh restores today's texts"
 rm -f "$T/co/scripts/affected-suites.sh"
 ARCH_B=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
