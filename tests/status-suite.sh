@@ -439,6 +439,18 @@ okj "recorded wait holds are absent from ownerQueue while the bare hold is prese
 okj "ownerQueue rows are unique by issue" '((.ownerQueue | map(.issue) | length) == (.ownerQueue | map(.issue) | unique | length))' "$T/log/out"
 okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 15 and .limits.held == 5' "$T/log/out"
 
+echo "--- 8a. a worker hard cap smaller than the bot reply timeout bounds the bot deadline"
+new_fx '.limits.workerHardCapMinutes=5 | .stageRouting.botReplyTimeoutMinutes=10'
+mkdir -p "$FX/state/claims/test-app/ENG-123" "$FX/state/claims/test-app/ENG-124"
+BOT_CLAMP_SENT=$((NOW_EPOCH - 4 * 60))
+mk ENG-123; jq -nc --arg t "$(ago 6)" '{issue:"ENG-123",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-123/state.json"
+mk ENG-124; jq -nc --arg t "$(ago 4)" '{issue:"ENG-124",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-124/state.json"
+run_sf "$FX"
+ok "bot deadline clamp fixture exits 0" "[ $RC = 0 ]"
+BOT_CLAMP_EXPECT=$(iso_at $((BOT_CLAMP_SENT + 5 * 60)))
+okj "bot reply timeout above the worker hard cap is clamped to the hard cap" '.claims | any(.[]; .issue == "ENG-123" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
+okj "clamped bot deadline gives waiting-reviews with the hard cap timeoutAt" "(.claims | any(.[]; .issue == \"ENG-124\" and .status == \"waiting-reviews\" and .statusReason == \"bot review requested, no reply yet\" and .timeoutAt == \"$BOT_CLAMP_EXPECT\" and .review.route == \"bot\"))" "$T/log/out"
+
 echo "--- 8b. recorded wait fields on a claim that is not on hold never fill blockedBy"
 new_fx
 mkdir -p "$FX/state/claims/test-app"

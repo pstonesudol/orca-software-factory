@@ -2190,7 +2190,9 @@ def claim_out:
        elif $bot_wait then
          ($bot_sent | epoch_of) as $bs
          | ($s.botWorkingAt | ts | epoch_of) as $bw
-         | (if $bw != null and $bs != null and $bw >= $bs then $worker_hard_cap else $bot_timeout end) as $bot_limit
+         | (if $bw != null and $bs != null and $bw >= $bs then $worker_hard_cap
+            elif $bot_timeout > $worker_hard_cap then $worker_hard_cap
+            else $bot_timeout end) as $bot_limit
          | if $bs != null then {kind: "bot", timeout: ($bs + $bot_limit * 60), start: $bs, limit: $bot_limit}
            else {kind: "bot-unknown", timeout: null, start: null, limit: null} end
        elif $stage == "ci-wait" and $ci_start == null then
