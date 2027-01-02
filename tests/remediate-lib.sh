@@ -165,7 +165,9 @@ case "$1 $2" in
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_r"}}}'; exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
   "orchestration send") echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}'; exit 0;;
-  "bot chats") echo '{"ok":true,"result":{"chats":[]}}'; exit 0;;
+  "bot chats")
+    if [ -n "${STUB_BOT_CHATS_JSON:-}" ]; then printf '%s\n' "$STUB_BOT_CHATS_JSON"; else echo '{"ok":true,"result":{"chats":[]}}'; fi
+    exit 0;;
   "orchestration worker-start")
     if [ -n "${STUB_WORKER_START_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_START_RAW"; exit "${STUB_WORKER_START_RC:-1}"; fi
     [ -n "$STUB_WORKER_STARTED_FILE" ] && touch "$STUB_WORKER_STARTED_FILE"
