@@ -1,10 +1,19 @@
 #!/bin/bash
-# pr-shots.sh ISSUE MANIFEST
+# pr-shots.sh ISSUE MANIFEST [--reuse]
 # Capture light, dark and phone screenshots of UI targets with Orca's headless browser and publish them to the orphan
 # factory-pr-assets branch. Prints Markdown image lines pinned to the assets commit. The issue worktree is never changed.
+# With --reuse, pictures already published for the same ISSUE and head commit are linked instead of captured again.
+# Exit 0 success; exit 1 failure; exit 2 usage error or unknown option; exit 3 (only with --reuse) some pictures are
+# already published and the rest could not be made, with links to every published picture printed on stdout.
 . "$(dirname "$0")/lib.sh"
-K=${1:-}; M=${2:-}
-[ -n "$K" ] && [ -n "$M" ] || { echo "usage: pr-shots.sh ISSUE MANIFEST" >&2; exit 2; }
+K=${1:-}; M=${2:-}; MODE=${3:-}
+[ -n "$K" ] && [ -n "$M" ] || { echo "usage: pr-shots.sh ISSUE MANIFEST [--reuse]" >&2; exit 2; }
+case "$MODE" in
+  ""|--reuse) ;;
+  *) echo "usage: pr-shots.sh ISSUE MANIFEST [--reuse]" >&2; exit 2;;
+esac
+REUSE=0
+[ "$MODE" = --reuse ] && REUSE=1
 SHOTS_POLICY=$(repo_value '.prScreenshots // $policy.prScreenshots // "off"' 2>/dev/null) || SHOTS_POLICY=off
 case "$SHOTS_POLICY" in off|ui-only|always) ;; *) SHOTS_POLICY=off;; esac
 if [ "$SHOTS_POLICY" = off ]; then
@@ -15,7 +24,6 @@ fi
 W=$(worktree_of "$K")
 [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 [ -f "$M" ] || { echo "manifest not found: $M" >&2; exit 1; }
-jq -e '.targets | type=="array"' "$M" >/dev/null 2>&1 || { echo "invalid manifest: $M" >&2; exit 1; }
 SHA7=$(git -C "$W" rev-parse --short=7 HEAD 2>/dev/null) || { echo "cannot read worktree head for $K" >&2; exit 1; }
 [ -n "$SHA7" ] || { echo "cannot read worktree head for $K" >&2; exit 1; }
 W_REAL=$(realpath "$W" 2>/dev/null) || { echo "cannot resolve worktree for $K" >&2; exit 1; }
@@ -56,6 +64,10 @@ CUR_PAGE=""
 TAB_OPEN=0
 WT_ADDED=0
 TMPBR=""
+PUBLISHED=""
+PUBLISHED_LIST=()
+ENTRIES=()
+LOOKUP_FAILED=0
 cleanup() {
   if [ "$TAB_OPEN" = 1 ]; then
     if [ -n "$CUR_PAGE" ]; then
@@ -79,13 +91,90 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-fail() { echo "pr-shots: $*" >&2; exit 1; }
+print_link() { # FILE ASSETS_COMMIT
+  printf '![%s](https://github.com/%s/blob/%s/%s/%s/%s?raw=true)\n' "${1%.png}" "$REPO_GH" "$2" "$K" "$SHA7" "$1"
+}
+fail() {
+  local msg="$*" e
+  if [ "$REUSE" = 1 ] && [ -n "$PUBLISHED" ] && [ "${#PUBLISHED_LIST[@]}" -gt 0 ]; then
+    local f
+    for f in "${PUBLISHED_LIST[@]}"; do
+      print_link "$f" "$PUBLISHED"
+    done
+    for e in "${ENTRIES[@]}"; do
+      case "$e" in skip:*) printf '%s\n' "${e#skip:}";; esac
+    done
+    echo "pr-shots: $msg" >&2
+    exit 3
+  fi
+  if [ "$LOOKUP_FAILED" = 1 ]; then
+    msg="$msg (published screenshot lookup failed)"
+  fi
+  echo "pr-shots: $msg" >&2
+  exit 1
+}
+clean_reason() { # RAW
+  printf '%s' "$1" | LC_ALL=C tr '\t\r\n' '   ' | LC_ALL=C tr -d '\001-\010\013\014\016-\037\177' \
+    | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-300
+}
+reason_from() { # STDERR_FILE STDOUT_TEXT
+  local raw r
+  raw=$(cat "$1" 2>/dev/null) || raw=""
+  r=$(clean_reason "$raw")
+  if [ -z "$r" ]; then
+    raw=$(printf '%s' "$2" | jq -r 'if (.error|type)=="object" then ((.error.code // "") | tostring) as $c | ((.error.message // "") | tostring) as $m | if ($c != "" and $m != "") then $c + ": " + $m elif $c != "" then $c elif $m != "" then $m else empty end else empty end' 2>/dev/null) || raw=""
+    r=$(clean_reason "$raw")
+  fi
+  if [ -z "$r" ]; then
+    r=$(clean_reason "$2")
+  fi
+  printf '%s' "$r"
+}
+step_reason() { # STDERR_FILE STDOUT_TEXT EXIT_CODE
+  local r
+  r=$(reason_from "$1" "$2")
+  [ -n "$r" ] || r="exit code $3"
+  printf '%s' "$r"
+}
+STEP_ERR="$SHOT_DIR/step.err"
+step_run() { # VARNAME COMMAND...
+  local vname=$1 out rc=0
+  shift
+  out=$("$@" 2>"$STEP_ERR") || rc=$?
+  printf -v "$vname" '%s' "$out"
+  return "$rc"
+}
+if [ "$REUSE" = 1 ]; then
+  if git -C "$W" fetch -q origin "$ASSET_BRANCH" >/dev/null 2>&1; then
+    PUBLISHED=$(git -C "$W" rev-parse FETCH_HEAD 2>/dev/null) || PUBLISHED=""
+    if [ -n "$PUBLISHED" ]; then
+      LS_OUT=""
+      LS_RC=0
+      LS_OUT=$(git -C "$W" ls-tree --name-only "$PUBLISHED" "$K/$SHA7/" 2>/dev/null) || LS_RC=$?
+      if [ "$LS_RC" != 0 ]; then
+        LOOKUP_FAILED=1
+      else
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          f=${line#"$K/$SHA7/"}
+          case "$f" in *.png) ;; *) continue;; esac
+          case "$f" in ''|*[!A-Za-z0-9._-]*) continue;; esac
+          PUBLISHED_LIST+=("$f")
+        done <<< "$LS_OUT"
+      fi
+    else
+      LOOKUP_FAILED=1
+    fi
+  else
+    LOOKUP_FAILED=1
+  fi
+fi
+jq -e '.targets | type=="array"' "$M" >/dev/null 2>&1 || fail "invalid manifest: $M"
 
 THEME=$(jq -r 'if (.theme|type)=="string" then .theme else "" end' "$M" 2>/dev/null) || THEME=""
 # A persistent theme rule (localStorage, a cookie, etc.) survives the reload on its own; running it
 # again afterwards would toggle it back. Only a DOM-only rule needs the second, post-reload run.
 THEME_PERSISTS=$(jq -r 'if .themePersists==true then "1" else "0" end' "$M" 2>/dev/null) || THEME_PERSISTS="0"
-ENTRIES=()
 
 while IFS= read -r entry; do
   [ -n "$entry" ] || continue
@@ -95,6 +184,17 @@ while IFS= read -r entry; do
   [ -n "$name" ] && [ -n "$target" ] || fail "manifest target is missing name or target"
   case "$name" in .*|*[!A-Za-z0-9._-]*) fail "invalid screenshot name: $name";; esac
   case "$variant" in light|dark|phone) ;; *) fail "invalid variant for $name: $variant";; esac
+
+  if [ "$REUSE" = 1 ]; then
+    FOUND_PUBLISHED=0
+    for pf in "${PUBLISHED_LIST[@]}"; do
+      if [ "$pf" = "$name-$variant.png" ]; then FOUND_PUBLISHED=1; break; fi
+    done
+    if [ "$FOUND_PUBLISHED" = 1 ]; then
+      ENTRIES+=("have:$name-$variant.png")
+      continue
+    fi
+  fi
 
   RESOLVED_FILE=""
   IS_URL=0
@@ -189,25 +289,36 @@ while IFS= read -r entry; do
     URL=$(jq -rn --arg p "$RESOLVED_FILE" '"file://" + ($p | split("/") | map(@uri) | join("/"))') || fail "cannot build file URL for $name"
   fi
 
-  CREATE=$(orca tab create --headless --worktree "$W" --url "$URL" --json 2>/dev/null) || fail "browser failed to open $URL"
+  CREATE_RC=0
+  step_run CREATE orca tab create --headless --worktree "$W" --url "$URL" --json || CREATE_RC=$?
+  [ "$CREATE_RC" = 0 ] || fail "browser failed to open $URL: $(step_reason "$STEP_ERR" "$CREATE" "$CREATE_RC")"
   TAB_OPEN=1
   CUR_PAGE=$(printf '%s' "$CREATE" | jq -r '.result.browserPageId // .result.pageId // empty' 2>/dev/null) || CUR_PAGE=""
 
   if [ "$variant" = phone ]; then
+    STEP_RC=0
     if [ -n "$CUR_PAGE" ]; then
-      orca viewport --mobile --width 390 --height 844 --worktree "$W" --page "$CUR_PAGE" --json >/dev/null 2>&1 || fail "phone viewport failed for $name"
+      step_run STEP_OUT orca viewport --mobile --width 390 --height 844 --worktree "$W" --page "$CUR_PAGE" --json || STEP_RC=$?
     else
-      orca viewport --mobile --width 390 --height 844 --worktree "$W" --json >/dev/null 2>&1 || fail "phone viewport failed for $name"
+      step_run STEP_OUT orca viewport --mobile --width 390 --height 844 --worktree "$W" --json || STEP_RC=$?
     fi
+    [ "$STEP_RC" = 0 ] || fail "phone viewport failed for $name: $(step_reason "$STEP_ERR" "$STEP_OUT" "$STEP_RC")"
   fi
   if [ "$APPLY_THEME" = 1 ]; then
+    STEP_RC=0
     if [ -n "$CUR_PAGE" ]; then
-      orca eval --expression "$THEME" --worktree "$W" --page "$CUR_PAGE" --json >/dev/null 2>&1 || fail "theme rule failed for $name"
-      orca reload --worktree "$W" --page "$CUR_PAGE" --json >/dev/null 2>&1 || fail "reload failed for $name"
+      step_run STEP_OUT orca eval --expression "$THEME" --worktree "$W" --page "$CUR_PAGE" --json || STEP_RC=$?
     else
-      orca eval --expression "$THEME" --worktree "$W" --json >/dev/null 2>&1 || fail "theme rule failed for $name"
-      orca reload --worktree "$W" --json >/dev/null 2>&1 || fail "reload failed for $name"
+      step_run STEP_OUT orca eval --expression "$THEME" --worktree "$W" --json || STEP_RC=$?
     fi
+    [ "$STEP_RC" = 0 ] || fail "theme rule failed for $name: $(step_reason "$STEP_ERR" "$STEP_OUT" "$STEP_RC")"
+    STEP_RC=0
+    if [ -n "$CUR_PAGE" ]; then
+      step_run STEP_OUT orca reload --worktree "$W" --page "$CUR_PAGE" --json || STEP_RC=$?
+    else
+      step_run STEP_OUT orca reload --worktree "$W" --json || STEP_RC=$?
+    fi
+    [ "$STEP_RC" = 0 ] || fail "reload failed for $name: $(step_reason "$STEP_ERR" "$STEP_OUT" "$STEP_RC")"
   fi
 
   if [ -n "$CUR_PAGE" ]; then
@@ -218,23 +329,30 @@ while IFS= read -r entry; do
   # Re-apply the theme after the reload so DOM-only theme changes are not lost when the page reloads.
   # A persistent rule already carried its state through the reload, so running it again would flip it back.
   if [ "$APPLY_THEME" = 1 ] && [ "$THEME_PERSISTS" != 1 ]; then
+    STEP_RC=0
     if [ -n "$CUR_PAGE" ]; then
-      orca eval --expression "$THEME" --worktree "$W" --page "$CUR_PAGE" --json >/dev/null 2>&1 || fail "theme rule failed for $name"
+      step_run STEP_OUT orca eval --expression "$THEME" --worktree "$W" --page "$CUR_PAGE" --json || STEP_RC=$?
     else
-      orca eval --expression "$THEME" --worktree "$W" --json >/dev/null 2>&1 || fail "theme rule failed for $name"
+      step_run STEP_OUT orca eval --expression "$THEME" --worktree "$W" --json || STEP_RC=$?
     fi
+    [ "$STEP_RC" = 0 ] || fail "theme rule failed for $name: $(step_reason "$STEP_ERR" "$STEP_OUT" "$STEP_RC")"
   fi
 
   SHOT_PATH=""
+  SHOT_RC=0
+  FIRST_REASON=""
+  LAST_REASON=""
   ATTEMPT=1
   while [ "$ATTEMPT" -le 2 ]; do
     SHOT_PATH=""
+    SHOT_RC=0
+    SHOT_ERR_FILE="$SHOT_DIR/shot-$name-$variant-$ATTEMPT.err"
     if [ -n "$CUR_PAGE" ]; then
-      SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --page "$CUR_PAGE" --json 2>/dev/null)
+      SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --page "$CUR_PAGE" --json 2>"$SHOT_ERR_FILE") || SHOT_RC=$?
     else
-      SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --json 2>/dev/null)
+      SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --json 2>"$SHOT_ERR_FILE") || SHOT_RC=$?
     fi
-    SHOT_RC=$?
+    REASON=""
     if [ "$SHOT_RC" = 0 ]; then
       SHOT_PATH=$(printf '%s' "$SHOT_JSON" | jq -r '.result.path // .path // empty' 2>/dev/null) || SHOT_PATH=""
       if [ -z "$SHOT_PATH" ]; then
@@ -244,13 +362,23 @@ while IFS= read -r entry; do
         break
       fi
       SHOT_PATH=""
+      REASON="orca returned no picture file"
+    else
+      REASON=$(reason_from "$SHOT_ERR_FILE" "$SHOT_JSON")
     fi
     if [ "$ATTEMPT" -eq 1 ]; then
+      FIRST_REASON=$REASON
       sleep "${PR_SHOTS_RETRY_DELAY:-1}"
     fi
+    LAST_REASON=$REASON
     ATTEMPT=$((ATTEMPT + 1))
   done
-  [ -n "$SHOT_PATH" ] && [ -f "$SHOT_PATH" ] || fail "screenshot failed for $name-$variant"
+  if [ -z "$SHOT_PATH" ] || [ ! -f "$SHOT_PATH" ]; then
+    CAPTURE_REASON=$LAST_REASON
+    [ -n "$CAPTURE_REASON" ] || CAPTURE_REASON=$FIRST_REASON
+    [ -n "$CAPTURE_REASON" ] || CAPTURE_REASON="exit code $SHOT_RC"
+    fail "screenshot failed for $name-$variant: $CAPTURE_REASON"
+  fi
   cp "$SHOT_PATH" "$SHOT_DIR/$name-$variant.png" || fail "cannot save screenshot for $name-$variant"
 
   if [ "$variant" = phone ] && [ -n "$CUR_PAGE" ]; then
@@ -328,7 +456,11 @@ for entry in "${ENTRIES[@]}"; do
   case "$entry" in
     file:*)
       f=${entry#file:}
-      printf '![%s](https://github.com/%s/blob/%s/%s/%s/%s?raw=true)\n' "${f%.png}" "$REPO_GH" "$COMMIT" "$K" "$SHA7" "$f"
+      print_link "$f" "$COMMIT"
+      ;;
+    have:*)
+      f=${entry#have:}
+      print_link "$f" "$PUBLISHED"
       ;;
     skip:*)
       printf '%s\n' "${entry#skip:}"
