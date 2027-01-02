@@ -336,6 +336,39 @@ ready_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
 rc=$(run_eb)
 ok "void at cap: a later ready change leaves the full group record passed" "[ $rc = 0 ] && jq -e '.state==\"passed\" and (.members|length)==2' '$REC' >/dev/null && [ ! -f '$CANCEL_DIR/$BUILD_TIP.json' ]"
 
+# A capped record whose conflict leaves fewer than five members is not voided when later candidates exist.
+reset_all; enable_flag
+for i in 1 2 3 4 5 6; do ready_claim "ENG-$i" "$((4 + i))" "$(printf '2%039d' "$i")" "2026-01-01T00:0${i}:00Z"; done
+printf '%s' "$(printf '2%039d' 2)" > "$STUB_CTRL/conflict-head"
+rc=$(run_eb)
+ok "cap with conflict: five considered and four members still records a capped trial" "[ $rc = 0 ] && jq -e '.state==\"testing\" and .capped==true and (.considered|length)==5 and (.members|length)==4' '$REC' >/dev/null && ! jq -e '.members[]|select(.key==\"ENG-2\")' '$REC' >/dev/null"
+rc=$(run_eb)
+ok "cap with conflict: next tick keeps the trial, passes it and writes no cancel marker" "[ $rc = 0 ] && jq -e '.state==\"passed\" and .capped==true and (.considered|length)==5 and (.members|length)==4' '$REC' >/dev/null && [ ! -f '$CANCEL_DIR/$BUILD_TIP.json' ] && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl'"
+CREATES=$(grep -c '^create factory/batch/early-' "$STUB_LOG.refs")
+rc=$(run_eb)
+ok "cap with conflict: later tick starts no second trial for the same set" "[ $rc = 0 ] && jq -e '.state==\"passed\"' '$REC' >/dev/null && [ \$(grep -c '^create factory/batch/early-' '$STUB_LOG.refs') = $CREATES ]"
+
+# A failed capped record with a conflict is kept and not retested for the same set and main.
+reset_all; enable_flag
+for i in 1 2 3 4 5 6; do ready_claim "ENG-$i" "$((4 + i))" "$(printf '4%039d' "$i")" "2026-01-01T00:0${i}:00Z"; done
+printf '%s' "$(printf '4%039d' 2)" > "$STUB_CTRL/conflict-head"
+rc=$(run_eb)
+printf '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+rc=$(run_eb)
+ok "cap with conflict failure: the failed record stays instead of being voided" "[ $rc = 0 ] && jq -e '.state==\"failed\" and .capped==true and (.considered|length)==5 and (.members|length)==4' '$REC' >/dev/null && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl'"
+rc=$(run_eb)
+ok "cap with conflict failure: later tick keeps the failed record and creates no second trial" "[ $rc = 0 ] && jq -e '.state==\"failed\"' '$REC' >/dev/null && [ \$(grep -c '^create factory/batch/early-' '$STUB_LOG.refs') = 1 ]"
+
+# A capped skipped record with a small maxSize and a conflict does not churn across ticks.
+reset_all; enable_flag
+jq '.merge.batch.maxSize=2' "$P" > "$T/p" && mv "$T/p" "$P"
+for i in 1 2 3; do ready_claim "ENG-$i" "$((4 + i))" "$(printf '3%039d' "$i")" "2026-01-01T00:0${i}:00Z"; done
+printf '%s' "$(printf '3%039d' 2)" > "$STUB_CTRL/conflict-head"
+rc=$(run_eb)
+ok "cap skipped with conflict: a small maxSize conflict records a capped skipped trial" "[ $rc = 0 ] && jq -e '.state==\"skipped\" and .capped==true and (.considered|length)==2 and (.members|length)==1' '$REC' >/dev/null"
+rc=$(run_eb)
+ok "cap skipped with conflict: next tick keeps the skipped record and starts no trial" "[ $rc = 0 ] && jq -e '.state==\"skipped\" and .capped==true' '$REC' >/dev/null && ! grep -q 'candidate list changed' '$SF/logs/factory.jsonl' && [ ! -f '$CANCEL_DIR/$BUILD_TIP.json' ] && [ \$(grep -c '^create factory/batch/early-' '$STUB_LOG.refs') = 0 ]"
+
 # Leftover cancel file with an unfinished run is retried, then removed after the run completes.
 reset_all; enable_flag
 mkdir -p "$CANCEL_DIR"
