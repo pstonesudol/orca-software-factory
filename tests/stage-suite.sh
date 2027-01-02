@@ -13,6 +13,9 @@ T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+spec_without_t() { # FILE -> spec text with the random temporary path removed before searching
+  awk -v t="$T" '{ line=$0; out=""; while ((i=index(line,t))>0) { out=out substr(line,1,i-1); line=substr(line,i+length(t)); } print out line }' "$1"
+}
 
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
@@ -258,7 +261,7 @@ ok "stage.sh fix with all open items: exit 0" "[ $rc = 0 ] && [ -s '$SPEC50' ]"
 ok "fix spec has the everything open section" "grep -q '^Everything open when this round starts' '$SPEC50'"
 ok "fix spec lists the failed and running required checks" "grep -q 'failed required checks: build' '$SPEC50' && grep -q 'running required checks: test' '$SPEC50'"
 ok "fix spec lists the conflict, the change request, the thread and both open findings" "grep -q 'base branch conflict: yes' '$SPEC50' && grep -q 'changes requested by alice' '$SPEC50' && grep -q 'open review threads: 1' '$SPEC50' && grep -q 'open review findings: F1, F2' '$SPEC50'"
-ok "fix spec keeps the thread listing and does not list a closed finding id" "grep -q 'PRRT_50 bin/z.sh:7 (factory-bot)' '$SPEC50' && ! grep -q 'F3' '$SPEC50'"
+ok "fix spec keeps the thread listing and does not list a closed finding id" "grep -q 'PRRT_50 bin/z.sh:7 (factory-bot)' '$SPEC50' && ! spec_without_t '$SPEC50' | grep -q 'F3'"
 ok "fix spec says this one round must handle all of it" "grep -q 'handle all of it in this one round' '$SPEC50'"
 SNAP50="$SF/tmp/ENG-50-fix-open.json"
 ok "fix stage writes the open snapshot" "[ -s '$SNAP50' ] && jq -e '.failed_checks==[\"build\"] and .running_checks==[\"test\"] and .conflict==true and .change_requests==1 and .threads==1 and .findings==[\"F1\",\"F2\"] and .head==\"def456\" and (.unreadable|length)==0' '$SNAP50' >/dev/null"
@@ -316,7 +319,7 @@ ok "root-cause spec with open review threads does not promise a thread list it n
 echo "--- DEV-818 F4: open findings from another pull request are not listed for this one"
 claim_held ENG-56 '{"issue":"ENG-56","stage":"fix","prNumber":66,"reviewRounds":{"pr":65,"findings":[{"id":"F9","status":"open","blocking":true}]}}'
 SPEC56=$("$SF/bin/stage.sh" ENG-56 fix "$T/fix-extra.md" 2>"$T/err56"); rc=$?
-ok "stage.sh fix ignores open findings recorded for a different pull request" "[ $rc = 0 ] && ! grep -q 'F9' '$SPEC56' && jq -e '.findings==[]' '$SF/tmp/ENG-56-fix-open.json' >/dev/null"
+ok "stage.sh fix ignores open findings recorded for a different pull request" "[ $rc = 0 ] && ! spec_without_t '$SPEC56' | grep -q 'F9' && jq -e '.findings==[]' '$SF/tmp/ENG-56-fix-open.json' >/dev/null"
 
 echo "--- DEV-818 thread: the root-cause stage resolves the PR from reviewRounds.pr when prNumber is missing"
 claim_held ENG-57 '{"issue":"ENG-57","stage":"fix","reviewRounds":{"pr":67,"findings":[]},"fixRounds":[{"pr":67,"cause":"failed_check","head":"def456","dispatch":"d1","at":"2026-01-01T00:00:00Z"},{"pr":68,"cause":"review_finding","head":"abc","dispatch":"d2","at":"2026-01-02T00:00:00Z"}]}'
