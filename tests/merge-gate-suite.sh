@@ -209,14 +209,14 @@ merge_early_setup() {
 }
 export STUB_COMMIT_RUNS_JSON_SECOND='{"total_count":1,"workflow_runs":[{"id":77,"status":"in_progress"}]}'
 merge_early_setup
-rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
+rc=$(FACTORY_PROJECT="Test App" DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
 ok "single merge: the merge still reaches DRY_MERGE with early trials present" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
 ok "single merge: its own repository's record is voided and removed" "[ ! -f '$SF/state/early-batch/test-app.json' ] && [ -f '$SF/state/early-batch/cancel/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json' ]"
 ok "single merge: another repository's testing trial is cancelled and its record kept for its tick" "[ -f '$SF/state/early-batch/cancel/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json' ] && [ -f '$SF/state/early-batch/second-app.json' ] && grep -qx 77 '$STUB_LOG.cancel'"
 ok "single merge: another repository's passed result is left alone" "[ -f '$SF/state/early-batch/third-app.json' ] && [ ! -f '$SF/state/early-batch/cancel/cccccccccccccccccccccccccccccccccccccccc.json' ]"
 merge_early_setup
 : > "$STUB_LOG.cancel"
-rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_CANCEL_FAIL=1 GH_TRY_FAST=1 run)
+rc=$(FACTORY_PROJECT="Test App" DRY_MERGE=1 STUB_APPROVED=1 STUB_CANCEL_FAIL=1 GH_TRY_FAST=1 run)
 ok "single merge: a failed cancel call never blocks or fails the merge" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && grep -qx 77 '$STUB_LOG.cancel'"
 ok "single merge: the cancel marker is still written when the cancel call failed" "[ -f '$SF/state/early-batch/cancel/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json' ]"
 unset STUB_COMMIT_RUNS_JSON_SECOND
