@@ -214,6 +214,15 @@ show_req
 ok "the shared slug appears once in the slow merge rows" "jq -e '.slowReports.mergeTimes.repositories | length == 1 and .[0].project == \"Acme One\" and .[0].repository == \"shared\"' '$T/show.out' >/dev/null 2>&1"
 
 reset_env
+refresh_req --json; wait_done
+jq -n '{enabled:true,repositories:{"Zeta One":{github:"acme/storefront",slug:"storefront"}}}' > "$SF/intake-policy.json"
+backdate_repo 90
+refresh_req --json; wait_done
+show_req
+ok "a renamed project updates the stored merge row project name" "jq -e '.slowReports.mergeTimes.repositories | length == 1 and .[0].project == \"Zeta One\" and .[0].repository == \"storefront\"' '$T/show.out' >/dev/null 2>&1 && jq -e '.reports.mergeTimes.repositories[0].project == \"Zeta One\"' '$SF/state/reports/state.json' >/dev/null 2>&1"
+ok "a renamed project writes the new name to the history entry" "jq -e '([.repositories[] | select(.repository == \"storefront\")] | sort_by(.day) | last | .project) == \"Zeta One\"' '$SF/state/reports/history.json' >/dev/null 2>&1"
+
+reset_env
 jq -n '{enabled:true,repositories:{"Acme Storefront":{github:"acme/storefront",slug:"storefront"},"Acme Billing":{github:"acme/billing",slug:"billing"}}}' > "$SF/intake-policy.json"
 refresh_req --json; wait_done
 jq --arg old "$(utc_ago 90 M)" --arg recent "$(utc_ago 10 M)" '

@@ -883,6 +883,7 @@ jq -n --arg old "$OLD_DAY" --arg now "$GOOD_DAY" '{
 run_dir "$REPORTS" "$REN" "$GOOD_LOG" "$GOOD_SCORES" 7
 # shellcheck disable=SC2034 # OLD_DAY is read inside eval
 ok "history renders every day's project name after a repository project rename" "jq -e --arg old \"\$OLD_DAY\" --arg now \"\$GOOD_DAY\" '([.history.repositories[] | select(.day == \$now)][0].project) == \"Z New Project\" and ([.history.repositories[] | select(.missing == false and .project == \"A Old Project\")] | length) == 1' '$T/out.json' >/dev/null 2>&1"
+ok "missing history days after a rename use the current policy project name" "jq -e '([.history.repositories[] | select(.missing == true)] | length) >= 1 and ([.history.repositories[] | select(.missing == true and .project != \"Z New Project\")] | length) == 0' '$T/out.json' >/dev/null 2>&1"
 
 echo "--- 8. read only"
 : > "$STUB_LOG"

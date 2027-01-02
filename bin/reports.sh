@@ -405,11 +405,14 @@ if [ "$SLOW_MS" -gt 0 ]; then
              | select(. as $name | ($ex | index($name)) == null)
              | . as $name | $p.repositories[$name] as $r
              | ($r.forge // "github") as $f
-             | (if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
-                elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
-                else (($r.github // "") | split("/") | last | ascii_downcase) end) ]
-         | unique
-       else null end) as $policy_slugs
+             | {project:$name,
+                slug:(if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
+                   elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
+                   else (($r.github // "") | split("/") | last | ascii_downcase) end)} ]
+       else null end) as $policy_rows
+    | (if $policy_rows == null then null else ([$policy_rows[].slug] | unique) end) as $policy_slugs
+    | (if $policy_rows == null then {}
+       else (reduce $policy_rows[] as $row ({}; if has($row.slug) then . else .[$row.slug] = $row.project end)) end) as $policy_projects
     | (if ($st|type) == "object" then $st else default_state end) as $state_obj
     | ($state_obj.refresh // {}) as $rf
     | (($rf.startedAt | if is_ts then . else null end) // null) as $started
@@ -441,10 +444,16 @@ if [ "$SLOW_MS" -gt 0 ]; then
           | ([$hist.repositories[]? | select(type == "object" and (.day|type) == "string" and (.repository|type) == "string" and ($wanted_days[.day] // false))]
              | reduce .[] as $e ({}; .[$e.day][$e.repository] = $e)) as $hr_index
           | (if ($st|type) == "object" then ($st.reports.mergeTimes.repositories // []) else [] end) as $sr
-          | ([
-               ($hist.repositories[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository}),
-               ($sr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {project:(.project // null), repository:.repository})
-             ] | sort_by([.repository, (.project // "")]) | unique_by(.repository)) as $repos
+          | (reduce (
+               [ $sr[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {rank:0, day:"", project:(.project // null), repository:.repository} ]
+               + [ $hist.repositories[]? | select(type == "object" and (.repository|type) == "string" and (.repository|length) > 0) | {rank:1, day:(.day // ""), project:(.project // null), repository:.repository} ]
+             )[] as $c ({};
+               if .[$c.repository] == null then .[$c.repository] = $c
+               elif ($c.rank < .[$c.repository].rank) or ($c.rank == .[$c.repository].rank and $c.day > .[$c.repository].day) then .[$c.repository] = $c
+               else . end)) as $repo_map
+          | ([ $repo_map[] | {repository:.repository,
+                 project:(if ($policy_projects[.repository]|type) == "string" then $policy_projects[.repository] else .project end)} ]
+             | sort_by(.repository)) as $repos
           | ([ $repos[] | (.project, .repository) ]
              + [ $hr_index | to_entries[] | .value | to_entries[] | .value | (.project, .repository) ]
              | map(select(type == "string")) | unique) as $hist_names

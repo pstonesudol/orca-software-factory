@@ -53,6 +53,23 @@ if type == "object" and (.repositories|type) == "object" then
 else empty end
 '
 
+PROJECTS_JQ='
+if type == "object" and (.repositories|type) == "object" then
+  . as $p
+  | ($p.linear.excludedProjects // []) as $ex
+  | reduce ($p.repositories | keys_unsorted[]) as $name ({};
+      if ($ex | index($name)) != null then .
+      else
+        $p.repositories[$name] as $r
+        | ($r.forge // "github") as $f
+        | (if ($r.slug|type) == "string" and ($r.slug|length) > 0 then $r.slug
+           elif $f == "gitlab" then (($r.project // "") | split("/") | last | ascii_downcase)
+           else (($r.github // "") | split("/") | last | ascii_downcase) end) as $slug
+        | if has($slug) then . else .[$slug] = $name end
+      end)
+else empty end
+'
+
 # ---- request path: decide and launch, without sourcing lib.sh ----
 if [ $# -gt 0 ] && [ "$1" = "decide" ]; then
   shift
@@ -703,6 +720,7 @@ repo_due() { # SLUG
 # Build the repository list from the policy, grouping projects that share a repository slug.
 REPO_ROWS=""
 SLUGS_JSON=""
+PROJECTS_JSON=""
 POLICY_OK=0
 if [ -f "$POL" ] && [ -r "$POL" ]; then
   if jq -e 'type == "object" and (.repositories|type) == "object"' "$POL" >/dev/null 2>&1; then POLICY_OK=1; fi
@@ -727,9 +745,15 @@ if [ "$POLICY_OK" = 1 ]; then
   SLUGS_JSON=$(jq -c "$SLUGS_JQ" "$POL" 2>/dev/null) || { SLUGS_JSON=""; POLICY_OK=0; }
 fi
 if [ "$POLICY_OK" = 1 ]; then
+  PROJECTS_JSON=$(jq -c "$PROJECTS_JQ" "$POL" 2>/dev/null) || { PROJECTS_JSON=""; POLICY_OK=0; }
+fi
+if [ "$POLICY_OK" = 1 ]; then
   state_update '.reports.mergeTimes.problem = null' || true
   if [ -n "$SLUGS_JSON" ]; then
     state_update --argjson slugs "$SLUGS_JSON" '.reports.mergeTimes.repositories |= map(select(.repository as $r | ($slugs | index($r)) != null))' || true
+  fi
+  if [ -n "$PROJECTS_JSON" ]; then
+    state_update --argjson projects "$PROJECTS_JSON" '.reports.mergeTimes.repositories |= map(if (.repository|type) == "string" and ($projects[.repository]|type) == "string" then .project = $projects[.repository] else . end)' || true
   fi
 else
   state_update '.reports.mergeTimes.problem = "policy could not be read"' || true
@@ -872,7 +896,7 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
       | if ([$rows[] | select(.repository == $slug)] | length) == 0 then
           .reports.mergeTimes.repositories = ($rows + [{project:$project, repository:$slug, attemptAt:null, outcome:"timeout", problem:"report took too long", good:null}])
         else
-          .reports.mergeTimes.repositories = ($rows | map(if .repository == $slug then .outcome = "timeout" | .problem = "report took too long" else . end))
+          .reports.mergeTimes.repositories = ($rows | map(if .repository == $slug then .project = $project | .outcome = "timeout" | .problem = "report took too long" else . end))
         end
     ' || true
     ANY_PROBLEM=1; ANY_TIMEOUT=1
@@ -884,7 +908,7 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
     | if ([$rows[] | select(.repository == $slug)] | length) == 0 then
         .reports.mergeTimes.repositories = ($rows + [{project:$project, repository:$slug, attemptAt:$at, outcome:null, problem:null, good:null}])
       else
-        .reports.mergeTimes.repositories = ($rows | map(if .repository == $slug then .attemptAt = $at | .outcome = null | .problem = null else . end))
+        .reports.mergeTimes.repositories = ($rows | map(if .repository == $slug then .project = $project | .attemptAt = $at | .outcome = null | .problem = null else . end))
       end
   ' || true
   SKIP=0
@@ -908,18 +932,18 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
     esac
   fi
   if [ "$SKIP" = 1 ]; then
-    state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "skipped" | .problem = "GitHub limit is low" else . end)' || true
+    state_update --arg slug "$r_slug" --arg project "$r_project" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .project = $project | .outcome = "skipped" | .problem = "GitHub limit is low" else . end)' || true
     ANY_PROBLEM=1
     continue
   fi
   if [ ! -f "$DIR/merge-metrics.sh" ]; then
-    state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "failed" | .problem = "report script not installed" else . end)' || true
+    state_update --arg slug "$r_slug" --arg project "$r_project" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .project = $project | .outcome = "failed" | .problem = "report script not installed" else . end)' || true
     ANY_PROBLEM=1
     continue
   fi
   STEP_TIMEOUT=$(effective_timeout 600)
   if [ "$STEP_TIMEOUT" = 0 ]; then
-    state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "timeout" | .problem = "report took too long" else . end)' || true
+    state_update --arg slug "$r_slug" --arg project "$r_project" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .project = $project | .outcome = "timeout" | .problem = "report took too long" else . end)' || true
     ANY_PROBLEM=1; ANY_TIMEOUT=1
     continue
   fi
@@ -929,22 +953,22 @@ while IFS=$'\t' read -r r_slug r_project r_forge r_repo; do
   if [ "$LIMIT_RC" = 0 ]; then
     set_calc_time
     if jq -c --arg calc "$CALC" --arg fallback_from "$CALC_FROM_7" "$MERGE_NORM_JQ" "$OUT" > "$WORKDIR/merge.norm" 2>/dev/null && jq -e . "$WORKDIR/merge.norm" >/dev/null 2>&1; then
-      state_update --arg slug "$r_slug" --slurpfile norm "$WORKDIR/merge.norm" '
-        .reports.mergeTimes.repositories |= map(if .repository == $slug then .good = $norm[0] | .outcome = "ok" | .problem = null else . end)
+      state_update --arg slug "$r_slug" --arg project "$r_project" --slurpfile norm "$WORKDIR/merge.norm" '
+        .reports.mergeTimes.repositories |= map(if .repository == $slug then .project = $project | .good = $norm[0] | .outcome = "ok" | .problem = null else . end)
       ' || true
       history_update --arg day "$CALC_DAY" --arg cutoff "$CALC_CUTOFF" --arg project "$r_project" --arg repository "$r_slug" --slurpfile g "$WORKDIR/merge.norm" "$HISTORY_DEFS"'
         upsert_repo($day; $project; $repository; $g[0].data) | prune_history($cutoff)
       ' || true
       ANY_SUCCESS=1
     else
-      state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "failed" | .problem = "report failed" else . end)' || true
+      state_update --arg slug "$r_slug" --arg project "$r_project" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .project = $project | .outcome = "failed" | .problem = "report failed" else . end)' || true
       ANY_PROBLEM=1
     fi
   elif [ "$LIMIT_RC" = 124 ]; then
-    state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "timeout" | .problem = "report took too long" else . end)' || true
+    state_update --arg slug "$r_slug" --arg project "$r_project" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .project = $project | .outcome = "timeout" | .problem = "report took too long" else . end)' || true
     ANY_PROBLEM=1; ANY_TIMEOUT=1
   else
-    state_update --arg slug "$r_slug" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .outcome = "failed" | .problem = "report failed" else . end)' || true
+    state_update --arg slug "$r_slug" --arg project "$r_project" '.reports.mergeTimes.repositories |= map(if .repository == $slug then .project = $project | .outcome = "failed" | .problem = "report failed" else . end)' || true
     ANY_PROBLEM=1
   fi
 done <<EOF
