@@ -1286,7 +1286,7 @@ while [ "$i" -lt "$COUNT" ]; do
             TR_PM_NAMES="$TR_CHK"
           else
             TR_CI_NAMES="${TR_CI_NAMES}${TR_CI_NAMES:+
-+}$TR_CHK"
+}$TR_CHK"
           fi
         done <<< "$TR_FAIL_NAMES"
         TR_OFFER_ANY=0

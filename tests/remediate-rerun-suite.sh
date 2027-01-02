@@ -153,6 +153,22 @@ ok "F6: the context and a Linux test check failing together request both reruns 
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 jq '.repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=1 | del(.repositories["Test App"].preMergeStatus)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
+# Two Linux test checks failing together are offered with newline separated names, never a literal plus prefix.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+jq '.repositories["Test App"].checksRe="^(test|tests Linux 2)$" | .repositories["Test App"].requiredCheckCount=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 980 1 completed failure)"
+actions_detail 980 1 completed failure
+actions_jobs 980 "$(actions_job_obj 981 test completed failure)" "$(actions_job_obj 982 "tests Linux 2" completed failure)"
+actions_log 981 $'2026-01-02T00:00:01.0000000Z FAIL  linux one remediate flake'
+actions_log 982 $'2026-01-02T00:00:01.0000000Z FAIL  linux two remediate flake'
+rc=$(STUB_CHECKS_JSON='[{"name":"test","state":"fail"},{"name":"tests Linux 2","state":"fail"}]' run)
+ok "two failing Linux test checks are both offered and recorded with no plus prefix" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 1 ] && grep -qx 980 '$STUB_RERUN_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: test rerun in progress for test,tests Linux 2' '$T/log/out' && jq -e '.attempts==0 and (.testReruns.def456 | keys | sort) == [\"test\",\"tests Linux 2\"]' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+jq '.repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=1 | del(.repositories["Test App"].preMergeStatus)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
 # A stale in-flight entry follows today's path and still sends no POST.
 actions_reset
 claim fix 0
