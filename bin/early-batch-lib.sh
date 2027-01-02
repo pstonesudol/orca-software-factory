@@ -38,7 +38,8 @@ early_record_valid() {
     (.members | type) == "array" and
     all(.members[]; type == "object" and (.key | type) == "string" and (.key | length) > 0 and
       (.pr | type) == "number" and .pr >= 1 and .pr == (.pr | floor) and
-      (.head | type) == "string")
+      (.head | type) == "string") and
+    ((has("capped") | not) or (.capped | type) == "boolean")
   ' "$f" >/dev/null 2>&1
 }
 

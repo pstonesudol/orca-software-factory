@@ -301,6 +301,7 @@ if [ -f "$rf" ]; then
     rstate=$(printf '%s' "$rec" | jq -r '.state' 2>/dev/null) || rstate=""
     rbranch=$(printf '%s' "$rec" | jq -r '.branch' 2>/dev/null) || rbranch=""
     rsha=$(printf '%s' "$rec" | jq -r '.sha' 2>/dev/null) || rsha=""
+    rcapped=$(printf '%s' "$rec" | jq -r 'if (.capped|type)=="boolean" then (.capped|tostring) else empty end' 2>/dev/null) || rcapped=""
     if [ "$SWITCH_ON" != 1 ]; then
       early_void "$rsha" "$rbranch" "$repo" >/dev/null 2>&1 || true
       rm -f "$rf" 2>/dev/null || true
@@ -352,7 +353,10 @@ if [ -f "$rf" ]; then
               [[ "$MEMBERS_N" =~ ^[0-9]+$ ]] || MEMBERS_N=0
               CONS_N=${#CONS_KEYS[@]}
               mismatch=0
-              if [ "$MEMBERS_N" -ge "$CAP" ]; then
+              # A capped record examined only as many candidates as its considered list holds, so compare only that
+              # leading prefix; later ready changes could not join a full group. Old records without the flag fall
+              # back to the member count test.
+              if [ "$rcapped" = true ] || { [ -z "$rcapped" ] && [ "$MEMBERS_N" -ge "$CAP" ]; }; then
                 if [ "$CAND_N" -lt "$CONS_N" ]; then
                   mismatch=1
                 else
@@ -472,6 +476,8 @@ if [ "$RECORD_PRESENT" = 0 ] && [ "$SWITCH_ON" = 1 ] && [ "$CANCEL_LEFT" = 0 ] &
   done
 
   # Helper to write a skipped record with the examined set.
+  CAPPED=false
+  [ "$PASS_N" -ge "$CAP" ] && CAPPED=true
   write_skipped_record() { # MESSAGE
     local cons_json mem_json srec
     cons_json=$(for ((ci=0; ci<${#CONS_KEYS[@]}; ci++)); do printf '%s\t%s\t%s\n' "${CONS_KEYS[$ci]}" "${CONS_PRS[$ci]}" "${CONS_HEADS[$ci]}"; done | entries_json)
@@ -479,7 +485,8 @@ if [ "$RECORD_PRESENT" = 0 ] && [ "$SWITCH_ON" = 1 ] && [ "$CANCEL_LEFT" = 0 ] &
     srec=$(jq -cn --arg repo "$R" --arg base "$BASE_BRANCH" --arg baseTip "$BASE_TIP" \
       --arg branch "" --arg sha "" --arg startedAt "$(date -u +%FT%TZ)" \
       --argjson considered "$cons_json" --argjson members "$mem_json" \
-      '{repo:$repo,base:$base,baseTip:$baseTip,state:"skipped",branch:$branch,sha:$sha,startedAt:$startedAt,considered:$considered,members:$members}')
+      --argjson capped "$CAPPED" \
+      '{repo:$repo,base:$base,baseTip:$baseTip,state:"skipped",branch:$branch,sha:$sha,startedAt:$startedAt,considered:$considered,members:$members,capped:$capped}')
     if early_write_record "$srec"; then
       early_log_change "skipped trial: $1"
     fi
@@ -539,7 +546,8 @@ if [ "$RECORD_PRESENT" = 0 ] && [ "$SWITCH_ON" = 1 ] && [ "$CANCEL_LEFT" = 0 ] &
   nrec=$(jq -cn --arg repo "$R" --arg base "$BASE_BRANCH" --arg baseTip "$BASE_TIP" \
     --arg branch "$TEST_BRANCH" --arg sha "$BUILD_TIP" --arg startedAt "$(date -u +%FT%TZ)" \
     --argjson considered "$cons_json" --argjson members "$mem_json" \
-    '{repo:$repo,base:$base,baseTip:$baseTip,state:"testing",branch:$branch,sha:$sha,startedAt:$startedAt,considered:$considered,members:$members}')
+    --argjson capped "$CAPPED" \
+    '{repo:$repo,base:$base,baseTip:$baseTip,state:"testing",branch:$branch,sha:$sha,startedAt:$startedAt,considered:$considered,members:$members,capped:$capped}')
   if ! early_write_record "$nrec"; then
     early_abort_unrecorded
     exit 0
