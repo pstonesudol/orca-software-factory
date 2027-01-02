@@ -4251,6 +4251,24 @@ ok "a later green macOS sweep logs the rerun pass once" "[ $rc = 0 ] && [ \"\$(g
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 jq '.repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=1 | del(.repositories["Test App"].preMergeStatus)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 
+# F6: checksRe includes the preMergeStatus context and a Linux test check fails beside it: both sides are offered.
+actions_reset
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+jq '.repositories["Test App"].checksRe="^(test|tests macOS)$" | .repositories["Test App"].requiredCheckCount=2 | .repositories["Test App"].preMergeStatus="tests macOS"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+actions_set_runs def456 "$(actions_run_obj 970 1 completed failure)" "$(actions_run_obj 960 1 completed failure)"
+actions_detail 960 1 completed failure
+actions_detail 970 1 completed failure
+actions_jobs 960 "$(actions_job_obj 961 test completed failure)"
+actions_jobs 970 "$(actions_job_obj 971 "macOS suites 1" completed failure)"
+actions_log 961 $'2026-01-02T00:00:01.0000000Z FAIL  linux remediate flake'
+actions_log 971 $'2026-01-02T00:00:01.0000000Z FAIL  mac remediate flake'
+rc=$(STUB_COMMIT_STATUS_JSON='{"statuses":[{"context":"tests macOS","state":"failure","target_url":"https://github.com/acme/test-app/actions/runs/970"}]}' STUB_CHECKS_JSON='[{"name":"test","state":"fail"},{"name":"tests macOS","state":"fail"}]' run)
+ok "F6: the context and a Linux test check failing together request both reruns before any round" "[ $rc = 0 ] && [ \"\$(grep -c . '$STUB_RERUN_LOG')\" = 2 ] && grep -qx 960 '$STUB_RERUN_LOG' && grep -qx 970 '$STUB_RERUN_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: test rerun in progress for test,tests macOS' '$T/log/out' && jq -e '.attempts==0 and .testReruns.def456.test.phase==\"requested\" and .testReruns.def456[\"tests macOS\"].phase==\"requested\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+jq '.repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=1 | del(.repositories["Test App"].preMergeStatus)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
 # A stale in-flight entry follows today's path and still sends no POST.
 actions_reset
 claim fix 0

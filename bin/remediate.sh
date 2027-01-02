@@ -1268,43 +1268,55 @@ while [ "$i" -lt "$COUNT" ]; do
       fi
       if [ "$TR_ELIGIBLE" = 1 ]; then
         TR_ACTIVE=$(test_rerun_active_names "$K" "$CUR_HEAD" "$TR_FAIL_NAMES" "$(ci_total_wait_minutes)" 2>/dev/null) || TR_ACTIVE=""
-        TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$TR_FAIL_NAMES" 2>/dev/null) || TR_PRESENT=""
         if [ -n "$TR_ACTIVE" ]; then
           TR_NAMES=$(printf '%s\n' "$TR_ACTIVE" | tr '\n' ',' | sed 's/,$//')
           echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
           [ "$DRY" = 1 ] || log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
           unlock_claim; continue
         fi
-        if [ -z "$TR_PRESENT" ]; then
-          # The configured preMergeStatus context is a commit status, not a workflow job name: when it is the sole
-          # failing check, use the pm offer path (run id from the status target url) instead of the Linux job search.
-          TR_SIDE=ci
-          TR_OFFER_NAMES=$TR_FAIL_NAMES
-          TR_CTX=$(pre_merge_status 2>/dev/null) || TR_CTX=""
-          if [ -n "$TR_CTX" ] && [ "$TR_FAIL_NAMES" = "$TR_CTX" ]; then
-            TR_SIDE=pm
-            TR_OFFER_NAMES=""
-          fi
-          if [ "$DRY" = 1 ]; then
-            # Evaluate the same eligibility read-only so --dry matches what the real sweep would do.
-            TR_DRY=1; export TR_DRY
-            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" "$TR_SIDE" "$TR_OFFER_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
-            TR_DRY=0; export TR_DRY
-            case "$TR_OFFER" in
-              requested|wait)
-                echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
-                unlock_claim; continue;;
-            esac
+        # The configured preMergeStatus context is a commit status, not a workflow job name. Offer it through the pm
+        # path when it fails, and offer the other failing test checks through the Linux path, even when both fail
+        # together and checksRe includes the context.
+        TR_CTX=$(pre_merge_status 2>/dev/null) || TR_CTX=""
+        TR_CI_NAMES=""
+        TR_PM_NAMES=""
+        while IFS= read -r TR_CHK; do
+          [ -n "$TR_CHK" ] || continue
+          if [ -n "$TR_CTX" ] && [ "$TR_CHK" = "$TR_CTX" ]; then
+            TR_PM_NAMES="$TR_CHK"
           else
-            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" "$TR_SIDE" "$TR_OFFER_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
-            case "$TR_OFFER" in
-              requested|wait)
-                TR_NAMES=$(printf '%s\n' "$TR_FAIL_NAMES" | tr '\n' ',' | sed 's/,$//')
-                echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
-                log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
-                unlock_claim; continue;;
-            esac
+            TR_CI_NAMES="${TR_CI_NAMES}${TR_CI_NAMES:+
++}$TR_CHK"
           fi
+        done <<< "$TR_FAIL_NAMES"
+        TR_OFFER_ANY=0
+        if [ -n "$TR_CI_NAMES" ]; then
+          TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$TR_CI_NAMES" 2>/dev/null) || TR_PRESENT=""
+          if [ -z "$TR_PRESENT" ]; then
+            if [ "$DRY" = 1 ]; then TR_DRY=1; export TR_DRY; fi
+            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" ci "$TR_CI_NAMES" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
+            if [ "$DRY" = 1 ]; then TR_DRY=0; export TR_DRY; fi
+            case "$TR_OFFER" in requested|wait) TR_OFFER_ANY=1;; esac
+          fi
+        fi
+        if [ -n "$TR_PM_NAMES" ]; then
+          TR_PRESENT=$(test_rerun_entry_present "$K" "$CUR_HEAD" "$TR_PM_NAMES" 2>/dev/null) || TR_PRESENT=""
+          if [ -z "$TR_PRESENT" ]; then
+            if [ "$DRY" = 1 ]; then TR_DRY=1; export TR_DRY; fi
+            TR_OFFER=$(test_rerun_offer "$K" "$REPO_GH" "$CUR_HEAD" pm "" "$PR" "$TR_CTX" 2>/dev/null) || TR_OFFER="none"
+            if [ "$DRY" = 1 ]; then TR_DRY=0; export TR_DRY; fi
+            case "$TR_OFFER" in requested|wait) TR_OFFER_ANY=1;; esac
+          fi
+        fi
+        if [ "$TR_OFFER_ANY" = 1 ]; then
+          if [ "$DRY" = 1 ]; then
+            echo "WOULD rerun failed tests for $K PR $PR: $CHECKS_FAILED_NAMES"
+          else
+            TR_NAMES=$(printf '%s\n' "$TR_FAIL_NAMES" | tr '\n' ',' | sed 's/,$//')
+            echo "skip $K PR $PR: test rerun in progress for $TR_NAMES"
+            log "$K" remediate "skip: test rerun in progress for $TR_NAMES"
+          fi
+          unlock_claim; continue
         fi
       fi
     fi
